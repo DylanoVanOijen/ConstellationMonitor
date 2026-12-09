@@ -1,0 +1,127 @@
+
+from datetime import datetime
+
+from sqlalchemy import (
+    String,
+    Text,
+    Float,
+    Integer,
+    ForeignKey,
+    DateTime,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+class ConstellationCategory(Base):
+    __tablename__ = "constellation_categories"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), unique=True)
+    slug: Mapped[str] = mapped_column(String(100), unique=True)
+
+    constellations: Mapped[list["Constellation"]] = relationship(
+        back_populates="category"
+    )
+
+
+class Constellation(Base):
+    __tablename__ = "constellations"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    name: Mapped[str] = mapped_column(String(150))
+    slug: Mapped[str] = mapped_column(String(150), unique=True)
+
+    operator: Mapped[str | None] = mapped_column(String(200))
+    description: Mapped[str | None] = mapped_column(Text)
+    website: Mapped[str | None] = mapped_column(String(500))
+
+    category_id: Mapped[int] = mapped_column(
+        ForeignKey("constellation_categories.id")
+    )
+
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=datetime.utcnow
+    )
+
+    category: Mapped["ConstellationCategory"] = relationship(
+        back_populates="constellations"
+    )
+
+    architecture_versions: Mapped[list["ArchitectureVersion"]] = relationship(
+        back_populates="constellation",
+        cascade="all, delete-orphan"
+    )
+
+
+class ArchitectureVersion(Base):
+    __tablename__ = "architecture_versions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    constellation_id: Mapped[int] = mapped_column(
+        ForeignKey("constellations.id")
+    )
+
+    name: Mapped[str] = mapped_column(String(150))
+
+    # draft, announced, planned, operational, superseded
+    status: Mapped[str] = mapped_column(String(30))
+
+    valid_from: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    valid_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    notes: Mapped[str | None] = mapped_column(Text)
+
+    constellation: Mapped["Constellation"] = relationship(
+        back_populates="architecture_versions"
+    )
+
+    shells: Mapped[list["OrbitalShell"]] = relationship(
+        back_populates="architecture_version",
+        cascade="all, delete-orphan"
+    )
+
+
+class OrbitalShell(Base):
+    __tablename__ = "orbital_shells"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    architecture_version_id: Mapped[int] = mapped_column(
+        ForeignKey("architecture_versions.id")
+    )
+
+    name: Mapped[str] = mapped_column(String(150))
+
+    altitude_km: Mapped[float | None] = mapped_column(Float)
+    inclination_deg: Mapped[float | None] = mapped_column(Float)
+    eccentricity: Mapped[float | None] = mapped_column(Float)
+
+    orbit_type: Mapped[str | None] = mapped_column(String(50))
+
+    plane_count: Mapped[int | None] = mapped_column(Integer)
+    satellites_per_plane: Mapped[int | None] = mapped_column(Integer)
+
+    planned_satellite_count: Mapped[int | None] = mapped_column(Integer)
+
+    raan_spacing_deg: Mapped[float | None] = mapped_column(Float)
+    mean_anomaly_spacing_deg: Mapped[float | None] = mapped_column(Float)
+
+    notes: Mapped[str | None] = mapped_column(Text)
+
+    architecture_version: Mapped["ArchitectureVersion"] = relationship(
+        back_populates="shells"
+    )
+
+    assignments: Mapped[list["SatelliteAssignment"]] = relationship(
+        back_populates="shell"
+    )
