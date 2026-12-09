@@ -1,0 +1,25 @@
+services:
+  database:
+    image: postgis/postgis:16-3.4
+    container_name: constellation-monitor-db
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: constellation_monitor
+      POSTGRES_USER: constellation
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U constellation -d constellation_monitor"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:
