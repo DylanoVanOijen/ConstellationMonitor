@@ -2,30 +2,53 @@
 
 import { useEffect, useState } from "react";
 
+interface ConstellationCategory {
+  id: number;
+  name: string;
+  slug: string;
+}
+
 interface Constellation {
   id: number;
   name: string;
-  operator: string;
-  category: string;
+  slug: string;
+  operator: string | null;
+  description: string | null;
+  category: ConstellationCategory;
 }
 
 export default function Home() {
   const [constellations, setConstellations] =
     useState<Constellation[]>([]);
 
+  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("http://localhost:8000/api/constellations")
-      .then((response) => {
+    async function loadConstellations() {
+      try {
+        const response = await fetch(
+          "http://localhost:8000/api/constellations"
+        );
+
         if (!response.ok) {
           throw new Error("Could not retrieve constellations");
         }
 
-        return response.json();
-      })
-      .then((data) => setConstellations(data))
-      .catch((err) => setError(err.message));
+        const data: Constellation[] = await response.json();
+        setConstellations(data);
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Could not retrieve constellations"
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    }
+
+    loadConstellations();
   }, []);
 
   return (
@@ -42,7 +65,21 @@ export default function Home() {
         Available constellations
       </h2>
 
-      {error && <p className="text-red-500">{error}</p>}
+      {isLoading && (
+        <p className="mt-4 text-gray-500">
+          Loading constellations...
+        </p>
+      )}
+
+      {!isLoading && error && (
+        <p className="mt-4 text-red-500">{error}</p>
+      )}
+
+      {!isLoading && !error && constellations.length === 0 && (
+        <p className="mt-4 text-gray-500">
+          No constellations available.
+        </p>
+      )}
 
       <div className="mt-4 space-y-3">
         {constellations.map((constellation) => (
@@ -54,10 +91,15 @@ export default function Home() {
               {constellation.name}
             </h3>
 
-            <p>{constellation.category}</p>
+            <p>{constellation.category.name}</p>
 
             <p className="text-sm text-gray-500">
-              {constellation.operator}
+              {constellation.operator ?? "Operator unavailable"}
+            </p>
+
+            <p className="mt-2 text-sm">
+              {constellation.description ??
+                "No description available"}
             </p>
           </div>
         ))}
