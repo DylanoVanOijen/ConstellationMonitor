@@ -5,7 +5,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+
+from app.database import get_db
+from app.models.constellation import Constellation
+from app.schemas.constellation import ConstellationResponse
 
 app = FastAPI(
     title="Constellation Monitor API",
@@ -38,27 +44,17 @@ def health():
     }
 
 
-@app.get("/api/constellations")
-def get_constellations():
-    return [
-        {
-            "id": 1,
-            "name": "GPS",
-            "operator": "United States Space Force",
-            "category": "Navigation"
-        },
-        {
-            "id": 2,
-            "name": "Galileo",
-            "operator": "European Union",
-            "category": "Navigation"
-        },
-        {
-            "id": 3,
-            "name": "Starlink",
-            "operator": "SpaceX",
-            "category": "Communication"
-        }
-    ]
+@app.get(
+    "/api/constellations",
+    response_model=list[ConstellationResponse]
+)
+def get_constellations(db: Session = Depends(get_db)):
+    statement = (
+        select(Constellation)
+        .options(selectinload(Constellation.category))
+        .order_by(Constellation.id)
+    )
+
+    return db.scalars(statement).all()
     
     
