@@ -5,7 +5,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
@@ -56,5 +56,27 @@ def get_constellations(db: Session = Depends(get_db)):
     )
 
     return db.scalars(statement).all()
+
+
+@app.get(
+    "/api/constellations/{slug}",
+    response_model=ConstellationResponse
+)
+def get_constellation(slug: str, db: Session = Depends(get_db)):
+    statement = (
+        select(Constellation)
+        .where(Constellation.slug == slug)
+        .options(selectinload(Constellation.category))
+    )
+
+    constellation = db.scalar(statement)
+
+    if constellation is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Constellation not found",
+        )
+
+    return constellation
     
     
