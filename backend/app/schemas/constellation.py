@@ -49,3 +49,17 @@ class OrbitalShellResponse(BaseModel):
     raan_spacing_deg: float | None
     mean_anomaly_spacing_deg: float | None
     notes: str | None
+
+
+class OrbitalPlaneResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    shell_id: int
+    plane_number: int
+    raan_deg: float | None
+    inclination_deg: float | None
+    argument_of_perigee_deg: float | None
+    mean_anomaly_offset_deg: float | None
+    planned_satellite_count: int | None
+    notes: str | None

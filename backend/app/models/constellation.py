@@ -8,6 +8,7 @@ from sqlalchemy import (
     Integer,
     ForeignKey,
     DateTime,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -55,6 +56,10 @@ class Constellation(Base):
         back_populates="constellation",
         cascade="all, delete-orphan"
     )
+
+    satellite_memberships: Mapped[
+        list["SatelliteConstellationMembership"]
+    ] = relationship(back_populates="constellation")
 
 
 class ArchitectureVersion(Base):
@@ -122,6 +127,41 @@ class OrbitalShell(Base):
         back_populates="shells"
     )
 
+    planes: Mapped[list["OrbitalPlane"]] = relationship(
+        back_populates="shell",
+        cascade="all, delete-orphan"
+    )
+
     assignments: Mapped[list["SatelliteAssignment"]] = relationship(
         back_populates="shell"
     )
+
+
+class OrbitalPlane(Base):
+    __tablename__ = "orbital_planes"
+
+    __table_args__ = (
+        UniqueConstraint(
+            "shell_id",
+            "id",
+            name="uq_orbital_planes_shell_id_id",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    shell_id: Mapped[int] = mapped_column(
+        ForeignKey("orbital_shells.id")
+    )
+
+    plane_number: Mapped[int] = mapped_column(Integer)
+
+    raan_deg: Mapped[float | None] = mapped_column(Float)
+    inclination_deg: Mapped[float | None] = mapped_column(Float)
+    argument_of_perigee_deg: Mapped[float | None] = mapped_column(Float)
+    mean_anomaly_offset_deg: Mapped[float | None] = mapped_column(Float)
+
+    planned_satellite_count: Mapped[int | None] = mapped_column(Integer)
+    notes: Mapped[str | None] = mapped_column(Text)
+
+    shell: Mapped["OrbitalShell"] = relationship(back_populates="planes")

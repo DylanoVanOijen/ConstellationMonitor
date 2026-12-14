@@ -23,7 +23,17 @@ def test_database() -> Iterator[sessionmaker[Session]]:
         bind=engine,
     )
 
-    Base.metadata.create_all(bind=engine)
+    excluded_tables = {
+        "satellite_constellation_memberships",
+        "satellite_assignments",
+    }
+    sqlite_tables = [
+        table
+        for table in Base.metadata.tables.values()
+        if table.name not in excluded_tables
+    ]
+
+    Base.metadata.create_all(bind=engine, tables=sqlite_tables)
 
     def override_get_db() -> Iterator[Session]:
         with testing_session_local() as db:
@@ -34,7 +44,7 @@ def test_database() -> Iterator[sessionmaker[Session]]:
     yield testing_session_local
 
     app.dependency_overrides.pop(get_db, None)
-    Base.metadata.drop_all(bind=engine)
+    Base.metadata.drop_all(bind=engine, tables=sqlite_tables)
     engine.dispose()
 
 

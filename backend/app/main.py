@@ -10,12 +10,23 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
-from app.models.constellation import ArchitectureVersion, Constellation
+from app.models.constellation import (
+    ArchitectureVersion,
+    Constellation,
+    OrbitalShell,
+)
+from app.models.organization import Organization
+from app.models.satellite import Satellite
+from app.models.source import Source
 from app.schemas.constellation import (
     ArchitectureVersionResponse,
     ConstellationResponse,
+    OrbitalPlaneResponse,
     OrbitalShellResponse,
 )
+from app.schemas.organization import OrganizationResponse
+from app.schemas.satellite import SatelliteResponse
+from app.schemas.source import SourceResponse
 
 app = FastAPI(
     title="Constellation Monitor API",
@@ -160,5 +171,135 @@ def get_orbital_shells(
         architecture_version.shells,
         key=lambda shell: (shell.name, shell.id),
     )
+
+
+@app.get(
+    "/api/constellations/{slug}/architecture-versions/"
+    "{version_id}/shells/{shell_id}/planes",
+    response_model=list[OrbitalPlaneResponse]
+)
+def get_orbital_planes(
+    slug: str,
+    version_id: int,
+    shell_id: int,
+    db: Session = Depends(get_db),
+):
+    statement = (
+        select(OrbitalShell)
+        .join(
+            ArchitectureVersion,
+            OrbitalShell.architecture_version_id == ArchitectureVersion.id,
+        )
+        .join(
+            Constellation,
+            ArchitectureVersion.constellation_id == Constellation.id,
+        )
+        .where(
+            Constellation.slug == slug,
+            ArchitectureVersion.id == version_id,
+            OrbitalShell.id == shell_id,
+        )
+        .options(selectinload(OrbitalShell.planes))
+    )
+
+    shell = db.scalar(statement)
+
+    if shell is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Orbital shell not found",
+        )
+
+    return sorted(
+        shell.planes,
+        key=lambda plane: (plane.plane_number, plane.id),
+    )
+
+
+@app.get(
+    "/api/satellites",
+    response_model=list[SatelliteResponse]
+)
+def get_satellites(db: Session = Depends(get_db)):
+    statement = select(Satellite).order_by(Satellite.id)
+
+    return db.scalars(statement).all()
+
+
+@app.get(
+    "/api/satellites/{satellite_id}",
+    response_model=SatelliteResponse
+)
+def get_satellite(
+    satellite_id: int,
+    db: Session = Depends(get_db),
+):
+    satellite = db.get(Satellite, satellite_id)
+
+    if satellite is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Satellite not found",
+        )
+
+    return satellite
+
+
+@app.get(
+    "/api/organizations",
+    response_model=list[OrganizationResponse]
+)
+def get_organizations(db: Session = Depends(get_db)):
+    statement = select(Organization).order_by(Organization.id)
+
+    return db.scalars(statement).all()
+
+
+@app.get(
+    "/api/organizations/{organization_id}",
+    response_model=OrganizationResponse
+)
+def get_organization(
+    organization_id: int,
+    db: Session = Depends(get_db),
+):
+    organization = db.get(Organization, organization_id)
+
+    if organization is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Organization not found",
+        )
+
+    return organization
+
+
+@app.get(
+    "/api/sources",
+    response_model=list[SourceResponse]
+)
+def get_sources(db: Session = Depends(get_db)):
+    statement = select(Source).order_by(Source.id)
+
+    return db.scalars(statement).all()
+
+
+@app.get(
+    "/api/sources/{source_id}",
+    response_model=SourceResponse
+)
+def get_source(
+    source_id: int,
+    db: Session = Depends(get_db),
+):
+    source = db.get(Source, source_id)
+
+    if source is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Source not found",
+        )
+
+    return source
     
     
