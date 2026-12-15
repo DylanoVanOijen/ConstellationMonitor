@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -6,7 +7,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 
 from fastapi import Depends, FastAPI, HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
@@ -16,7 +17,7 @@ from app.models.constellation import (
     OrbitalShell,
 )
 from app.models.organization import Organization
-from app.models.satellite import Satellite
+from app.models.satellite import Satellite, SatelliteAssignment
 from app.models.source import Source
 from app.schemas.constellation import (
     ArchitectureVersionResponse,
@@ -26,7 +27,17 @@ from app.schemas.constellation import (
 )
 from app.schemas.organization import OrganizationResponse
 from app.schemas.satellite import SatelliteResponse
+from app.schemas.satellite_assignment import (
+    SatelliteAssignmentCreate,
+    SatelliteAssignmentResponse,
+)
 from app.schemas.source import SourceResponse
+from app.services.satellite_assignment_service import (
+    AssignmentConflictError,
+    AssignmentNotFoundError,
+    AssignmentValidationError,
+    SatelliteAssignmentService,
+)
 
 app = FastAPI(
     title="Constellation Monitor API",
@@ -243,6 +254,109 @@ def get_satellite(
         )
 
     return satellite
+
+
+@app.post(
+    "/api/satellites/{satellite_id}/assignments",
+    response_model=SatelliteAssignmentResponse,
+    status_code=201,
+)
+def register_satellite_assignment(
+    satellite_id: int,
+    data: SatelliteAssignmentCreate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            assignment = SatelliteAssignmentService(
+                db
+            ).register_assignment(satellite_id, data)
+            response = SatelliteAssignmentResponse.model_validate(
+                assignment
+            )
+    except AssignmentNotFoundError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=str(exc),
+        ) from exc
+    except AssignmentValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=str(exc),
+        ) from exc
+    except AssignmentConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=str(exc),
+        ) from exc
+
+    return response
+
+
+@app.get(
+    "/api/satellites/{satellite_id}/assignments",
+    response_model=list[SatelliteAssignmentResponse],
+)
+def get_satellite_assignments(
+    satellite_id: int,
+    db: Session = Depends(get_db),
+):
+    if db.get(Satellite, satellite_id) is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Satellite not found",
+        )
+
+    statement = (
+        select(SatelliteAssignment)
+        .where(
+            SatelliteAssignment.satellite_id == satellite_id
+        )
+        .order_by(
+            SatelliteAssignment.valid_from,
+            SatelliteAssignment.id,
+        )
+    )
+
+    return db.scalars(statement).all()
+
+
+@app.get(
+    "/api/satellites/{satellite_id}/assignments/current",
+    response_model=SatelliteAssignmentResponse,
+)
+def get_current_satellite_assignment(
+    satellite_id: int,
+    db: Session = Depends(get_db),
+):
+    if db.get(Satellite, satellite_id) is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Satellite not found",
+        )
+
+    at = datetime.now(timezone.utc)
+    statement = (
+        select(SatelliteAssignment)
+        .where(
+            SatelliteAssignment.satellite_id == satellite_id,
+            SatelliteAssignment.valid_from <= at,
+            or_(
+                SatelliteAssignment.valid_until.is_(None),
+                at < SatelliteAssignment.valid_until,
+            ),
+        )
+        .limit(1)
+    )
+    assignment = db.scalar(statement)
+
+    if assignment is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Current assignment not found",
+        )
+
+    return assignment
 
 
 @app.get(
