@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
 from pathlib import Path
+import re
+import unicodedata
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -8,20 +10,28 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 from fastapi import Depends, FastAPI, HTTPException
 from sqlalchemy import or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.database import get_db
 from app.models.constellation import (
     ArchitectureVersion,
     Constellation,
+    ConstellationCategory,
     OrbitalShell,
 )
 from app.models.organization import Organization
 from app.models.satellite import Satellite, SatelliteAssignment
 from app.models.source import Source
 from app.schemas.constellation import (
+    ArchitectureVersionCreate,
     ArchitectureVersionResponse,
+    ArchitectureVersionStatusUpdate,
+    ArchitectureVersionUpdate,
+    ConstellationCategoryResponse,
+    ConstellationCreate,
     ConstellationResponse,
+    ConstellationUpdate,
     OrbitalPlaneResponse,
     OrbitalShellResponse,
 )
@@ -44,6 +54,14 @@ app = FastAPI(
     description="API for satellite constellation monitoring",
     version="0.1.0"
 )
+
+ARCHITECTURE_VERSION_STATUS_TRANSITIONS = {
+    "draft": {"announced", "planned"},
+    "announced": {"planned", "superseded"},
+    "planned": {"operational", "superseded"},
+    "operational": {"superseded"},
+    "superseded": set(),
+}
 
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -84,6 +102,36 @@ def _get_constellation_by_slug(
     return db.scalar(statement)
 
 
+def _generate_constellation_slug(name: str) -> str:
+    normalized = unicodedata.normalize("NFKD", name)
+    ascii_name = normalized.encode("ascii", "ignore").decode("ascii")
+    slug = re.sub(
+        r"[^a-z0-9]+",
+        "-",
+        ascii_name.casefold(),
+    ).strip("-")
+
+    return slug
+
+
+@app.get(
+    "/api/constellation-categories",
+    response_model=list[ConstellationCategoryResponse],
+)
+def get_constellation_categories(
+    db: Session = Depends(get_db),
+):
+    statement = (
+        select(ConstellationCategory)
+        .order_by(
+            ConstellationCategory.name,
+            ConstellationCategory.id,
+        )
+    )
+
+    return db.scalars(statement).all()
+
+
 @app.get(
     "/api/constellations",
     response_model=list[ConstellationResponse]
@@ -118,6 +166,107 @@ def get_constellation(slug: str, db: Session = Depends(get_db)):
     return constellation
 
 
+@app.post(
+    "/api/constellations",
+    response_model=ConstellationResponse,
+    status_code=201,
+)
+def create_constellation(
+    data: ConstellationCreate,
+    db: Session = Depends(get_db),
+):
+    slug = _generate_constellation_slug(data.name)
+    if not slug:
+        raise HTTPException(
+            status_code=422,
+            detail="Generated constellation slug is invalid",
+        )
+
+    try:
+        with db.begin():
+            category = db.get(
+                ConstellationCategory,
+                data.category_id,
+            )
+            if category is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Constellation category not found",
+                )
+
+            existing_slug = db.scalar(
+                select(Constellation.id).where(
+                    Constellation.slug == slug
+                )
+            )
+            if existing_slug is not None:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Constellation slug already exists",
+                )
+
+            constellation = Constellation(
+                name=data.name,
+                slug=slug,
+                operator=data.operator,
+                description=data.description,
+                website=data.website,
+                category=category,
+            )
+            db.add(constellation)
+            db.flush()
+            response = ConstellationResponse.model_validate(
+                constellation
+            )
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Constellation conflicts with database constraints",
+        ) from exc
+
+    return response
+
+
+@app.patch(
+    "/api/constellations/{slug}",
+    response_model=ConstellationResponse,
+)
+def update_constellation(
+    slug: str,
+    data: ConstellationUpdate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            constellation = _get_constellation_by_slug(
+                db,
+                slug,
+                selectinload(Constellation.category),
+            )
+            if constellation is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Constellation not found",
+                )
+
+            for field, value in data.model_dump(
+                exclude_unset=True
+            ).items():
+                setattr(constellation, field, value)
+
+            db.flush()
+            response = ConstellationResponse.model_validate(
+                constellation
+            )
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Constellation conflicts with database constraints",
+        ) from exc
+
+    return response
+
+
 @app.get(
     "/api/constellations/{slug}/architecture-versions",
     response_model=list[ArchitectureVersionResponse]
@@ -146,6 +295,236 @@ def get_architecture_versions(
             version.id,
         ),
     )
+
+
+@app.post(
+    "/api/constellations/{slug}/architecture-versions",
+    response_model=ArchitectureVersionResponse,
+    status_code=201,
+)
+def create_architecture_version(
+    slug: str,
+    data: ArchitectureVersionCreate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            constellation = _get_constellation_by_slug(db, slug)
+            if constellation is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Constellation not found",
+                )
+
+            architecture_version = ArchitectureVersion(
+                constellation=constellation,
+                name=data.name,
+                status="draft",
+                valid_from=data.valid_from,
+                valid_until=data.valid_until,
+                notes=data.notes,
+            )
+            db.add(architecture_version)
+            db.flush()
+            response = ArchitectureVersionResponse.model_validate(
+                architecture_version
+            )
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Architecture version conflicts with "
+                "database constraints"
+            ),
+        ) from exc
+
+    return response
+
+
+@app.get(
+    "/api/constellations/{slug}/architecture-versions/{version_id}",
+    response_model=ArchitectureVersionResponse,
+)
+def get_architecture_version(
+    slug: str,
+    version_id: int,
+    db: Session = Depends(get_db),
+):
+    constellation = _get_constellation_by_slug(db, slug)
+    if constellation is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Constellation not found",
+        )
+
+    statement = (
+        select(ArchitectureVersion)
+        .where(
+            ArchitectureVersion.id == version_id,
+            ArchitectureVersion.constellation_id
+            == constellation.id,
+        )
+    )
+    architecture_version = db.scalar(statement)
+
+    if architecture_version is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Architecture version not found",
+        )
+
+    return architecture_version
+
+
+@app.patch(
+    "/api/constellations/{slug}/architecture-versions/{version_id}",
+    response_model=ArchitectureVersionResponse,
+)
+def update_architecture_version(
+    slug: str,
+    version_id: int,
+    data: ArchitectureVersionUpdate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            constellation = _get_constellation_by_slug(db, slug)
+            if constellation is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Constellation not found",
+                )
+
+            statement = (
+                select(ArchitectureVersion)
+                .where(
+                    ArchitectureVersion.id == version_id,
+                    ArchitectureVersion.constellation_id
+                    == constellation.id,
+                )
+            )
+            architecture_version = db.scalar(statement)
+
+            if architecture_version is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Architecture version not found",
+                )
+
+            if architecture_version.status != "draft":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Only draft architecture versions can "
+                        "be updated"
+                    ),
+                )
+
+            updates = data.model_dump(exclude_unset=True)
+            for field, value in updates.items():
+                setattr(architecture_version, field, value)
+
+            valid_from = architecture_version.valid_from
+            valid_until = architecture_version.valid_until
+            if valid_until is not None and valid_from is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="valid_until requires valid_from",
+                )
+            if (
+                valid_from is not None
+                and valid_until is not None
+                and valid_until <= valid_from
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        "valid_until must be later than valid_from"
+                    ),
+                )
+
+            db.flush()
+            response = ArchitectureVersionResponse.model_validate(
+                architecture_version
+            )
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Architecture version conflicts with "
+                "database constraints"
+            ),
+        ) from exc
+
+    return response
+
+
+@app.patch(
+    "/api/constellations/{slug}/architecture-versions/"
+    "{version_id}/status",
+    response_model=ArchitectureVersionResponse,
+)
+def update_architecture_version_status(
+    slug: str,
+    version_id: int,
+    data: ArchitectureVersionStatusUpdate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            constellation = _get_constellation_by_slug(db, slug)
+            if constellation is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Constellation not found",
+                )
+
+            statement = (
+                select(ArchitectureVersion)
+                .where(
+                    ArchitectureVersion.id == version_id,
+                    ArchitectureVersion.constellation_id
+                    == constellation.id,
+                )
+            )
+            architecture_version = db.scalar(statement)
+
+            if architecture_version is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Architecture version not found",
+                )
+
+            allowed_statuses = (
+                ARCHITECTURE_VERSION_STATUS_TRANSITIONS.get(
+                    architecture_version.status,
+                    set(),
+                )
+            )
+            if data.status not in allowed_statuses:
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Invalid architecture version status "
+                        "transition"
+                    ),
+                )
+
+            architecture_version.status = data.status
+            db.flush()
+            response = ArchitectureVersionResponse.model_validate(
+                architecture_version
+            )
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Architecture version conflicts with "
+                "database constraints"
+            ),
+        ) from exc
+
+    return response
 
 
 @app.get(

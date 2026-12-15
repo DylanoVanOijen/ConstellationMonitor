@@ -2,6 +2,7 @@
 from datetime import datetime
 
 from sqlalchemy import (
+    CheckConstraint,
     String,
     Text,
     Float,
@@ -64,6 +65,20 @@ class Constellation(Base):
 
 class ArchitectureVersion(Base):
     __tablename__ = "architecture_versions"
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN "
+            "('draft', 'announced', 'planned', "
+            "'operational', 'superseded')",
+            name="ck_architecture_version_status",
+        ),
+        CheckConstraint(
+            "valid_until IS NULL OR "
+            "(valid_from IS NOT NULL AND valid_until > valid_from)",
+            name="ck_architecture_version_valid_period",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
 
