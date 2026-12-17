@@ -6,6 +6,8 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import create_engine, delete, text
@@ -1796,6 +1798,184 @@ def test_migration_stops_for_existing_null_valid_from(
             migration._ensure_valid_from_is_populated(
                 db.connection()
             )
+
+
+def _load_plane_number_migration():
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "f1a2b3c4d5e6_add_unique_orbital_plane_number.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "plane_number_migration",
+        migration_path,
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    return migration
+
+
+def test_plane_number_migration_stops_for_duplicates(
+    postgres_assignment_database,
+) -> None:
+    with postgres_assignment_database() as db:
+        version = _add_constellation_and_version(db)
+        shell = _add_shell(db, version, 1)
+        _add_plane(db, shell, 1)
+        db.commit()
+
+        db.execute(
+            text(
+                "ALTER TABLE orbital_planes "
+                "DROP CONSTRAINT "
+                "uq_orbital_planes_shell_id_plane_number"
+            )
+        )
+        db.commit()
+
+        duplicate = _add_plane(db, shell, 2)
+        duplicate.plane_number = 1
+        db.commit()
+
+        migration = _load_plane_number_migration()
+        with pytest.raises(
+            RuntimeError,
+            match="duplicate plane number group",
+        ):
+            migration._ensure_plane_numbers_are_unique(
+                db.connection()
+            )
+
+
+def test_plane_number_migration_preserves_assignment_data(
+    postgres_assignment_database,
+) -> None:
+    with postgres_assignment_database() as db:
+        version = _add_constellation_and_version(db)
+        shell = _add_shell(db, version, 1)
+        plane = _add_plane(db, shell, 1)
+        satellite = _add_satellite(db, 1)
+        db.add(
+            _assignment(
+                satellite=satellite,
+                shell=shell,
+                plane=plane,
+                certainty="confirmed",
+            )
+        )
+        db.commit()
+
+        db.execute(
+            text(
+                "ALTER TABLE orbital_planes "
+                "DROP CONSTRAINT "
+                "uq_orbital_planes_shell_id_plane_number"
+            )
+        )
+        db.commit()
+
+        migration = _load_plane_number_migration()
+        migration.op = Operations(
+            MigrationContext.configure(db.connection())
+        )
+
+        migration.upgrade()
+        assert db.query(OrbitalPlane).count() == 1
+        assert db.query(SatelliteAssignment).count() == 1
+        assert db.query(SatelliteAssignment).one().plane_id == 1
+
+        migration.downgrade()
+        assert db.query(OrbitalPlane).count() == 1
+        assert db.query(SatelliteAssignment).count() == 1
+        assert db.query(SatelliteAssignment).one().plane_id == 1
+
+
+def _load_orbital_check_migration():
+    migration_path = (
+        Path(__file__).resolve().parents[1]
+        / "alembic"
+        / "versions"
+        / "a4b5c6d7e8f9_add_orbital_shell_plane_checks.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "orbital_check_migration",
+        migration_path,
+    )
+    assert spec is not None
+    assert spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    return migration
+
+
+def test_orbital_check_migration_preserves_assignment_data(
+    postgres_assignment_database,
+) -> None:
+    with postgres_assignment_database() as db:
+        version = _add_constellation_and_version(db)
+        shell = _add_shell(db, version, 1)
+        plane = _add_plane(db, shell, 1)
+        satellite = _add_satellite(db, 1)
+        db.add(
+            _assignment(
+                satellite=satellite,
+                shell=shell,
+                plane=plane,
+                certainty="confirmed",
+            )
+        )
+        db.commit()
+
+        constraint_names = (
+            "ck_orbital_shells_altitude_km",
+            "ck_orbital_shells_inclination_deg",
+            "ck_orbital_shells_eccentricity",
+            "ck_orbital_shells_plane_count",
+            "ck_orbital_shells_satellites_per_plane",
+            "ck_orbital_shells_planned_satellite_count",
+            "ck_orbital_shells_raan_spacing_deg",
+            "ck_orbital_shells_mean_anomaly_spacing_deg",
+            "ck_orbital_shells_name_not_blank_and_trimmed",
+            "ck_orbital_planes_plane_number",
+            "ck_orbital_planes_raan_deg",
+            "ck_orbital_planes_inclination_deg",
+            "ck_orbital_planes_argument_of_perigee_deg",
+            "ck_orbital_planes_mean_anomaly_offset_deg",
+            "ck_orbital_planes_planned_satellite_count",
+        )
+        for constraint_name in constraint_names:
+            table_name = (
+                "orbital_shells"
+                if constraint_name.startswith("ck_orbital_shells")
+                else "orbital_planes"
+            )
+            db.execute(
+                text(
+                    f"ALTER TABLE {table_name} "
+                    f'DROP CONSTRAINT IF EXISTS "{constraint_name}"'
+                )
+            )
+        db.commit()
+
+        migration = _load_orbital_check_migration()
+        migration.op = Operations(
+            MigrationContext.configure(db.connection())
+        )
+        migration.upgrade()
+
+        assert db.query(OrbitalShell).count() == 1
+        assert db.query(OrbitalPlane).count() == 1
+        assert db.query(SatelliteAssignment).count() == 1
+        assert db.query(SatelliteAssignment).one().plane_id == 1
+
+        migration.downgrade()
+        assert db.query(OrbitalShell).count() == 1
+        assert db.query(OrbitalPlane).count() == 1
+        assert db.query(SatelliteAssignment).count() == 1
+        assert db.query(SatelliteAssignment).one().plane_id == 1
 
 
 def test_api_post_registers_assignment(

@@ -1,14 +1,30 @@
 from datetime import datetime
-from typing import Literal
+from math import isfinite
+from typing import Annotated, Literal
 
 from pydantic import (
     AwareDatetime,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
+    Field,
+    NonNegativeInt,
     PositiveInt,
     field_validator,
     model_validator,
 )
+
+
+def _replace_non_finite_float(value):
+    if isinstance(value, float) and not isfinite(value):
+        return "not finite"
+    return value
+
+
+FiniteFloat = Annotated[
+    float,
+    BeforeValidator(_replace_non_finite_float),
+]
 
 
 class ConstellationCategoryResponse(BaseModel):
@@ -212,6 +228,101 @@ class OrbitalShellResponse(BaseModel):
     notes: str | None
 
 
+class OrbitalShellCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    name: str
+    altitude_km: FiniteFloat | None = Field(default=None, gt=0)
+    inclination_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+    )
+    eccentricity: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=1,
+    )
+    orbit_type: str | None = Field(default=None, max_length=50)
+    plane_count: PositiveInt | None = None
+    satellites_per_plane: NonNegativeInt | None = None
+    planned_satellite_count: NonNegativeInt | None = None
+    raan_spacing_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    mean_anomaly_spacing_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    notes: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("name cannot be empty")
+        if len(value) > 150:
+            raise ValueError("name cannot exceed 150 characters")
+        return value
+
+
+class OrbitalShellUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    name: str | None = None
+    altitude_km: FiniteFloat | None = Field(default=None, gt=0)
+    inclination_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+    )
+    eccentricity: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=1,
+    )
+    orbit_type: str | None = Field(default=None, max_length=50)
+    plane_count: PositiveInt | None = None
+    satellites_per_plane: NonNegativeInt | None = None
+    planned_satellite_count: NonNegativeInt | None = None
+    raan_spacing_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    mean_anomaly_spacing_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    notes: str | None = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def validate_name(cls, value):
+        if value is None:
+            raise ValueError("name cannot be null")
+        if not isinstance(value, str):
+            raise ValueError("name must be a string")
+
+        value = value.strip()
+        if not value:
+            raise ValueError("name cannot be empty")
+        if len(value) > 150:
+            raise ValueError("name cannot exceed 150 characters")
+        return value
+
+    @model_validator(mode="after")
+    def validate_non_empty_update(self):
+        if not self.model_fields_set:
+            raise ValueError("At least one field must be provided")
+        return self
+
+
 class OrbitalPlaneResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -224,3 +335,72 @@ class OrbitalPlaneResponse(BaseModel):
     mean_anomaly_offset_deg: float | None
     planned_satellite_count: int | None
     notes: str | None
+
+
+class OrbitalPlaneCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    plane_number: PositiveInt
+    raan_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    inclination_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+    )
+    argument_of_perigee_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    mean_anomaly_offset_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    planned_satellite_count: NonNegativeInt | None = None
+    notes: str | None = None
+
+
+class OrbitalPlaneUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    plane_number: PositiveInt | None = None
+    raan_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    inclination_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+    )
+    argument_of_perigee_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    mean_anomaly_offset_deg: FiniteFloat | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+    )
+    planned_satellite_count: NonNegativeInt | None = None
+    notes: str | None = None
+
+    @field_validator("plane_number", mode="before")
+    @classmethod
+    def validate_plane_number(cls, value):
+        if value is None:
+            raise ValueError("plane_number cannot be null")
+        return value
+
+    @model_validator(mode="after")
+    def validate_non_empty_update(self):
+        if not self.model_fields_set:
+            raise ValueError("At least one field must be provided")
+        return self

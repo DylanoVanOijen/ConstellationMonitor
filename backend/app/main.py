@@ -18,6 +18,7 @@ from app.models.constellation import (
     ArchitectureVersion,
     Constellation,
     ConstellationCategory,
+    OrbitalPlane,
     OrbitalShell,
 )
 from app.models.organization import Organization
@@ -32,8 +33,12 @@ from app.schemas.constellation import (
     ConstellationCreate,
     ConstellationResponse,
     ConstellationUpdate,
+    OrbitalPlaneCreate,
     OrbitalPlaneResponse,
+    OrbitalPlaneUpdate,
+    OrbitalShellCreate,
     OrbitalShellResponse,
+    OrbitalShellUpdate,
 )
 from app.schemas.organization import OrganizationResponse
 from app.schemas.satellite import SatelliteResponse
@@ -486,6 +491,7 @@ def update_architecture_version_status(
                     ArchitectureVersion.constellation_id
                     == constellation.id,
                 )
+                .with_for_update()
             )
             architecture_version = db.scalar(statement)
 
@@ -563,6 +569,235 @@ def get_orbital_shells(
     )
 
 
+def _get_draft_architecture_version_for_mutation(
+    db: Session,
+    slug: str,
+    version_id: int,
+) -> ArchitectureVersion:
+    constellation = _get_constellation_by_slug(db, slug)
+    if constellation is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Constellation not found",
+        )
+
+    statement = (
+        select(ArchitectureVersion)
+        .where(
+            ArchitectureVersion.id == version_id,
+            ArchitectureVersion.constellation_id
+            == constellation.id,
+        )
+        .with_for_update()
+    )
+    architecture_version = db.scalar(statement)
+
+    if architecture_version is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Architecture version not found",
+        )
+
+    if architecture_version.status != "draft":
+        raise HTTPException(
+            status_code=409,
+            detail="Only draft architecture versions can be updated",
+        )
+
+    return architecture_version
+
+
+def _shell_name_exists(
+    db: Session,
+    architecture_version_id: int,
+    name: str,
+    *,
+    excluding_shell_id: int | None = None,
+) -> bool:
+    statement = (
+        select(OrbitalShell.id)
+        .where(
+            OrbitalShell.architecture_version_id
+            == architecture_version_id,
+            OrbitalShell.name == name,
+        )
+    )
+    if excluding_shell_id is not None:
+        statement = statement.where(
+            OrbitalShell.id != excluding_shell_id
+        )
+
+    return db.scalar(statement) is not None
+
+
+def _get_shell_for_plane_mutation(
+    db: Session,
+    architecture_version_id: int,
+    shell_id: int,
+) -> OrbitalShell:
+    statement = (
+        select(OrbitalShell)
+        .where(
+            OrbitalShell.id == shell_id,
+            OrbitalShell.architecture_version_id
+            == architecture_version_id,
+        )
+        .with_for_update()
+    )
+    shell = db.scalar(statement)
+
+    if shell is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Orbital shell not found",
+        )
+
+    return shell
+
+
+def _plane_number_exists(
+    db: Session,
+    shell_id: int,
+    plane_number: int,
+    *,
+    excluding_plane_id: int | None = None,
+) -> bool:
+    statement = (
+        select(OrbitalPlane.id)
+        .where(
+            OrbitalPlane.shell_id == shell_id,
+            OrbitalPlane.plane_number == plane_number,
+        )
+    )
+    if excluding_plane_id is not None:
+        statement = statement.where(
+            OrbitalPlane.id != excluding_plane_id
+        )
+
+    return db.scalar(statement) is not None
+
+
+@app.post(
+    "/api/constellations/{slug}/architecture-versions/"
+    "{version_id}/shells",
+    response_model=OrbitalShellResponse,
+    status_code=201,
+)
+def create_orbital_shell(
+    slug: str,
+    version_id: int,
+    data: OrbitalShellCreate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            architecture_version = (
+                _get_draft_architecture_version_for_mutation(
+                    db,
+                    slug,
+                    version_id,
+                )
+            )
+
+            if _shell_name_exists(
+                db,
+                architecture_version.id,
+                data.name,
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Orbital shell name already exists in this "
+                        "architecture version"
+                    ),
+                )
+
+            shell = OrbitalShell(
+                architecture_version=architecture_version,
+                **data.model_dump(),
+            )
+            db.add(shell)
+            db.flush()
+            response = OrbitalShellResponse.model_validate(shell)
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Orbital shell conflicts with database constraints",
+        ) from exc
+
+    return response
+
+
+@app.patch(
+    "/api/constellations/{slug}/architecture-versions/"
+    "{version_id}/shells/{shell_id}",
+    response_model=OrbitalShellResponse,
+)
+def update_orbital_shell(
+    slug: str,
+    version_id: int,
+    shell_id: int,
+    data: OrbitalShellUpdate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            architecture_version = (
+                _get_draft_architecture_version_for_mutation(
+                    db,
+                    slug,
+                    version_id,
+                )
+            )
+
+            statement = (
+                select(OrbitalShell)
+                .where(
+                    OrbitalShell.id == shell_id,
+                    OrbitalShell.architecture_version_id
+                    == architecture_version.id,
+                )
+            )
+            shell = db.scalar(statement)
+
+            if shell is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Orbital shell not found",
+                )
+
+            updates = data.model_dump(exclude_unset=True)
+            if (
+                "name" in updates
+                and _shell_name_exists(
+                    db,
+                    architecture_version.id,
+                    updates["name"],
+                    excluding_shell_id=shell.id,
+                )
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Orbital shell name already exists in this "
+                        "architecture version"
+                    ),
+                )
+
+            for field, value in updates.items():
+                setattr(shell, field, value)
+
+            db.flush()
+            response = OrbitalShellResponse.model_validate(shell)
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Orbital shell conflicts with database constraints",
+        ) from exc
+
+    return response
+
+
 @app.get(
     "/api/constellations/{slug}/architecture-versions/"
     "{version_id}/shells/{shell_id}/planes",
@@ -604,6 +839,139 @@ def get_orbital_planes(
         shell.planes,
         key=lambda plane: (plane.plane_number, plane.id),
     )
+
+
+@app.post(
+    "/api/constellations/{slug}/architecture-versions/"
+    "{version_id}/shells/{shell_id}/planes",
+    response_model=OrbitalPlaneResponse,
+    status_code=201,
+)
+def create_orbital_plane(
+    slug: str,
+    version_id: int,
+    shell_id: int,
+    data: OrbitalPlaneCreate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            architecture_version = (
+                _get_draft_architecture_version_for_mutation(
+                    db,
+                    slug,
+                    version_id,
+                )
+            )
+            shell = _get_shell_for_plane_mutation(
+                db,
+                architecture_version.id,
+                shell_id,
+            )
+
+            if _plane_number_exists(
+                db,
+                shell.id,
+                data.plane_number,
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Orbital plane number already exists in this "
+                        "shell"
+                    ),
+                )
+
+            plane = OrbitalPlane(
+                shell=shell,
+                **data.model_dump(),
+            )
+            db.add(plane)
+            db.flush()
+            response = OrbitalPlaneResponse.model_validate(plane)
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Orbital plane conflicts with database constraints",
+        ) from exc
+
+    return response
+
+
+@app.patch(
+    "/api/constellations/{slug}/architecture-versions/"
+    "{version_id}/shells/{shell_id}/planes/{plane_id}",
+    response_model=OrbitalPlaneResponse,
+)
+def update_orbital_plane(
+    slug: str,
+    version_id: int,
+    shell_id: int,
+    plane_id: int,
+    data: OrbitalPlaneUpdate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            architecture_version = (
+                _get_draft_architecture_version_for_mutation(
+                    db,
+                    slug,
+                    version_id,
+                )
+            )
+            shell = _get_shell_for_plane_mutation(
+                db,
+                architecture_version.id,
+                shell_id,
+            )
+
+            statement = (
+                select(OrbitalPlane)
+                .where(
+                    OrbitalPlane.id == plane_id,
+                    OrbitalPlane.shell_id == shell.id,
+                )
+                .with_for_update()
+            )
+            plane = db.scalar(statement)
+
+            if plane is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Orbital plane not found",
+                )
+
+            updates = data.model_dump(exclude_unset=True)
+            if (
+                "plane_number" in updates
+                and _plane_number_exists(
+                    db,
+                    shell.id,
+                    updates["plane_number"],
+                    excluding_plane_id=plane.id,
+                )
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        "Orbital plane number already exists in this "
+                        "shell"
+                    ),
+                )
+
+            for field, value in updates.items():
+                setattr(plane, field, value)
+
+            db.flush()
+            response = OrbitalPlaneResponse.model_validate(plane)
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail="Orbital plane conflicts with database constraints",
+        ) from exc
+
+    return response
 
 
 @app.get(

@@ -1,12 +1,14 @@
 from collections.abc import Iterator
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.database import Base, get_db
+from app.database import DATABASE_URL
 from app.main import app
 
 
@@ -52,3 +54,32 @@ def test_database() -> Iterator[sessionmaker[Session]]:
 def client(test_database: sessionmaker[Session]) -> Iterator[TestClient]:
     with TestClient(app) as test_client:
         yield test_client
+
+
+@pytest.fixture
+def postgres_constraint_database():
+    schema_name = f"constraint_test_{uuid4().hex}"
+    admin_engine = create_engine(DATABASE_URL)
+
+    with admin_engine.begin() as connection:
+        connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
+        connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
+
+    schema_engine = create_engine(
+        DATABASE_URL,
+        connect_args={"options": f"-csearch_path={schema_name}"},
+    )
+
+    try:
+        Base.metadata.create_all(bind=schema_engine)
+        yield sessionmaker(
+            bind=schema_engine,
+            expire_on_commit=False,
+        )
+    finally:
+        schema_engine.dispose()
+        with admin_engine.begin() as connection:
+            connection.execute(
+                text(f'DROP SCHEMA "{schema_name}" CASCADE')
+            )
+        admin_engine.dispose()
