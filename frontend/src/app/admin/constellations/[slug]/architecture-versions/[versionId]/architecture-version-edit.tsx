@@ -6,7 +6,6 @@ import { useEffect, useState } from "react";
 import { ApiError, api } from "@/lib/api";
 import type {
   ArchitectureVersion,
-  ArchitectureVersionStatus,
   ArchitectureVersionUpdate,
   Constellation,
 } from "@/types/api";
@@ -28,17 +27,6 @@ function toDateTimeLocal(iso: string | null): string {
   const minutes = String(date.getMinutes()).padStart(2, "0");
   return `${year}-${month}-${day}T${hours}:${minutes}`;
 }
-
-const VALID_TRANSITIONS: Record<
-  ArchitectureVersionStatus,
-  ArchitectureVersionStatus[]
-> = {
-  draft: ["announced", "planned"],
-  announced: ["planned", "superseded"],
-  planned: ["operational", "superseded"],
-  operational: ["superseded"],
-  superseded: [],
-};
 
 interface FormValues {
   name: string;
@@ -125,6 +113,7 @@ export default function ArchitectureVersionEdit({
 
   const handleChange = (key: keyof FormValues, value: string) => {
     setForm((prev) => ({ ...prev, [key]: value }));
+    setSuccess(null);
 
     if (errors[key as keyof FieldErrors]) {
       setErrors((prev) => {
@@ -251,6 +240,15 @@ export default function ArchitectureVersionEdit({
         <h2 className="text-2xl font-semibold text-white mb-6">
           Architecture version
         </h2>
+
+        {success && (
+          <p
+            role="status"
+            className="mb-6 rounded-xl border border-green-900/70 bg-green-950/40 p-6 text-sm text-green-300"
+          >
+            {success}
+          </p>
+        )}
 
         <div className="mb-6">
           <p className="text-sm text-amber-400">

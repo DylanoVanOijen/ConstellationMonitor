@@ -9,6 +9,10 @@ import type {
   Constellation,
 } from "@/types/api";
 
+interface ArchitectureVersionListProps {
+  slug: string;
+}
+
 function formatLocalDateTime(iso: string | null): string {
   if (!iso) return "—";
   const date = new Date(iso);
@@ -23,32 +27,11 @@ function formatLocalDateTime(iso: string | null): string {
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
   return `${month} ${day}, ${year} ${hours}:${minutes}`;
-}
-
-interface ArchitectureVersionListProps {
-  slug: string;
 }
 
 export default function ArchitectureVersionList({
   slug,
 }: ArchitectureVersionListProps) {
-
-function formatLocalDateTime(iso: string | null): string {
-  if (!iso) return "—";
-  const date = new Date(iso);
-  if (isNaN(date.getTime())) return "—";
-  const months = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-  ];
-  const month = months[date.getMonth()];
-  const day = date.getDate();
-  const year = date.getFullYear();
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${month} ${day}, ${year} ${hours}:${minutes}`;
-}
-
   const [constellation, setConstellation] = useState<Constellation | null>(
     null
   );
@@ -224,7 +207,40 @@ function formatLocalDateTime(iso: string | null): string {
                     </td>
                     <td className="whitespace-nowrap px-5 py-4">
                       <span
-                        className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${\n                          version.status === "draft"\n                            ? "bg-cyan-900/30 text-cyan-300"\n                            : version.status === "announced"\n                            ? "bg-blue-900/30 text-blue-300"\n                            : version.status === "planned"\n                            ? "bg-indigo-900/30 text-indigo-300"\n                            : version.status === "operational"\n                            ? "bg-emerald-900/30 text-emerald-300"\n                            : "bg-slate-900/30 text-slate-300"\n                        }`}\n                      >\n                        {version.status}\n                      </span>\n                    </td>\n                    <td className="whitespace-nowrap px-5 py-4 text-slate-300">\n                      {formatLocalDateTime(version.valid_from)}\n                    </td>\n                    <td className="whitespace-nowrap px-5 py-4 text-slate-300">\n                      {formatLocalDateTime(version.valid_until)}\n                    </td>\n                    <td className="px-5 py-4 text-slate-300">{version.notes ?? "—"}</td>\n                    <td className="whitespace-nowrap px-5 py-4 text-right">\n                      <Link\n                        href={`/admin/constellations/${slug}/architecture-versions/${version.id}`}\n                        className="text-cyan-300 hover:text-cyan-200 hover:underline"\n                      >\n                        Edit\n                      </Link>\n                    </td>\n                  </tr>\n                ))}
+                        className={`inline-flex items-center rounded-full px-2 py-1 text-xs font-medium ${
+                          version.status === "draft"
+                            ? "bg-cyan-900/30 text-cyan-300"
+                            : version.status === "announced"
+                            ? "bg-blue-900/30 text-blue-300"
+                            : version.status === "planned"
+                            ? "bg-indigo-900/30 text-indigo-300"
+                            : version.status === "operational"
+                            ? "bg-emerald-900/30 text-emerald-300"
+                            : "bg-slate-900/30 text-slate-300"
+                        }`}
+                      >
+                        {version.status}
+                      </span>
+                    </td>
+                    <td className="whitespace-nowrap px-5 py-4 text-slate-300">
+                      {formatLocalDateTime(version.valid_from)}
+                    </td>
+                    <td className="whitespace-nowrap px-5 py-4 text-slate-300">
+                      {formatLocalDateTime(version.valid_until)}
+                    </td>
+                    <td className="px-5 py-4 text-slate-300">
+                      {version.notes ?? "—"}
+                    </td>
+                    <td className="whitespace-nowrap px-5 py-4 text-right">
+                      <Link
+                        href={`/admin/constellations/${slug}/architecture-versions/${version.id}`}
+                        className="text-cyan-300 hover:text-cyan-200 hover:underline"
+                      >
+                        Edit
+                      </Link>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

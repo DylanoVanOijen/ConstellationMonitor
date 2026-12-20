@@ -27,17 +27,6 @@ function fromDateTimeLocal(value: string): string | null {
   return date.toISOString();
 }
 
-function toDateTimeLocal(iso: string | null): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  const hours = String(date.getHours()).padStart(2, "0");
-  const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${year}-${month}-${day}T${hours}:${minutes}`;
-}
-
 export default function CreateArchitectureVersion({ slug }: { slug: string }) {
   const [constellation, setConstellation] = useState<Constellation | null>(
     null
@@ -58,11 +47,24 @@ export default function CreateArchitectureVersion({ slug }: { slug: string }) {
 
   useEffect(() => {
     async function loadConstellation() {
-      if (!form.name) return; // will be set on handleConstellationSelect
-      // Actually we need to load when constellation is selected
+      try {
+        const constellationData = await api.getConstellation(slug);
+        setConstellation(constellationData);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          setError("Constellation not found");
+        } else {
+          setError(
+            err instanceof Error ? err.message : "Failed to load constellation"
+          );
+        }
+      } finally {
+        setIsLoading(false);
+      }
     }
-    // We'll load constellation in the handler
-  }, []);
+
+    loadConstellation();
+  }, [slug]);
 
   const handleChange = (key: keyof FormValues, value: string) => {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -109,7 +111,7 @@ export default function CreateArchitectureVersion({ slug }: { slug: string }) {
     }
 
     try {
-      await api.createArchitectureVersion(form.name.trim(), payload);
+      await api.createArchitectureVersion(slug, payload);
       setSuccess("Architecture version created successfully.");
       setForm({
         name: "",

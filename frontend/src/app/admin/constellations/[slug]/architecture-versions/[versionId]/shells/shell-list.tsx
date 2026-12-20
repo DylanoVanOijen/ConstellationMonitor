@@ -240,6 +240,12 @@ export default function ShellList({
                       >
                         Edit
                       </Link>
+                      <Link
+                        href={`/admin/constellations/${slug}/architecture-versions/${versionId}/shells/${shell.id}/planes`}
+                        className="ml-4 text-cyan-300 hover:text-cyan-200 hover:underline"
+                      >
+                        Planes
+                      </Link>
                     </td>
                   </tr>
                 ))}
