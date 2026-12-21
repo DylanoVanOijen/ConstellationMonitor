@@ -6,6 +6,14 @@ Run from the ``backend`` directory:
     python -m app.cli reset-password --email admin@example.com
     python -m app.cli revoke-sessions --email admin@example.com
 
+Launch Library 2 ingestion (design: docs/ll2-ingestion-design.md):
+
+    python -m app.cli ll2-register-source --source launch_library_2
+    python -m app.cli ll2-import initial|incremental|reconcile --source launch_library_2
+    python -m app.cli ll2-import retry --source launch_library_2 --run-id 12
+    python -m app.cli ll2-import status --source launch_library_2
+    python -m app.cli ingestion fail-stale --stale-after-minutes 30
+
 Passwords are read interactively with ``getpass`` (or from standard
 input when it is not a terminal) and never accepted as command-line
 arguments, so they do not end up in shell history or process listings.
@@ -13,8 +21,10 @@ arguments, so they do not end up in shell history or process listings.
 
 import argparse
 import getpass
+import os
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from datetime import date, timedelta
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -127,7 +137,7 @@ def revoke_sessions_command(db: Session, email: str) -> str:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.cli",
-        description="Constellation Monitor user administration",
+        description="Constellation Monitor administration",
     )
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -139,7 +149,76 @@ def build_parser() -> argparse.ArgumentParser:
         command = commands.add_parser(name, help=help_text)
         command.add_argument("--email", required=True)
 
+    register = commands.add_parser(
+        "ll2-register-source",
+        help="Register a Launch Library 2 data source (import administration)",
+    )
+    register.add_argument("--source", required=True, choices=LL2_SOURCES)
+    register.add_argument("--net-from", type=date.fromisoformat)
+    register.add_argument("--net-to", type=date.fromisoformat)
+    register.add_argument("--include-suborbital", action="store_true")
+
+    ll2_import = commands.add_parser(
+        "ll2-import", help="Run or inspect Launch Library 2 imports"
+    )
+    ll2_import.add_argument(
+        "action",
+        choices=("initial", "incremental", "reconcile", "retry", "status"),
+    )
+    ll2_import.add_argument("--source", required=True, choices=LL2_SOURCES)
+    ll2_import.add_argument("--run-id", type=int)
+
+    ingestion = commands.add_parser(
+        "ingestion", help="Generic ingestion maintenance"
+    )
+    ingestion.add_argument("action", choices=("fail-stale",))
+    ingestion.add_argument(
+        "--stale-after-minutes", type=_positive_int, default=30
+    )
+
     return parser
+
+
+def _ll2_source_keys() -> tuple[str, ...]:
+    from app.ingestion.sources.launch_library_2.config import SOURCE_KEYS
+
+    return SOURCE_KEYS
+
+
+LL2_SOURCES = _ll2_source_keys()
+INGESTION_COMMANDS = ("ll2-register-source", "ll2-import", "ingestion")
+
+
+def _positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be a positive integer")
+    return number
+
+
+def run_ingestion_command(
+    args: argparse.Namespace,
+    session_factory: SessionFactory,
+    environ: Mapping[str, str],
+) -> tuple[int, str]:
+    from app.ingestion.sources.launch_library_2 import commands
+
+    if args.command == "ll2-import" and args.action != "status":
+        return commands.import_command(
+            session_factory, args.source, args.action,
+            run_id=args.run_id, environ=environ,
+        )
+    with session_factory() as db:
+        if args.command == "ll2-register-source":
+            return commands.register_source_command(
+                db, args.source, net_from=args.net_from, net_to=args.net_to,
+                include_suborbital=args.include_suborbital,
+            )
+        if args.command == "ll2-import":
+            return commands.status_command(db, args.source, environ=environ)
+        return commands.fail_stale_command(
+            db, timedelta(minutes=args.stale_after_minutes)
+        )
 
 
 def main(
@@ -147,6 +226,7 @@ def main(
     *,
     session_factory: SessionFactory | None = None,
     prompt: PasswordPrompt = getpass.getpass,
+    environ: Mapping[str, str] | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
 
@@ -154,6 +234,13 @@ def main(
         from app.database import SessionLocal
 
         session_factory = SessionLocal
+
+    if args.command in INGESTION_COMMANDS:
+        code, message = run_ingestion_command(
+            args, session_factory, os.environ if environ is None else environ
+        )
+        print(message, file=sys.stderr if code == 1 else sys.stdout)
+        return code
 
     with session_factory() as db:
         try:

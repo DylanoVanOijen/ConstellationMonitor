@@ -1,17 +1,35 @@
 from collections.abc import Callable, Iterator
-from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.config import get_settings
 from app.database import Base, get_db
-from app.database import DATABASE_URL
+from app.database import engine as development_engine
 from app.main import app
 from auth_support import TEST_SETTINGS, auth_headers, create_test_session
+from postgres_test_database import temporary_postgres_schema
+
+
+def _refuse_development_database(*args, **kwargs):
+    raise RuntimeError(
+        "Tests may not connect to the DB_* (development) database; "
+        "PostgreSQL tests use tests/postgres_test_database.py "
+        "(TEST_DATABASE_URL)"
+    )
+
+
+@pytest.fixture(autouse=True, scope="session")
+def block_development_database() -> Iterator[None]:
+    """The application engine (DB_* / DATABASE_URL) never connects
+    during the tests, so nothing can fall back to the development
+    database (e.g. a route whose get_db is not overridden)."""
+    event.listen(development_engine, "do_connect", _refuse_development_database)
+    yield
+    event.remove(development_engine, "do_connect", _refuse_development_database)
 
 
 @pytest.fixture
@@ -180,28 +198,10 @@ def read_client(
 
 @pytest.fixture
 def postgres_constraint_database():
-    schema_name = f"constraint_test_{uuid4().hex}"
-    admin_engine = create_engine(DATABASE_URL)
-
-    with admin_engine.begin() as connection:
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
-        connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
-
-    schema_engine = create_engine(
-        DATABASE_URL,
-        connect_args={"options": f"-csearch_path={schema_name}"},
-    )
-
-    try:
+    """A fresh schema in the isolated test database (TEST_DATABASE_URL)."""
+    with temporary_postgres_schema("constraint_test") as schema_engine:
         Base.metadata.create_all(bind=schema_engine)
         yield sessionmaker(
             bind=schema_engine,
             expire_on_commit=False,
         )
-    finally:
-        schema_engine.dispose()
-        with admin_engine.begin() as connection:
-            connection.execute(
-                text(f'DROP SCHEMA "{schema_name}" CASCADE')
-            )
-        admin_engine.dispose()

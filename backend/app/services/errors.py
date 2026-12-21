@@ -14,3 +14,7 @@ class ServiceValidationError(ValueError):
 
 class ServiceConflictError(RuntimeError):
     pass
+
+
+class SubjectConflictError(ServiceValidationError):
+    """An external record already belongs to another subject."""

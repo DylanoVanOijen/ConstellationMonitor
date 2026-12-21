@@ -1,0 +1,1930 @@
+# Space-Track ingestion: design (phases 3.5.1 – 3.5.2a)
+
+Status: **design, not implemented**. Implementation starts only after
+explicit approval per phase (section 12). This document supersedes the
+phase 3.5.1 design report where they differ; the corrections are listed
+in section 1. Phase 3.5.2a verified the open assumptions against the
+login-gated documentation; its results and the resulting design changes
+are in section 15 and take precedence over earlier statements marked
+[unverified]. The follow-up verification against the model definitions
+and a supplied API response is in section 16, which takes precedence
+over section 15 where they differ. The owner's design decisions D1–D4
+(phase 3.5.2a completion) are recorded in section 17; the approved
+designs are in 6.1 (SATCAT), 7.1 (request register) and 8.1
+(authentication). No schema, migration or code is approved by them.
+
+The implemented foundation this design builds on is described in
+[data-model.md](data-model.md) ("Ingestion foundation"); the Launch
+Library 2 adapter ([ll2-ingestion-design.md](ll2-ingestion-design.md)) is
+the architectural example.
+
+Every property of the Space-Track API below is marked:
+
+* **[doc]**: stated in the official public documentation (section 2),
+  quoted or paraphrased closely;
+* **[modeldef]**: shown in the official model definition pages;
+* **[unverified]**: an assumption that is not confirmed by a public
+  source and must be verified before the code relies on it;
+* **[doc-auth]**: stated in the login-gated part of the official
+  documentation (API, How To, FAQ, Legend, ODR tabs), verified in phase
+  3.5.2a (section 15);
+* **[example]**: appears only in a user-contributed code example on the
+  documentation page, published "as-is, with no warranty"; a hint, not a
+  specification;
+* **[response]**: a real API response supplied by the operator (section
+  16); empirical for that response, not a guarantee.
+
+Design statements are marked:
+
+* **[approved]**: a design decision explicitly approved by the project
+  owner (section 17);
+* **[assumption]**: an unconfirmed property the design depends on;
+* **[future]**: functionality outside phase 3.5.3.
+
+## 1. Corrections to the phase 3.5.1 design
+
+| Topic | 3.5.1 proposal | Corrected decision | Basis |
+| --- | --- | --- | --- |
+| Incremental GP | Poll `gp_history` by `CREATION_DATE` windows | **Removed.** Periodic import uses `gp` only (newest element set per object), at most once per hour. `gp_history` is a one-time collection per object | GP_HISTORY "1 / lifetime", "Do NOT use this class to retrieve current ephemerides" [doc] |
+| Completeness of GP history | Implied complete via polling | Periodic `gp` import **does not guarantee** that every intermediate element set is collected (section 6.3) | GP is "the newest SGP4 keplerian element set" per object [doc] |
+| Historical GP | API `gp_history` per NORAD/epoch window | Small, explicit per-object collection via API (once per object, ever); large datasets only through a **separate, future bulk-file path** (yearly ZIP files) | "For queries of many objects or large date ranges, download TLEs bundled as zip files by year from our cloud storage site instead." [doc] |
+| SATCAT | Initial full + `satcat_change`/`satcat_debut` incremental + weekly full | **One full `satcat` download per day, after 17:00 UTC.** `satcat_debut` optional (once per day, after 17:00 UTC). `satcat_change` not used: no documented frequency or field list. 3.5.2a: a multi-request full download would exceed "once per day". 3.5.2a completion: D1 approved: full import with hard-failing validation (first baseline and operator control imports), at most one SATCAT request per UTC day, then a daily `FILE > N` delta that is not claimed to be complete (6.1, section 17) | Guideline table [doc], [doc-auth] |
+| Rate limiting | Account-level only (30/min, 300/h) | Three layers: account limits, **per-class frequency guidelines enforced across runs**, and scheduling windows; the strictest applies (section 7) | [doc] |
+| Test environment | "No sandbox" (R7) | A Space-Track **test server exists on request** ("please Contact Us to request access to our test server") | [doc] |
+| Redistribution | "May be restricted, must be checked" | Blanket approval for transfer/redistribution of Basic SSA data **conditioned on appropriate citation**; exact citation wording not specified (section 10) | [doc] |
+| GP_ID uniqueness | Assumed unique | **Not confirmed**: the model definition declares no key for any field, and the public documentation does not describe `GP_ID`. 3.5.2a: described as "unique ephemerides identifier" and used as a sequential paging key; immutability and cross-class consistency still unconfirmed (section 15, V3) | [modeldef], [doc-auth], section 9 |
+| EPOCH / CREATION_DATE | Assumed always present | Both are **nullable** in the model definition; the parser must handle missing values | [modeldef] |
+| Time zone | Assumed UTC | Confirmed: "All date/time data is stored, delivered, and displayed in UTC." The textual format in JSON is still [unverified] | [doc] |
+| Authentication | Endpoint and fields described as fact-like assumptions | Nothing about the API login is in the public documentation (login-gated). 3.5.2a: endpoint, fields, cookie lifetime, session check and logout confirmed; cookie name, error responses and lockout remain unknown (section 8, section 15). 3.5.2a completion: these unknowns accepted under D4 (one login per run, `whoami` check, persistent block; 8.1, section 17) | [doc], [doc-auth] |
+
+## 2. Official sources consulted (2026-12-21)
+
+All retrieved anonymously with a plain GET; no login, no form, no API
+query.
+
+| URL | Result |
+| --- | --- |
+| `https://www.space-track.org/documentation` | HTTP 200, public. Sections read: API Use Guidelines (throttling and per-class table), FAQ, Alpha-5, Glossary/Legend, Basic Services (including "Redistribution of Basic SSA Information"), User Agreement, Privacy. The detailed API reference (query syntax, operators, error codes, class field tables, How To) is replaced by "Please login to view this content". |
+| `https://www.space-track.org/basicspacedata/modeldef/class/gp/format/html` | HTTP 200, public. Field table (Field, Type, Null, Key, Default, Extra); no descriptions; Key and Extra empty for every field. |
+| `https://www.space-track.org/basicspacedata/modeldef/class/gp_history/format/html` | HTTP 200, public. Same 40 fields; 4 type differences (section 9.1). |
+
+Not retrieved: the off-site cloud storage link for the yearly ZIP files,
+the login page, linked PDFs, the `satcat`/`satcat_debut`/`satcat_change`
+model definitions (not requested; they are the next sources to check, see
+section 13). The page contents were read through a fetch tool that may
+summarise; field tables and quotes should be re-checked by hand before
+implementation (V1).
+
+### Key findings (quotes)
+
+API throttling [doc]:
+
+> Limit API queries to less than 30 requests per 1 minute(s) and 300
+> requests per 1 hour(s)
+
+> Do not use multiple space-track.org user accounts simultaneously to
+> circumvent our API guidelines.
+
+> Your space-track account may be suspended if you violate the usage
+> policy by querying data too often
+
+Per-class guidelines (table "API Use Guidelines", relevant rows) [doc]:
+
+| Class | Rate | Guidance |
+| --- | --- | --- |
+| GP (aka TLEs) | 1 / hour | "Once every hour for TLEs." "Please randomly choose a minute that is not at the top or bottom of the hour". Add `/decay_date/null-val/epoch/%3Enow-10/` for propagable ephemerides of on-orbit objects |
+| GP_HISTORY | 1 / lifetime | "Do NOT use this class to retrieve current ephemerides"; use yearly ZIP files for many objects or large date ranges; "Once you download an object's history, you need to store it on your own servers; do not download it again." |
+| SATCAT | 1 / day | "Once per day after 1700 (UTC) for SATCAT data." |
+| SATCAT_DEBUT | 1 / day | "Once per day after 1700 (UTC)"; add `/DEBUT/%3Enow-1/` for objects added since yesterday |
+| DECAY | 1 / day | store decay history locally; `/MSG_EPOCH/%3Enow-1/` |
+| TIP | 1 / hour | `/INSERT_EPOCH/%3Enow-0.042/` |
+| SATCAT_CHANGE | — | **not listed** |
+
+> Do not send hundreds of individual /class/gp/ or /class/satcat/
+> queries to space-track.org with one request per satellite.
+
+(Use comma-delimited lists instead.) [doc]
+
+Other relevant statements [doc]:
+
+* GP: "an efficient listing of the newest SGP4 keplerian element set"
+  for each tracked man-made object; "GP_History has the complete set of
+  historical ephemerides, totaling over 138 Million elsets."
+* Formats: OMM "in canonical XML/KVN, JSON, CSV, or HTML"; the `tle`,
+  `tle_latest`, `omm` API classes will be deprecated, not the formats;
+  developers are recommended to migrate to OMM.
+* Alpha-5: catalog numbers from 100,000 are shown as Alpha-5 only in the
+  TLE/3LE formats; "All other formats are capable of handling object
+  numbers up to 999,999,999"; the API filters on integer `NORAD_CAT_ID`
+  only.
+* `FILE`: "The unique identifying number of the source file for a
+  particular object's data - higher numbers are more recent uploads."
+* `CREATION_DATE`: used "to differentiate when the ephemerides was
+  published" (FAQ); no formal definition.
+* Times: "All date/time data is stored, delivered, and displayed in UTC."
+* "A TLE AVAILABLE TO THE PUBLIC SHOULD NOT BE USED FOR CONJUNCTION
+  ASSESSMENT PREDICTION."
+
+## 3. Architecture
+
+Unchanged from 3.5.1 except where section 1 says otherwise.
+
+* One data source **`spacetrack`** for all API access, entity types
+  `satcat` and `gp`. One account means one shared rate budget; the
+  existing rule "at most one active run per data source" (lock on the
+  `external_data_sources` row, as in the LL2 importer) serialises all
+  API traffic.
+* A future bulk-file import is a **separate data source**
+  (`spacetrack_gp_history_files`, section 6.4): it makes no API calls,
+  must not block hourly GP runs, and has its own entity type if the file
+  format differs from the API representation.
+* Package `app/ingestion/sources/space_track/` with the LL2 layering:
+  `config`, `schemas`, `client` (with `auth` and `rate_limit`), `query`
+  (whitelisted path builder), `parser` (core validation plus read views),
+  `fingerprint`, `importer`, `commands`, `adapter`.
+* No writes to `satellites`, `satellite_assignments`,
+  `satellite_constellation_memberships`, `satellite_generations`,
+  `sources` or `tle_records`. No automatic identification, no DELETE
+  endpoints, INTEGER keys, `Source` relations unchanged.
+
+```mermaid
+flowchart LR
+    CLI["CLI spacetrack-import"] --> IMP["importer"]
+    IMP --> GUARD["planning step: request register, class slots, auth block"]
+    IMP --> CL["client: auth + rate limiter"]
+    CL -->|"POST ajaxauth/login, GET whoami, GET basicspacedata/query"| ST[("Space-Track")]
+    IMP --> PAR["parser + fingerprint"]
+    IMP -->|"register_payload / register_failed_record"| SVC["ingestion services"]
+    SVC --> DB[("external_records / payloads / observations / import_runs")]
+```
+
+## 4. Mapping to the ingestion foundation
+
+| Foundation | `gp` (from class `gp`, later also `gp_history`) | `satcat` |
+| --- | --- | --- |
+| `entity_type` | `gp` | `satcat` |
+| `external_id` | `GP_ID` (as text) | `NORAD_CAT_ID` (as text) |
+| `subject_external_id` | `NORAD_CAT_ID` | `NORAD_CAT_ID` |
+| `payload` | the complete row as received (values not converted) | idem |
+| `source_effective_at` | `EPOCH` (UTC); NULL when absent | NULL |
+| `source_updated_at` | `CREATION_DATE` (UTC); NULL when absent | NULL (no documented change timestamp) |
+| `retrieved_at` | service clock | service clock |
+| Run `trigger_type` | `scheduled`/`manual` for `gp`; `historical` for `gp_history` | `scheduled`/`manual` |
+
+`GP_ID` as the record identity relies on assumption V3 (uniqueness and
+immutability of `GP_ID`). If V3 is refuted, the identity becomes
+`NORAD_CAT_ID` + `EPOCH` + `CREATION_DATE` (+ `FILE`) as a composite
+text key; that decision must be made **before** the first `gp` record is
+stored, because identities are never rewritten.
+
+Record-level rules:
+
+| Situation | Effect |
+| --- | --- |
+| `gp` without `GP_ID` | failed record (`missing_gp_id`) |
+| `gp` without `NORAD_CAT_ID` (NOT NULL in the model definition, so not expected) | failed record (`missing_norad_cat_id`) |
+| `gp` without `EPOCH` or `CREATION_DATE` (nullable) | stored; warning `missing_epoch` / `missing_creation_date` |
+| `GP_ID` whose stored subject differs | failed record (`subject_conflict`), as in LL2 |
+| `satcat` without `NORAD_CAT_ID` | failed record |
+| unparseable time | stored with the time NULL; warning `invalid_time` |
+
+Fingerprint v1 (proposal): for `gp`, the content **without** the
+SATCAT-derived fields (`OBJECT_TYPE`, `RCS_SIZE`, `COUNTRY_CODE`,
+`LAUNCH_DATE`, `SITE`, `DECAY_DATE`) and with values compared as
+received. This matters because `gp` and `gp_history` declare four of
+these fields with different types [modeldef] and the SATCAT-derived
+values may change after the element set was published (V5). For
+`satcat`: the complete content. Golden digests pin every version.
+
+## 5. Current versus historical orbit (decision E)
+
+* The **current orbital state of an object** is the element set with the
+  latest `EPOCH`; ties are broken by `CREATION_DATE`, then `FILE`
+  (documented as "higher numbers are more recent uploads"), then
+  `GP_ID`. Element sets without `EPOCH` are never current.
+* The generic `CURRENT_OBSERVATION_ORDER` of the foundation orders
+  **observations of one record** (one `GP_ID`). It decides which stored
+  content of that element set is current; it must **not** be used to pick
+  the current orbit across element sets. For `satcat` it is the right
+  rule (latest catalog content of one object).
+* `ExternalRecordService.list_subject_observations` already orders the
+  element sets of one `NORAD_CAT_ID` by `source_effective_at` (EPOCH),
+  then `source_updated_at` (CREATION_DATE), then `retrieved_at` and the
+  internal record id. That matches this rule up to the last tie-breakers
+  (`retrieved_at`/record id instead of `FILE`/`GP_ID`). This is
+  acceptable for the first phases; a later orbital read model (section
+  11) applies the full rule. No code change now.
+* A new element set never overwrites an older one: every `GP_ID` is its
+  own record, so history is the set of records with the same subject.
+
+## 6. Import strategies
+
+All queries use JSON (`format/json`, "Preferred format") and
+comma-delimited NORAD lists, never one request per satellite [doc]. The
+path syntax (operators `>` `<` `<>` `,` `--` `null-val` `~~` `^` `now`,
+`orderby`, `limit/x,offset`, `predicates`, `metadata/true`,
+`emptyresult/show`) is confirmed [doc-auth] (section 15, V6). Paging uses
+a **keyset on a sequential id** (`orderby/gp_id asc` with
+`gp_id/>last_id/limit/N`), not growing offsets, as the documentation
+asks. Maximum URL length, maximum comma-list length and maximum response
+size are **not documented**: comma lists are split into chunks of a
+configurable, conservative size, and **every chunk or page is a separate
+request** for all rate-limit purposes.
+
+### 6.1 SATCAT (phase 3.5.3)
+
+Decision D1 and its refinements are **[approved]** (section 17). The
+statements below are marked by kind: facts carry their source marker,
+design rules are [approved], open points [assumption] or [future].
+
+**Facts this design rests on.**
+
+* [doc-auth]: "1 / day … after 1700 (UTC)" and "only access the SATCAT
+  API once per day"; the best practice "Download only the 15% of records
+  that have changed … Use the "/file/{number}" key/value pair … use this
+  URL today after the daily upload around 1700(UTC):
+  …/class/satcat/file/>9250"; `metadata/true` "Includes data about the
+  request (total # of records, request time, etc)".
+* [modeldef] (16.4): 24 fields; `NORAD_CAT_ID` nullable, no key; `FILE`
+  smallint(5) unsigned NOT NULL default 0; `CURRENT` default `'N'`;
+  **no change timestamp**.
+* [response], empirically observed for **one** request (16.11): one
+  unfiltered request with `metadata/true` returned a JSON object with
+  `request_metadata` (`Total` 71,702, `ReturnedRows` 71,702, `Limit`
+  1,000,000, `LimitOffset` 1, JSON integers) and a `data` array of
+  71,702 rows with the same 24 fields, unique non-empty `NORAD_CAT_ID`
+  strings and `CURRENT = "Y"`. Not a guarantee for future responses.
+
+**Not established** [assumption] (V7, 16.9): that every full request
+returns the complete catalog (the `Limit` is observed, not documented);
+that the metadata keeps this structure; the documented meaning of
+`Total`, `Limit` and `LimitOffset`; whether every change to an existing
+row raises its `FILE`, or `FILE` rises monotonically per object.
+
+**One SATCAT request per UTC day** [approved]. Every SATCAT request,
+full or delta, uses the single SATCAT class slot of that UTC day and is
+only sent after 17:00 UTC (7.1). A full import and a delta never both
+run on one day; nothing else is requested from `satcat` that day.
+
+#### A. Full import: first baseline and control imports
+
+1. **Request** [approved]: the complete `satcat` class with
+   `metadata/true`, JSON, no filters, no `limit`, request type
+   `satcat_full` (7.1). Never split into pages or ranges, because a
+   multi-request download would exceed "once per day".
+2. **When it runs** [approved]:
+   * the **first** full import, while no validated baseline exists;
+   * a **control import**: started manually by an operator when a
+     baseline exists. It **replaces** that day's delta; it is refused if
+     the day's SATCAT slot is already used, and it never adds a request.
+     A control import is never a way around the frequency limits.
+   * after a failed full import, a new attempt only on a later allowed
+     UTC day (after 17:00 UTC), started explicitly by an operator; never
+     an automatic fallback (6.6).
+3. **Validation rules** [approved], applied to every full import, first
+   or control. A validated full baseline is accepted only when every
+   rule holds:
+   1. the response body is a JSON object containing `request_metadata`
+      and `data`;
+   2. `data` is a JSON array;
+   3. `request_metadata` contains `Total`, `ReturnedRows`, `Limit` and
+      `LimitOffset`, each a valid non-negative JSON integer (booleans,
+      strings, decimals and missing keys fail; the observed response had
+      JSON integers);
+   4. the number of elements in `data` equals `ReturnedRows`;
+   5. `Total` equals `ReturnedRows`;
+   6. `Limit` is at least `Total`;
+   7. every row has a valid, non-empty `NORAD_CAT_ID` (a JSON string of
+      ASCII digits or a JSON integer, canonical value 1–999,999,999, 9.2);
+   8. `NORAD_CAT_ID` is unique within the response (compared on the
+      canonical value).
+
+   `RequestTime` and `DataSize` are not used (strings, meaning not
+   documented). `LimitOffset` is checked for presence and type only.
+   Extra metadata keys are reported, not rejected.
+4. **Three levels, never confused** [approved]:
+   * **received records**: every element of a usable `data` array
+     (counted in the run and in the request outcome, 7.1);
+   * **individually validated records**: received rows with a valid,
+     unique `NORAD_CAT_ID`; field anomalies such as an unparseable date
+     are warnings on an otherwise valid record (section 4, 16.6). Only
+     these are registered as `ExternalRecord` observations;
+   * **validated full baseline**: a `satcat_full` request for which all
+     eight rules held and whose run ended `completed` or
+     `completed_with_warnings` (field warnings never replace a rule
+     failure), durably recorded as such (A.6). Only a baseline enables
+     the delta (C) and only two baselines can be compared (6.7).
+5. **Outcome cases** [approved]. The eight rules decide about the
+   baseline; whether individual rows can be processed depends only on
+   whether a usable `data` array exists:
+
+   | Case | Condition | Individual rows | Baseline | Run |
+   | --- | --- | --- | --- | --- |
+   | 1. No usable `data` array | rule 1 or 2 fails (body not a JSON object, no `data`, or `data` not an array) | none can be processed; nothing is registered as an observation or as a rejected row (the request outcome records the failure) | no | `failed` |
+   | 2. Usable array, invalid metadata | rules 1 and 2 hold, but rule 3, 4, 5 or 6 fails | validated rows registered as observations; rejected rows registered individually (A.7) | no | `failed` |
+   | 3. Usable array with invalid or duplicate rows | rule 7 or 8 fails (possibly together with case 2) | valid, unique rows registered as observations; every rejected row (invalid `NORAD_CAT_ID`, and **every** row whose `NORAD_CAT_ID` occurs more than once) registered individually | no | `failed` |
+   | 4. All rules hold | rules 1–8 hold | all rows are validated and registered | **yes**, a new validated baseline | `completed` or `completed_with_warnings` |
+
+   A failed full import (cases 1–3): may keep valid individual
+   observations, which are never part of a baseline; ends `failed`
+   (category `source_error` for rules 1–3 and 6, `validation_error` for
+   rules 4, 5, 7 and 8); produces no new baseline; draws no conclusion
+   about missing, removed, decayed or renamed objects; leaves an earlier
+   validated baseline intact. The delta stays blocked only as long as no
+   validated baseline exists at all (C.1).
+6. **Durable baseline record** [approved, schema not decided]. Whether a
+   full import produced a validated baseline must be determinable after
+   a restart from the database alone; an `ImportRun` status is not
+   enough (a run can be `completed` for other reasons, and completed
+   runs carry no validation details). For every `satcat_full` request
+   the design records, immutably once final:
+   * which request (`external_api_requests` row) and run performed the
+     full import;
+   * the result of each of the eight rules and whether all passed;
+   * whether the request produced a validated baseline;
+   * the counts of received, validated and rejected rows;
+   * the metadata values needed to re-check the validation afterwards
+     (`Total`, `ReturnedRows`, `Limit`, `LimitOffset`, and the length of
+     `data`).
+
+   The baseline flag is set in the same transaction that completes the
+   run, after all rows are registered, so no run can carry a baseline
+   while ending `failed`. Where these values live (columns of
+   `external_api_requests`, a separate outcome table, or another
+   structure) is decided in the implementation design, together with
+   their constraints.
+7. **Rejected rows are registered individually and durably** [approved,
+   schema not decided]. A counter and a log line are not enough. Every
+   rejected SATCAT row, of a full import or a delta, is recorded in
+   additional schema next to the existing ingestion foundation (table
+   name, columns, foreign keys and constraints to be worked out in the
+   implementation design; INTEGER primary key). Functionally it holds:
+   * a reference to the originating `external_api_requests` row (and so
+     to the run and source);
+   * the position of the row in the received `data` array;
+   * the `NORAD_CAT_ID` as found, if present (raw, length-limited text);
+   * a rejection category (for example missing, invalid or duplicate
+     `NORAD_CAT_ID`, row not an object);
+   * a sanitized description;
+   * a limited excerpt of the source row, enough to investigate the
+     rejection later (the row's own fields, values truncated, size
+     capped); never the full HTTP response;
+   * registration and processing time.
+
+   Never stored: credentials, cookies, CSRF or session tokens,
+   authentication headers, the complete response. Rejected rows are kept
+   strictly separate from `ExternalRecord` observations: a rejected row
+   is never registered as a valid source record, not even partly. The
+   run's `records_failed` counter is still updated through
+   `register_failed_record`, so foundation counters and the rejected-row
+   records agree. Retention: permanent, append-only, like the request
+   register.
+8. Differences between the new and the stored state never change
+   domain records: no `Satellite` is created, changed or deleted, and
+   no membership, generation or assignment is touched [approved].
+
+#### B. What a full import does and does not prove
+
+A validated full import shows that **this response** was internally
+consistent (metadata, row count, unique identities). It does not prove
+that Space-Track's catalog had exactly these rows (the meaning of
+`Total` is undocumented), and it does not prove anything about the
+period between two full imports.
+
+#### C. Daily delta (change feed, not a completeness check)
+
+1. **Precondition** [approved]: a validated full baseline exists. Until
+   then the delta refuses to run. A later failed control import does not
+   remove an existing baseline.
+2. **Request** [approved]: one per UTC day after 17:00 UTC,
+   `class/satcat/FILE/>N`, JSON, request type `satcat_delta`, in that
+   day's SATCAT slot.
+3. **Bookmark N** [approved]: the SATCAT `FILE` bookmark, separate from
+   any GP `FILE` value (different sequences, 16.4). It is derived, not
+   stored as mutable state: the highest `FILE` among `satcat` rows
+   observed in SATCAT runs that ended `completed` or
+   `completed_with_warnings` (rows stored by failed runs do not move the
+   bookmark). The value used is stored in the request parameters (7.1)
+   and the run parameters at run creation, so every delta is
+   reproducible.
+4. **Only received rows are processed** [approved]: each received row is
+   compared with its stored payload (`created`, `updated`, `unchanged`).
+   An object that does **not** appear in a delta gets no new status and
+   no finding; absence from a delta means nothing.
+5. Rows with `FILE` ≤ N are reported as findings. An empty delta is a
+   finding too (for example an upload later than the run), not an
+   error; the bookmark then stays unchanged.
+
+What the delta **can** show: the rows the source returns for
+`FILE > N`, which per the documented best practice are the records of
+the uploads since the bookmark.
+
+What it **cannot** show, and why the uncertainty remains [assumption,
+not resolved by the observed response]:
+
+* that **all** changes since N are included: the documentation does not
+  state that every change to an existing record raises its `FILE`;
+  `FILE` defaults to 0 (a row with `FILE = 0` is never returned by
+  `FILE > N`; none was observed in 16.11);
+* removals: rows that disappear are never returned by a delta;
+* when a row changed: `satcat` has no change timestamp, so a missed
+  change cannot be detected or dated from the delta alone.
+
+The delta is "the documented incremental feed", **never** a complete
+record of catalog changes. Missed changes can only surface through a
+later control import (A) and, in the future, a comparison of two
+baselines (6.7).
+
+#### D. Other SATCAT rules
+
+* `CURRENT` is "vestigial … all valid records in this class now have
+  'Y' value" [doc-auth] while the column defaults to `'N'` [modeldef]: a
+  row with `'N'` is a finding (warning), not a failed record.
+* `NORAD_CAT_ID` missing or invalid: failed record (section 4).
+* Objects missing from a full import are **not** reported in phase
+  3.5.3. The only meaning ever given to absence is
+  `missing_from_latest_baseline`, and only by comparing two validated
+  baselines (6.7, [future]). This replaces the earlier
+  `not_returned_by_source` finding for SATCAT (17.5).
+* `satcat_debut` is **not needed**: the full import and the delta both
+  include newly cataloged objects. It is kept as an option only.
+* `satcat_change` is **not used**: fields confirmed (16.2, V8), frequency
+  not documented.
+
+### 6.2 Current GP for an explicit NORAD scope (phase 3.5.4)
+
+* At most **one `gp` query per hour**, at a minute chosen randomly once
+  per installation **between 10 and 20 minutes before or after the
+  hour** (allowed minutes 10–20 and 40–50): "between 10-20 minutes before
+  or after the hour. For example, 09:19/09:48 is ok, but 09:00/09:30 is
+  not" [doc-auth]. This replaces "not at :00/:30 with a margin".
+* Query: `class/gp/NORAD_CAT_ID/<comma list>/format/json`, optionally
+  with `decay_date/null-val/epoch/%3Enow-10` [doc].
+* Scope: an explicit list of NORAD catalog numbers in the source
+  configuration (no name patterns: an import filter is an operator
+  choice, not an identification). Open question V9: whether a scope that
+  needs several comma-list requests in one run counts as one "GP query"
+  under the 1/hour guideline. Until answered, the scope is limited to
+  what fits in **one** request (URL length, V6). 3.5.2a did not answer
+  V9; the documentation only says to combine queries with comma lists
+  instead of "hundreds of individual" queries [doc-auth].
+* `CREATION_DATE/%3Enow-0.042` (the documented hourly delta, "now minus
+  about one hour") is an option for later; it does not change the
+  request count.
+* No checkpoint is needed: each run fetches the current state; element
+  sets already stored become `unchanged` observations, new ones `created`
+  records.
+
+### 6.3 Why periodic GP is not a complete history
+
+`gp` returns only the newest element set per object [doc]. When an object
+receives two or more element sets between two hourly runs, only the last
+one is seen; the earlier ones are never collected by the periodic import.
+Runs that fail or are skipped widen that gap. The periodic GP import is
+therefore a **sampled** history, adequate for the current orbital state
+and coarse trends, not for complete element-set histories. Completing a
+history requires a one-time `gp_history` collection per object (6.4) or
+the bulk files (6.5). Stored data records which run observed it, so a
+gap is visible (`retrieved_at`, import runs) and never silently filled.
+
+### 6.4 One-time per-object history via the API (phase 3.5.5, separate approval)
+
+* `class/gp_history/NORAD_CAT_ID/<comma list>/format/json`, run with
+  `trigger_type = historical`, for a **small** set of objects only.
+* Each object's history is downloaded **once**: "Once you download an
+  object's history, you need to store it on your own servers; do not
+  download it again" [doc-auth]. Queries must combine a NORAD list **and**
+  a short epoch range ("/epoch/2026-01-01--2026-01-03/") to avoid "Query
+  range out of bounds" errors [doc-auth]; one object's history is
+  therefore several requests, each counted by the limiter.
+* **Ledger semantics (3.5.2a correction).** A ledger derived only from
+  *completed* runs is unsafe: a request that succeeded while storage or
+  processing failed would look "not downloaded", and a retry would
+  download it again. Instead:
+  1. before each request the ledger records the object(s) and epoch
+     range as `requested` (committed before the request is sent);
+  2. the raw response is stored durably (immutable payloads, or a raw
+     response archive keyed by request) **before** the entry becomes
+     `stored`;
+  3. an entry left in `requested` (crash, storage error, unknown outcome)
+     is **never retried automatically**; it is reported and needs an
+     explicit operator decision, recorded with reason.
+  The ledger needs persistent state that the current foundation does not
+  have (section 15, D3); it is designed before 3.5.5, not now. D3 is an
+  **open decision for phase 3.5.5** (section 17): the steps above and
+  the states proposed in 16.8 are input for it, not approved design. Its
+  binding constraint: once a history download may have taken place,
+  that history is never downloaded again automatically. Every
+  `gp_history` request also goes through the request register (7.1).
+* Whether a retry after a failed request counts against "1 / lifetime"
+  remains unknown (V10); the design treats any sent request as a
+  download.
+* Large sets (many objects or long periods) go to 6.5 instead [doc].
+
+### 6.5 Future bulk-file path (design only, not implemented)
+
+* Source: the yearly ZIP files on the cloud storage site linked from the
+  GP_HISTORY row [doc]. Location, file format, coverage, update cadence,
+  checksums and licence of these files are **[unverified]** (V11). The
+  documentation calls them "TLEs bundled as zip files by year", so the
+  files may be TLE/3LE text without `GP_ID`, `CREATION_DATE` or OMM
+  metadata.
+* Separate data source `spacetrack_gp_history_files`; no API calls, no
+  shared rate budget, no blocking of hourly GP runs.
+* Files are downloaded manually by an operator (not by the application),
+  then registered by path, SHA-256 and size in the run parameters, so a
+  run is reproducible and verifiable against the original file.
+* Entity type depends on V11: if the rows are OMM with `GP_ID`, they map
+  to `gp` identities (possibly in the `spacetrack` source, decided then);
+  if they are TLEs, a separate entity type (e.g. `tle_history`) with a
+  deterministic identity (`NORAD_CAT_ID` + epoch + line checksums). Raw
+  lines are stored as received.
+* Requires a **bulk registration path** (batched inserts with
+  `ON CONFLICT DO NOTHING`, one run lock per batch) because
+  `register_payload` costs a run lock plus several queries per record.
+  At "over 220 million records" (GP_HISTORY guideline row, [doc-auth];
+  the FAQ still says "over 138 Million") a full import is also a storage
+  decision (order of magnitude 250–400 GB including indexes) and an
+  INTEGER-key check (records and observations stay below 2.1 billion,
+  but with limited margin over decades). Scope (all objects or selected
+  objects and years) is a separate decision.
+
+### 6.6 Errors, retries and recovery
+
+**Error handling** [approved]:
+
+* Every failure is mapped to an internal category. A failure that fits
+  no known category is `unknown_error`: the current import stops
+  immediately, there is no automatic retry, the description is recorded
+  redacted, and an administrator reviews the failure before a new
+  attempt is possible.
+* Categories are recorded on the request row (7.1) and on the run. The
+  existing `import_runs.error_category` allows only the foundation's
+  list (`configuration`, `authentication`, `network`, `rate_limit`,
+  `source_error`, `parse_error`, `validation_error`, `database_error`,
+  `interrupted`, `internal_error`) and has **no** `unknown_error`.
+  Decided [approved]: the existing constraint is **not** changed. The
+  request row carries the precise category `unknown_error`; the run ends
+  with `internal_error`. The two are linked through the request's run
+  reference, so the precise cause stays traceable.
+
+**Retries** [approved]:
+
+* A new attempt is only made when the failure category and the
+  Space-Track rules allow it, and it never bypasses a frequency limit:
+  it goes through the gate (7.1) like any request.
+* Every new attempt gets its own request row; earlier rows stay.
+* **No automatic retry** after: an authentication failure or unclear
+  authentication outcome (8.1); an `unknown` request or an
+  `unknown_error`; a rate-limit or suspected throttling response; a
+  transport error where it is unclear whether the server received the
+  request.
+* An administrator may explicitly start a new attempt when it is safe
+  and allowed, for example a new run with `retry_import_run` (identical
+  parameters, as in LL2; idempotent through record identity, payload
+  hash and the `duplicate` outcome).
+* **Phase 3.5.3 performs no automatic retries at all** [approved, final].
+  A failed request is recorded; a new attempt requires an explicit
+  administrator action, gets its own request row, and is subject to all
+  rate limits and Space-Track frequency rules. No new attempt may be
+  used to get around an uncertain outcome (`unknown`, a possibly
+  delivered `transport_error`): those count as sent. This also covers
+  the case the general rules would allow (a transport error that
+  provably did not deliver the request, such as a DNS failure).
+  Deferring a request that has not been sent yet until an account window
+  allows it (7) is not a retry.
+
+**Class rules apply to new attempts**: a SATCAT attempt on the same UTC
+day is only possible when the earlier SATCAT request of that day is in a
+non-counting state (`not_sent`, or a transport error that provably did
+not deliver it). A GP attempt waits for the next allowed hour slot
+(3.5.4). A new run never repeats a login automatically; it has its own
+single login attempt (8.1) and is refused while an authentication block
+is active. `gp_history` is never repeated automatically (6.4, D3).
+
+**Recovery**: crashed runs are failed with `ingestion fail-stale`; their
+request rows are recovered as in 7.1 (`planned` → `not_sent`, `sending`
+→ `unknown`). Until that has happened, no new request is sent for the
+source (7).
+
+**Nothing is deleted**: element sets or catalog objects that disappear
+are never removed; for SATCAT the only future meaning of absence is
+`missing_from_latest_baseline` (6.7).
+
+### 6.7 Comparison of validated baselines ([future], outside phase 3.5.3)
+
+**Scope decision** [approved]: comparing SATCAT baselines is future
+architecture. It is **not implemented in phase 3.5.3**; neither the
+comparison logic nor any of its tables. Phase 3.5.3 only has to keep
+what such a comparison will need: validated baselines recognisable as
+such (6.1 A.4), and every row stored as an immutable observation.
+
+Approved principles for the future design:
+
+* Every comparison uses exactly **two validated full baselines** of the
+  same source; never a delta, never a failed full import, never stored
+  state that did not come from a baseline.
+* Three kinds of difference are distinguished: **new** objects (in the
+  later baseline only), **changed** objects (in both, different content)
+  and **missing** objects (in the earlier baseline only).
+* A missing object only ever means `missing_from_latest_baseline`. It
+  does **not** mean deleted, decayed, inactive or re-catalogued.
+* No `Satellite` record is created, changed or deleted automatically,
+  and no membership, generation or assignment is touched. Differences
+  are input for a separate, future identification and review workflow.
+* A generic table **`external_catalog_comparisons`** (name approved)
+  records comparisons. Individual differences are stored separately, so
+  that they can be searched by NORAD object, kind of difference and date.
+
+Not decided [future]: columns, keys, constraints, the table for
+individual differences and its name, how "changed" is defined (payload
+hash or selected fields), retention, and the review workflow. These are
+designed and approved in their own phase.
+
+## 7. Rate limiting
+
+The strictest applicable limit wins. All limits below are documented
+Space-Track rules (section 2, 15); no limit is invented here.
+
+| Layer | Rule | Enforcement [approved] |
+| --- | --- | --- |
+| Account | < 30 requests per minute, < 300 per hour [doc]; configured lower (default 20/min, 200/h) for margin | Sliding windows over `external_api_requests` (7.1), checked under the source lock with `clock_timestamp()` in the transaction that moves a request to `sending` (the gate) |
+| Class | GP 1/hour; SATCAT 1/day; SATCAT_DEBUT 1/day [doc]; `modeldef` once per script run at most [doc-auth] | Class slot and minimum interval in the same transaction (7.1); for 3.5.3 only SATCAT is used |
+| Per object | GP_HISTORY: an object's history is downloaded once ("1 / lifetime") [doc] | Not a time window; part of decision D3 (phase 3.5.5) |
+| Schedule | GP: random fixed minute in 10–20 or 40–50; SATCAT/SATCAT_DEBUT: after 17:00 UTC [doc-auth] | Same transaction; refuses outside the window |
+| Accounts | One account; no use of several accounts to circumvent limits [doc] | One credential pair in the environment; no alternative route |
+| Authentication | No login while an authentication block is active (8.1) | Same transaction |
+
+An import run is not one request: login, the session check (`whoami`),
+logout, every comma-list chunk, every page and every new attempt are
+separate HTTP requests and all count towards the account limits. An
+in-process limiter forgets them when the process ends, and `import_runs`
+has no request count, so neither can enforce "30/min, 300/h" across runs
+or concurrent CLI invocations; using `import_runs` as a proxy is
+rejected.
+
+Behaviour [approved]:
+
+* A request that would exceed a limit is **refused or deferred**. For
+  account windows the client may wait until the window allows it, within
+  the run's time budget; a class limit or schedule window always
+  refuses (the run ends, nothing is queued).
+* When earlier requests or their status cannot be determined reliably
+  (for example a `sending` row of a process that is no longer alive and
+  not yet recovered, or a failure to read the register), **no new
+  request is sent**.
+* The response to exceeding a limit is not documented (V12): any
+  unexpected throttling response ends the run with `rate_limit`; no
+  automatic retry (6.6).
+
+There is no scheduler; runs are started by the CLI or an external
+scheduler (cron), which these checks keep within the guidelines however
+often it is invoked.
+
+### 7.1 Request register `external_api_requests` (decision D2)
+
+**Status** [approved]: the table name, its responsibilities, relations,
+invariants, state transitions and retention are approved. The concrete
+schema (column types, indexes, constraint definitions, migration) is
+**not** approved yet; items marked "schema detail" are still to be
+reviewed. Nothing exists in the code base yet.
+
+**Responsibility.** One row for every planned external API request of
+any source, written before the request is sent. The register holds
+request metadata only; the source data itself stays in the existing
+immutable ingestion tables (`external_records`, payloads,
+observations). Existing tables and `Source` relations are not changed.
+
+**Required content** [approved]:
+
+| Content | Requirement |
+| --- | --- |
+| Identity | own unique INTEGER primary key |
+| Source | reference to `external_data_sources` (NOT NULL, no cascade delete) |
+| Run | reference to the `import_runs` row it belongs to (NOT NULL: every request happens inside a run); the run must belong to the same source (schema detail: composite foreign key as used by observations) |
+| Request class | grouping used by the limits, e.g. `satcat`, `auth` (later `gp`, `gp_history`) |
+| Request type | the specific purpose, e.g. `satcat_full`, `satcat_delta`, `login`, `session_check`, `logout` |
+| Parameters | structured JSON with **safe** values only, validated against a whitelist per request type: NORAD selections, date filters, the SATCAT `FILE` bookmark, mode flags. Never credentials, cookies, tokens, headers, URLs or bodies |
+| Status | see the state machine below |
+| Timestamps | creation (planning), start of sending, end (outcome known); database clock |
+| HTTP status | the status code when a response was received, else empty |
+| Error category | internal category (below), `unknown_error` when nothing else applies |
+| Error description | short, redacted text through the existing redaction layer; never response bodies |
+| Records received | number of records in the response, when available; for `satcat_full` the full outcome record of 6.1 A.6 (rule results, baseline flag, received/validated/rejected counts, metadata values) |
+
+Never stored [approved]: passwords, cookies, CSRF or session tokens,
+authentication or `Set-Cookie` headers, sensitive URLs (with
+credentials or tokens), complete request bodies (the login body holds
+the password) or response bodies, the `whoami` `identity`.
+
+Schema details still to review: whether the class slot (below) is a
+column or derived, the list of error categories, whether a
+`possibly_delivered` flag for transport errors is a column or derived
+from the category, a reference from a new attempt to the earlier
+request, response size, and where the `satcat_full` outcome record of
+6.1 A.6 is stored.
+
+**State machine** [approved]:
+
+```text
+planned ──► sending ──► completed        (response received)
+   │           ├──────► transport_error  (no complete response: DNS, connect, TLS, timeout, reset)
+   │           └──────► unknown          (recovery: stuck in sending, outcome unknown)
+   └──────► not_sent                     (recovery or abort before sending started)
+```
+
+| Status | Meaning | Counts for limits |
+| --- | --- | --- |
+| `planned` | registered, provably not yet sent | **no**, as long as sending has provably not begun |
+| `sending` | sending has started; outcome not yet known | **yes** |
+| `completed` | a response was received and recorded (any HTTP status; a 4xx/5xx response is `completed` with its status and an error category) | **yes** (it was sent) |
+| `transport_error` | a transport failure was recorded | **yes when the request may have been delivered** (timeout or reset after writing, unknown point of failure); no when delivery provably did not happen (DNS failure, connection refused before any byte was sent) |
+| `unknown` | after recovery: the row was stuck in `sending`, the outcome is unknown | **yes** |
+| `not_sent` | provably not sent | **no** |
+
+Rules [approved]:
+
+* The row is inserted and **committed before** the HTTP request is sent.
+* No byte is sent before the transition to `sending` is committed.
+* Once `sending` is recorded, the row can **never** become `not_sent`.
+* Recovery of a dead process: `planned` → `not_sent`; `sending` →
+  `unknown`. Recovery runs only for runs that are no longer alive (the
+  existing stale-run rule), never for a live process.
+* `unknown` requests are **never** repeated automatically.
+* A new attempt is always a **new row**; earlier rows stay as they are.
+* Final statuses (`completed`, `transport_error`, `unknown`, `not_sent`)
+  are immutable. The implementation must enforce the allowed transitions
+  transactionally, in the database (constraints and an update trigger,
+  as for `import_runs`), not only in application code.
+
+`failed` is **not** a request status: it is the status of an
+`ImportRun`. A run that fails can contain requests in any final state.
+
+**Retention** [approved]: rows are kept permanently. No row is deleted
+or overwritten; a correction is a new row or event. No delete path
+exists, and foreign keys use `ON DELETE RESTRICT`.
+
+**Concurrency and transactions** [approved]. A check of the form "read
+the last request, then send" is not safe: two processes can both read
+and both send. Therefore:
+
+The **gate** is the transition `planned` → `sending`, and it always runs
+in this order [approved]:
+
+1. Start a transaction.
+2. Take the database lock on the source: `SELECT … FOR UPDATE` on its
+   `external_data_sources` row (the lock the LL2 importer already uses
+   to serialise runs). The lock lives in PostgreSQL, so it holds across
+   processes and after restarts.
+3. Read the current time with `clock_timestamp()`, **after** the lock is
+   held. Not `now()`: in PostgreSQL `now()` returns the start time of the
+   transaction, which can be earlier than the moment the lock was
+   obtained and would make the window check too lenient. Never the
+   application clock.
+4. Check the account limits and the Space-Track class limits (slot and
+   minimum interval), the schedule window and the authentication block
+   (8.1).
+5. Check the registered requests of the source: count the rows in a
+   counting state whose start of sending lies within 60 s and 3,600 s
+   of the time read in step 3, and refuse if any row is in an
+   unresolved state that makes the count unreliable (7).
+6. Set the request from `planned` to `sending`, with that time as its
+   start of sending.
+7. Commit.
+8. Only then send the HTTP request. The lock is released at commit and
+   never held during the HTTP call.
+
+`planned` does not count; the transition to `sending` counts and is the
+moment from which the request is treated as possibly sent. Because
+`planned` rows do not count, planning (inserting the `planned` row) may
+happen earlier in its own transaction; correctness comes from the gate,
+where every counting row is visible and the lock serialises competing
+processes. A refused gate leaves the row `planned` (or the run moves it
+to `not_sent` when it gives up), never `sending`.
+
+Account-wide windows and class rules are checked **separately**: the
+account windows count all request classes; a class rule only looks at
+its own class. Per-object rules (GP_HISTORY) are not windows and belong
+to D3.
+
+**Database backstop for class slots** (schema detail, principle
+approved): a partial unique index on (source, class slot) restricted to
+rows in a counting state, with the slot defined per UTC day for SATCAT
+(both `satcat_full` and `satcat_delta` use the same slot). It only
+covers classes with a "once per slot" rule; it is never used for the
+sliding account windows, so it cannot block all requests in a time
+window. The sliding-window check itself stays the transactional gate
+above.
+
+**Growth.** At realistic volumes (tens of requests per day, at most 300
+per hour by guideline) permanent retention and INTEGER keys are not a
+concern.
+
+## 8. Authentication
+
+Documented [doc]:
+
+* A valid Space-Track user account is required; one account per person
+  or entity; credentials may not be shared.
+* The site may use cookies (privacy statement).
+* A test server is available on request for script development.
+
+Confirmed in 3.5.2a [doc-auth] (How To, "How to login and get a cookie"):
+
+* Login: "Scripted Application Programming Interface (API) users login
+  by sending a HTTP POST request ('identity=your_username&password=your_password')
+  to: https://www.space-track.org/ajaxauth/login". "Using ANY other
+  access URL will cause the attempt to fail."
+* Session: "space-track.org uses encrypted cookies for session handling."
+* Lifetime and check: "Cookies are valid for 2 hours. To check if your
+  current cookie is still valid and extend its lifetime by another 2
+  hours, make a GET request to https://www.space-track.org/app/data/whoami."
+  The response holds `logged_in`, `identity` ("or null if you are no
+  longer logged in") and `session_expiration` ("in ISO-8601 format").
+* Logout: "Logout by sending a https://www.space-track.org/ajaxauth/logout
+  request"; the method is not stated in the text (the examples use GET).
+
+Still unknown (V2, partly open):
+
+* **Cookie name**: not stated in the visible documentation (only in an
+  inactive HTML comment, with "though this can change"). The design must
+  not depend on a cookie name.
+* **Failed-login response**: only user-contributed examples: "we get a
+  200 to say the web site got the data, not that we are logged in"; "a
+  401 failure shows you have bad credentials" [example]. Not normative.
+* **Lockout policy**: not documented. Only "accounts may be suspended"
+  for guideline violations [doc-auth].
+* **Rate-limit response** (V12): only an example comment, "If you are
+  getting error 500's here, its probably the rate throttle on the site"
+  [example]. Not normative.
+
+Design (decision D4, [approved], section 17; independent of the unknown
+answers above):
+
+* Credentials only from `SPACETRACK_IDENTITY` / `SPACETRACK_PASSWORD`
+  (environment or secret store), `repr=False`; never in the database,
+  frontend, logs, URLs or error summaries. The registry already refuses
+  credential fields in configuration models; the redaction layer already
+  covers `identity`, `password`, cookies and session headers.
+* Credentials are sent in a POST body only, never in a query string.
+* The session cookie lives only in the in-memory cookie jar of one client
+  instance; it is never persisted. Logout at the end of each run.
+* **At most one login attempt per import run**, also when a session
+  expires during the run (this replaces the earlier "at most one
+  re-login"): an expired session ends the run. Runs are kept well under
+  2 hours; no keep-alive `whoami` polling.
+* The `identity` field of `whoami` is redacted like the credentials and
+  never stored or logged.
+* HTTPS only, host pinned to `www.space-track.org`, no redirects
+  followed, explicit timeouts.
+* The project owner accepted the remaining V2 unknowns under these
+  conditions (D4, section 17). A production login still only happens
+  inside an approved phase 3.5.3 run, never in tests.
+
+### 8.1 Authentication procedure and authentication events (decision D4)
+
+**Status** [approved]: procedure, outcome classes, blocking rules and
+the generic table name **`external_api_auth_events`**, its
+responsibilities and retention are approved; the concrete schema is
+**not** approved yet (schema details below).
+
+**Procedure per run** (every HTTP step is a row in
+`external_api_requests`, 7.1):
+
+1. The gate (7.1) refuses `login` while an authentication block is
+   active, or when the run already has a `login` request (any status):
+   **one login attempt per import run**.
+2. `POST /ajaxauth/login` with the form fields. **HTTP 200 is not proof
+   of success** (only the [example] remark that a 200 means "the web
+   site got the data, not that we are logged in").
+3. One `GET /app/data/whoami`. Authentication has succeeded **only**
+   when the response body is a JSON object whose key `logged_in` has
+   exactly the JSON boolean value `true`. A missing key, the string
+   `"true"`, `1`, `null`, any other type or value, a non-JSON body or a
+   non-200 status is not a success; which failures are confirmed and
+   which are unclear is defined in the table below. On success an
+   `auth_success` event is recorded.
+4. The session is used for that run only and ended with one `logout`
+   request; a failed logout ends nothing and blocks nothing.
+5. Any other outcome stops the current run immediately. **No automatic
+   login retry**, in this run or by an automatic follow-up run.
+
+**Outcome classes and event types** [approved, final] (response bodies
+are never stored):
+
+| Situation | Class | Event | Run | Effect on blocking |
+| --- | --- | --- | --- | --- |
+| `whoami` returns HTTP 200 and a valid JSON object with exactly `logged_in: true` | success | `auth_success` | continues | resets the series of unclear outcomes |
+| `whoami` returns a valid JSON object with exactly `logged_in: false` | confirmed authentication failure | `auth_failure_confirmed` | stops, category `authentication` | **block immediately** (`auth_block_activated` in the same transaction) |
+| `whoami` returns HTTP 401 or 403 after a login attempt | confirmed authentication failure | `auth_failure_confirmed` | stops, category `authentication` | **block immediately** |
+| login answered with HTTP 401 or 403 (meaning only hinted at by the [example]; kept from the approved D4 design because blocking is the safe direction; `whoami` is then not called) | confirmed authentication failure | `auth_failure_confirmed` | stops, category `authentication` | **block immediately** |
+| any other HTTP status on login or `whoami`, a non-JSON or non-object `whoami` body, a missing or non-boolean `logged_in` (including the string `"true"`), or any other outcome that proves neither success nor rejection | unclear authentication outcome (`unknown_auth_outcome`) | `auth_failure_unknown` | stops, category `authentication` | counts towards the series: the **second consecutive** one → `auth_block_activated` |
+| no complete response on login or `whoami`: DNS failure, connect timeout, TLS error, read timeout, connection reset, without any evidence of an authentication failure | transport error | none (recorded only in `external_api_requests`) | stops, category `network` | **neither counts nor resets** the series; never blocks, because it does not show that the credentials are wrong |
+
+`auth_success` is recorded **only** after a successful `whoami` check,
+never after the login request alone. A read timeout on the login POST
+may mean Space-Track processed the login; the request row is "possibly
+delivered" (7.1), but this is a transport error, not an authentication
+outcome.
+
+**The series of unclear outcomes** [approved, final]. The number of
+consecutive unclear outcomes is derived from the events: the
+`auth_failure_unknown` events after the most recent `auth_success`,
+`auth_block_activated` or `auth_block_cleared` event of the source. An
+`auth_success` resets the series; an `auth_block_cleared` makes the
+series start again; a transport error does not change it. When a second
+consecutive `auth_failure_unknown` is recorded, an `auth_block_activated`
+event follows in the same transaction.
+
+**Event types** [approved]: `auth_success`, `auth_failure_confirmed`,
+`auth_failure_unknown`, `auth_block_activated`, `auth_block_cleared`.
+Further event types would need a separate decision.
+
+**Table `external_api_auth_events`** [approved principles]:
+
+* **append-only**: events are never updated or deleted, also not by
+  administrators; a correction is a new event. Retained permanently;
+  foreign keys `ON DELETE RESTRICT`;
+* the **current block status is derived** from the history: blocked
+  when the latest `auth_block_activated` is newer than the latest
+  `auth_block_cleared`;
+* every event references the source and, where applicable, the import
+  run and the request in `external_api_requests` that caused it;
+* every event records an **actor**: `system` (or another recognisable
+  system actor) for automatic events; for administrative actions the
+  administrator given explicitly to the CLI. An unknown or missing actor
+  is never recorded as an administrator: the command refuses instead;
+* a reason category for failures and blocks, and a mandatory, redacted
+  free-text reason for `auth_block_cleared`;
+* never stored: credentials, the `whoami` `identity`, cookies, tokens,
+  headers, response bodies.
+
+Schema details still to review: column list and types, the set of
+reason categories, whether the actor is free text or a reference to a
+future user model (there is no admin user table in the foundation),
+indexes.
+
+**Check and concurrency.** The block status and the series are read in
+the gate transaction under the `external_data_sources` row lock (7.1),
+so no run can start a login while another run is recording a failure.
+Recording a failure, activating a block and finalising the request row
+happen in one transaction under the same lock, before the run is marked
+`failed`.
+
+**Lifting a block** [approved, final]: only an explicit administrative
+action, the CLI command **`spacetrack-auth-unblock`** (name approved; the
+exact options and implementation are part of phase 3.5.3), which:
+
+* requires a recorded actor (the administrator, given explicitly) and a
+  mandatory reason; without either it refuses;
+* refuses when no block is active;
+* appends one `auth_block_cleared` event under the source lock;
+* makes the series of unclear outcomes start again.
+
+A block is never lifted silently or automatically: there is no API
+endpoint and no expiry. Lifting **does not start a run or a login**; the
+next run is started separately and deliberately.
+
+## 9. Data model verification
+
+### 9.1 GP and GP_HISTORY fields [modeldef]
+
+40 fields, identical names and order in both classes (count corrected
+in section 16; earlier text said 39):
+
+| Group | Fields (type; nullable unless noted) |
+| --- | --- |
+| Identity | `GP_ID` int(10) unsigned **NOT NULL**; `NORAD_CAT_ID` int(10) unsigned **NOT NULL**; `OBJECT_ID` varchar(12); `OBJECT_NAME` varchar(25) |
+| Times | `EPOCH` datetime(6); `CREATION_DATE` datetime |
+| OMM header / metadata | `CCSDS_OMM_VERS` varchar(3), `COMMENT` varchar(33), `ORIGINATOR` varchar(7), `CENTER_NAME` varchar(5), `REF_FRAME` varchar(4), `TIME_SYSTEM` varchar(3), `MEAN_ELEMENT_THEORY` varchar(4) (all NOT NULL); `CLASSIFICATION_TYPE` char(1); `FILE` bigint(20) unsigned |
+| Mean elements | `MEAN_MOTION` decimal(13,8), `ECCENTRICITY` decimal(13,8), `INCLINATION`, `RA_OF_ASC_NODE`, `ARG_OF_PERICENTER`, `MEAN_ANOMALY` decimal(7,4), `EPHEMERIS_TYPE` tinyint (default 0), `ELEMENT_SET_NO` smallint unsigned, `REV_AT_EPOCH` mediumint unsigned, `BSTAR` decimal(19,14), `MEAN_MOTION_DOT` decimal(9,8), `MEAN_MOTION_DDOT` decimal(22,13) |
+| Derived by Space-Track | `SEMIMAJOR_AXIS`, `PERIOD`, `APOAPSIS`, `PERIAPSIS` double(12,3) |
+| SATCAT-derived | `OBJECT_TYPE` varchar(12), `RCS_SIZE`, `COUNTRY_CODE` char(6), `LAUNCH_DATE`, `SITE` char(5), `DECAY_DATE` |
+| Legacy representation | `TLE_LINE0` varchar(27), `TLE_LINE1`, `TLE_LINE2` varchar(71) |
+
+Differences `gp` → `gp_history`: `EPHEMERIS_TYPE` tinyint(4) →
+tinyint(3) unsigned; `RCS_SIZE` char(6) → varchar(6); `LAUNCH_DATE`
+date → varchar(10); `DECAY_DATE` date → varchar(10).
+
+### 9.2 Status of assumptions per field
+
+| Field | Confirmed | Not confirmed |
+| --- | --- | --- |
+| `GP_ID` | integer, NOT NULL, present in both classes [modeldef]; "unique ephemerides identifier (GP_ID)"; usable as "a sequential id" for paging (`orderby/gp_id asc` with `gp_id/>last_id`) [doc-auth]; `gp_history` "uses the very same elements or "predicates" as the GP class" [doc-auth] | immutability, whether `gp` and `gp_history` return the same `GP_ID` for the same element set, never reused (V3); "unique" is a label, not a stated guarantee |
+| `NORAD_CAT_ID` | integer, NOT NULL [modeldef]; "Sequential number assigned by the US Space Force as objects are cataloged"; up to 999,999,999 outside TLE formats; filters accept integers only [doc] | never reused; stability of the NORAD ↔ `OBJECT_ID` link shortly after launch |
+| `OBJECT_ID` | "The CCSDS's name for International Designator" [doc]; nullable varchar(12) [modeldef] | format guarantees (e.g. `YYYY-NNNP`); values for unknown objects |
+| `EPOCH` | microsecond datetime, UTC [modeldef, doc] | always present (nullable); textual format in JSON |
+| `CREATION_DATE` | datetime (seconds), UTC; used to tell when an element set was published [modeldef, doc] | always present (nullable); exact semantics (creation versus publication) |
+| `FILE` | "higher numbers are more recent uploads" [doc]; "sequential and incremented each time space-track receives a batch of TLEs or a single TLE. They are not unique identifiers of individual TLEs, but they can serve as a "bookmark"" [doc-auth]; documented as a predicate (`file/>N`) for `satcat` and `gp_history` deltas; delta queries "not more than once every 4 hours" [doc-auth] | never an identity |
+| OMM fields | header and mean elements as in CCSDS OMM (502.0-B-3 referenced) [doc, modeldef] | representation of decimals in JSON (string or number) (V4) |
+| SATCAT-derived in GP | present [modeldef] | whether `gp_history` holds values as of publication or current catalog values (V5) |
+| SATCAT fields (`CURRENT`, `LAUNCH_YEAR`, `LAUNCH_NUM`, `LAUNCH_PIECE`, `DECAY`, `OBJECT_TYPE`, `RCS_SIZE`; `DEBUT` belongs to `satcat_debut` only; full list in section 16.4) | `RCS_SIZE` scaled (Small/Medium/Large); `RCSVALUE` reported as 0 for most users; `CURRENT/Y` and `DECAY/null-val` appear as predicates in a documented example; launch date `YYYY-MM-DD`; a SATCAT report format change on 28 May 2026 [doc] | the satcat field list and types (resolved in section 16.4), one or more rows per object, any change timestamp (V7, V8). Space-Track provides no operational status field according to the public pages |
+
+Consequences:
+
+* `external_id`/`subject_external_id` as text is required, not just
+  convenient: catalog numbers can exceed 99,999 and TLE lines show them
+  in Alpha-5. JSON/OMM is the only safe source representation.
+  `Satellite.norad_catalog_id` (INTEGER) can hold up to 2,147,483,647,
+  which covers the documented maximum of 999,999,999.
+* **NORAD canonical text (3.5.2a).** Text identity and the INTEGER column
+  fit together only through one canonical form: the parser accepts a
+  JSON number or a string of ASCII digits, rejects anything else
+  (signs, decimals, Alpha-5 letters, whitespace inside), and stores the
+  decimal text without leading zeros (`"25544"`, never `"025544"`), in
+  the range 1–999,999,999. Comparison with `Satellite.norad_catalog_id`
+  is then exact in both directions (`str(int)` equals the stored text).
+  Any future link is a governance decision, never automatic.
+* **Analyst range 80,000–89,999**: "analyst numbers can be constantly
+  reused for different objects" [doc-auth]. The same NORAD text in this
+  range may denote different objects over time; records in this range
+  must be flagged and never used as an identification basis on number
+  alone.
+* `TLE_LINE1`/`TLE_LINE2` are `varchar(71)` at the source; the existing
+  `tle_records.line1/line2` are `String(69)`. This is one more reason to
+  keep `TLERecord` out of the import (section 11).
+
+## 10. Terms of use (Basic SSA data)
+
+| Aspect | Official text [doc] | Consequence |
+| --- | --- | --- |
+| Access | "This website permits access to U.S. Government space situational awareness information to approved users only." A valid user account is required; own username and password only; no sharing of credentials | One account per operator/entity; credentials in the environment only |
+| Internal use | No separate restriction found beyond the User Agreement | Storing and analysing internally is allowed for the account holder |
+| Transfer / redistribution | User Agreement: no transfer of data "to any other entity without prior express approval". Basic Services: "USSPACECOM has provided express blanket approval for transfer/redistribution of basic SSA data and services accessed via www.Space-Track.org conditioned on appropriate citation." Basic SSA data are TLEs/OMMs, SATCAT, and decay/reentry data | Showing GP/SATCAT data or derived views to third parties (including a public frontend) is covered by the blanket approval **only with appropriate citation**. Non-basic data (e.g. CDMs, advanced services) is not covered |
+| Citation | "Publications of analysis based on USSPACECOM data also require appropriate citations." The required wording is **not specified** | Before any public display: a visible attribution (e.g. "Source: USSPACECOM via Space-Track.org") agreed by the project owner; wording to be confirmed with Space-Track (V13) |
+| Warranty / use | No warranty of accuracy or availability; "A TLE AVAILABLE TO THE PUBLIC SHOULD NOT BE USED FOR CONJUNCTION ASSESSMENT PREDICTION." Terms may change without notice; access must be renewed periodically | No conjunction features based on this data; revisit terms periodically |
+
+3.5.2a: the ODR tab confirms the blanket approval for basic SSA data
+"conditioned on appropriate citation" [doc-auth], while the Contact page
+says "For permission to redistribute space-track data… submit an Orbital
+Data Request". Read together: basic SSA data (GP/TLE/OMM, SATCAT,
+decay) fall under the blanket approval with citation; anything else
+needs an ODR. No citation wording was found in the provided pages (V13
+stays open).
+
+Remaining uncertainty: the exact citation format, whether derived
+interpretations (e.g. identification candidates) count as "analysis",
+and whether the "Current as of 1 August 2019" User Agreement is still
+the governing version. None of these block phases 3.5.3–3.5.4, which
+keep the data internal (admin/CLI only).
+
+## 11. TLERecord
+
+Unchanged advice from 3.5.1: keep `TLERecord` out of the Space-Track
+import and do not change it. It requires a `Satellite`
+(`satellite_id NOT NULL`), stores only TLE lines (`String(69)`, while the
+source declares 71 characters and Alpha-5 applies above 99,999), has no
+OMM fields, `GP_ID` or `CREATION_DATE`, points to `Source` instead of an
+external record, and the ORM relationship cascades deletes from
+`Satellite`. A future orbital read model (typed mean elements derived
+from `gp` payloads, linked to `external_records`) is a separate decision.
+
+## 12. Implementation order
+
+The proposed order (SATCAT first, then current GP for an explicit NORAD
+scope, historical GP only after a separately approved design) is
+**technically sound and consistent with the usage guidelines**:
+
+* SATCAT needs one request per day, gives the catalog identities
+  (NORAD, international designator, object type, decay) that later
+  identification candidates build on, and exercises authentication, the
+  request register and the gate at the lowest possible API load.
+* Current GP with a small explicit scope is one request per hour at
+  most, is idempotent, and needs no checkpoint.
+* Historical GP has the strictest rule ("1 / lifetime") and the largest
+  volume; doing it last avoids wasting the one allowed download per
+  object before identity (V3) and storage decisions are settled.
+
+| Phase | Content | Acceptance criteria |
+| --- | --- | --- |
+| **3.5.2a Verification** (no code) — **done 2026-12-21, partly resolved** | Resolve V1–V13 using the login-gated documentation (operator logged in through the browser) and, if granted, the test server; consult the `satcat`/`satcat_debut` model definitions; confirm citation wording | Result in section 15; follow-up in section 16 (model definitions, `satcat` response: V1 and V7 field list resolved, V4 resolved for `satcat` only). Completion: D1, D2, D4, D6 and D7 approved (schema details not approved), D5 approved as future architecture, D3 open for 3.5.5 (section 17) |
+| **3.5.3 SATCAT** | Scope in 12.1: configuration and authentication, client and request lifecycle, `external_api_requests` and `external_api_auth_events` (after schema approval), gate and rate limiting, SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the source lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries; requests and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
+| **3.5.4 Current GP (explicit scope)** | gp parser and fingerprint v1, `spacetrack-import gp`, random minute, scope in configuration | Guard refuses a second GP run within 60 minutes and outside minutes 10–20 / 40–50; one data request per run; repeated element sets are `unchanged`; current-orbit query follows section 5; missing EPOCH/CREATION_DATE produce warnings |
+| **3.5.5 Per-object history** (separate approval) | `gp_history` for a small object set, ledger, `trigger_type = historical` | No object is downloaded twice; historical observations never become current over regular ones; same `GP_ID` from `gp` and `gp_history` yields one record (if V3 holds) |
+| **Later, separate design** | baseline comparison and `external_catalog_comparisons` (6.7), bulk-file path (6.5), bulk registration service, orbital read model, identification candidates and approved identifications | Each with its own audit and approval |
+
+### 12.1 Scope of phase 3.5.3 [approved]
+
+In scope:
+
+1. Space-Track configuration and secure authentication (8, 8.1).
+2. API client and request lifecycle (7.1 state machine).
+3. Persistent request register `external_api_requests` (7.1), after
+   approval of its schema.
+4. Rate limiting and concurrency protection: gate, PostgreSQL clock,
+   account windows, SATCAT class slot (7, 7.1).
+5. Authentication events `external_api_auth_events` and block
+   management, including the unblock command (8.1), after approval of
+   its schema.
+6. SATCAT parser and fingerprint (16.4, 16.6).
+7. Full SATCAT import: first baseline and operator control imports
+   (6.1 A).
+8. Validation of the full catalog: the eight rules, the three levels and
+   the outcome cases (6.1 A.3–A.5); the durable baseline record (6.1 A.6)
+   and the individual, durable registration of rejected SATCAT rows
+   (6.1 A.7), both after approval of their schema.
+9. Daily delta import according to the approved rules (6.1 C).
+10. Error handling (6.6); no automatic retries, new attempts only by an
+    explicit administrator action.
+11. CLI integration (register source, `satcat` full/control and delta,
+    unblock, recovery through the existing stale-run command).
+12. Tests against a controlled environment or mocks (fake Space-Track,
+    MockTransport); no production requests in tests.
+13. PostgreSQL tests for the database concurrency and the invariants
+    (two processes at the gate, `clock_timestamp()` after the lock, slot
+    backstop, immutable final states, append-only events and rejected
+    rows, baseline record only for completed runs).
+14. Documentation.
+
+Out of scope (not implemented in phase 3.5.3):
+
+* baseline comparisons (6.7), the table `external_catalog_comparisons`
+  and any table for individual baseline differences;
+* GP import (3.5.4) and GP_HISTORY import (3.5.5, with D3, V3, V5, V10
+  still open);
+* `TLERecord` integration (section 11);
+* automatic creation or change of `Satellite` records;
+* memberships, generations, orbital assignments;
+* automatic identification and the review workflow;
+* changes to existing `Source` relations or to existing ingestion tables
+  and constraints (including the `import_runs.error_category` CHECK
+  constraint); the new tables are additions next to them.
+
+## 13. Open assumptions to verify
+
+Status after 3.5.2a and after the follow-up verification (section 16)
+in the last two columns; details and evidence in sections 15 and 16.
+Where the design accepts an unknown, the decision is in section 17.
+
+| # | Assumption | Blocks | Status (3.5.2a) | Status (sections 16–17) |
+| --- | --- | --- | --- | --- |
+| V1 | Field tables and quotes in this document match the pages exactly (fetched through a summarising tool) | 3.5.3 | Partly confirmed (quotes); `gp` field table not re-checked | Confirmed: 40 fields, 4 type differences (16.3) |
+| V2 | Login endpoint, form fields, cookie, logout, failed-login response, session lifetime and expiry signalling, lockout policy | 3.5.3 | Mostly confirmed; cookie name, error response, lockout unknown | Unchanged; unknowns accepted under D4 conditions (8.1) |
+| V3 | `GP_ID` is unique and immutable per element set, identical in `gp` and `gp_history` | 3.5.4 | Partly confirmed; immutability and cross-class identity unknown | Unchanged; identity decision before 3.5.4 |
+| V4 | JSON representation of decimals and datetimes (string or number; datetime format without zone) | 3.5.3 | UTC confirmed; representation unknown | `satcat`: confirmed by response (strings, `null`, `YYYY-MM-DD`); `gp`: unknown |
+| V5 | SATCAT-derived fields in `gp_history`: historical snapshot or current values | 3.5.4 (fingerprint) | Unknown | Unknown; fingerprint exclusion kept, `OBJECT_NAME`/`TLE_LINE0` open (16.7) |
+| V6 | Query syntax: operators, `orderby`, `limit`/offset, maximum URL length and response size | 3.5.3 | Syntax confirmed; URL/list/response limits unknown | Unchanged; chunking and keyset paging |
+| V7 | SATCAT: field list, one or more rows per object (`CURRENT`), response size of a full download | 3.5.3 | One row per object (`CURRENT` vestigial) confirmed; field list and completeness of one request unknown | Field list confirmed (16.4). Empirically confirmed for one request (16.11): `metadata/true` response shape, `ReturnedRows` = `Total` = 71,702 rows, one row per NORAD. Not confirmed: future stability of the shape, meaning of the metadata fields, completeness of every full request, `FILE` delta behaviour; D1 validation fails closed (6.1 A.3) |
+| V8 | `satcat_change`: fields, frequency guideline | not used until verified | Scope confirmed; fields and frequency unknown | Fields confirmed; frequency unknown; still not used |
+| V9 | Whether several comma-list requests in one run count as one GP query under "1 / hour" | scope size in 3.5.4 | Unknown | Unknown |
+| V10 | Whether a retry after a failed `gp_history` or SATCAT request counts against the class guideline | retry rules | Unknown; design treats every sent request as counted | Unknown; register treats `unknown`/`transport_error` as possibly sent (7.1) |
+| V11 | Yearly ZIP files: location, format (OMM or TLE), coverage, cadence, checksums, terms | bulk path | Unknown | Unknown |
+| V12 | Response to exceeding a rate limit (HTTP status, body) and to maintenance | 3.5.3 (error mapping) | Unknown (only a non-normative example: HTTP 500) | Unknown; conservative mapping |
+| V13 | Required citation wording for redistribution; whether derived analyses need it | any public display | Blanket approval with citation confirmed; wording unknown | Unchanged |
+
+## 14. Risks
+
+* **Account suspension** when guidelines are exceeded [doc]: mitigated by
+  the cross-run planning step with class slots (7.1), conservative account limits and no automatic
+  retries within the same interval.
+* **Irreversible "1 / lifetime" downloads**: an identity mistake (V3)
+  cannot be corrected by downloading again; hence history last.
+* **Incomplete periodic history** (6.3): documented, visible through
+  runs, never filled by interpolation.
+* **Volume of a full history** (6.5): storage and throughput decisions
+  before any bulk import.
+* **Terms change without notice** [doc]: review before each phase that
+  exposes data.
+* **SATCAT delta misses changes** (3.5.2a completion): `FILE > N` is not
+  proven to capture every change and `satcat` has no change timestamp
+  (6.1 C); missed changes are only found by a later verified full
+  import. Documented as a limit of the strategy, never presented as
+  complete.
+* **No SATCAT baseline** (3.5.2a completion, updated after 16.11): the
+  metadata shape of one real response is known and the validation rules
+  (6.1 A.3) match it. If Space-Track changes that structure, or the
+  catalog grows past the observed `Limit`, the initial import fails by
+  design and SATCAT stays without a baseline until the design is
+  reviewed. Accepted: failing closed is safer than an unverified
+  baseline.
+* **Lost class slot after a crash** (3.5.2a completion): a request in
+  doubt consumes its slot (7.1); for SATCAT a crash costs that UTC day.
+  Accepted in favour of never exceeding a guideline.
+* **Authentication block stops all imports** (3.5.2a completion): until
+  an operator releases it, no run can log in (8.1). Accepted: a stopped
+  import is recoverable, a locked or suspended account may not be.
+* **Requests sent but not stored** (3.5.2a): for `gp_history` an
+  unrecoverable loss of the one allowed download; mitigated by the
+  `requested` → `stored` ledger and manual recovery (6.4).
+* **Undercounted requests** (3.5.2a): counting runs instead of HTTP
+  requests would exceed "30/min, 300/h" with chunked or paged runs;
+  mitigated by the request register (7.1).
+* **Analyst numbers reused** (3.5.2a): NORAD 80,000–89,999 can denote
+  different objects over time (9.2).
+
+## 15. Verification results (phase 3.5.2a, 2026-12-21)
+
+### 15.1 Sources
+
+The operator saved the login-gated page `https://www.space-track.org/documentation`
+from a logged-in browser session on 2026-12-21 (three saves of the same
+page, containing the tabs API, How To, FAQ, Legend, TLE, ODR and User
+Agreement) and supplied the files. No login, API request, credential or
+cookie was used for this verification. Account details visible in the
+saved pages are not reproduced. Not provided and therefore not checked:
+any `modeldef` page (in particular `satcat`), the cloud storage site for
+the yearly ZIP files, the test server. Items marked [example] come from
+user-contributed code on the page, published "as-is, with no warranty".
+
+Status values: **confirmed** (stated in the source), **refuted** (the
+source contradicts the assumption), **unknown** (not in the provided
+sources; not inferred).
+
+These verification statuses describe Space-Track facts only. Design
+statuses ([approved], [assumption], [future]) are defined at the top of
+this document and recorded in section 17.
+
+### 15.2 Verification table
+
+| Aanname-ID | Status | Vastgestelde waarde | Bron en bewijs | Gevolg voor het ontwerp | Implementatieblokkade |
+| --- | --- | --- | --- | --- | --- |
+| V1 | Confirmed for the quotes used here; `gp` field table not re-checked | Guideline table, FAQ and Legend quotes match; GP_HISTORY now "over 220 million records" (FAQ: "over 138 Million") | API tab, API Use Guidelines; FAQ tab | Counts updated (6.5); field table stays [modeldef] from 3.5.2 | No for 3.5.3 (SATCAT does not use the `gp` table); re-check `gp` modeldef before 3.5.4 |
+| V2 login | Confirmed | `POST https://www.space-track.org/ajaxauth/login`, form fields `identity`, `password` | How To: "login by sending a HTTP POST request ('identity=your_username&password=your_password') to: https://www.space-track.org/ajaxauth/login"; "Using ANY other access URL will cause the attempt to fail." | Fixed path; POST body only (section 8) | No |
+| V2 session | Confirmed | Encrypted cookie, valid 2 hours, extended by `GET /app/data/whoami` (`logged_in`, `identity`, `session_expiration`) | How To: "space-track.org uses encrypted cookies for session handling."; "Cookies are valid for 2 hours. To check if your current cookie is still valid and extend its lifetime by another 2 hours, make a GET request to https://www.space-track.org/app/data/whoami." | In-memory jar; login verified via `whoami`; `identity` redacted | No |
+| V2 logout | Confirmed (endpoint); method unknown | `/ajaxauth/logout` | How To: "Logout by sending a https://www.space-track.org/ajaxauth/logout request" (examples use GET) | Logout at end of run, counted as a request | No |
+| V2 cookie name | Unknown | Not in visible text | Only an inactive HTML comment, with "though this can change" | Do not depend on a name | No |
+| V2 failed login | Unknown (non-normative hints only) | Example: HTTP 200 does not mean logged in; 401 for bad credentials | [example] Python: "we get a 200 to say the web site got the data, not that we are logged in"; "a 401 failure shows you have bad credentials" | Success only via `whoami.logged_in == true`; every other outcome is a generic auth failure, no retry | **Yes for 3.5.3**, unless the owner accepts the `whoami` check as sufficient |
+| V2 lockout | Unknown | Not documented; only suspension for guideline violations | API tab: accounts may be suspended, permanently for repeat offenders | No automatic login retries | **Yes for 3.5.3** (owner must accept the unknown or ask Space-Track) |
+| V3 | Partly confirmed | Labelled "unique ephemerides identifier"; usable as a sequential paging id; `gp_history` uses the same predicates as `gp` | API tab, GP class: "unique ephemerides identifier (GP_ID)"; "order by a sequential id and request rows beyond the last id you received (e.g. orderby/gp_id asc with gp_id/>last_id/limit/1000)"; FAQ: GP_History "uses the very same elements or "predicates" as the GP class" | `GP_ID` stays `external_id` for `gp`; keyset paging; immutability and cross-class identity not assumed | No for 3.5.3; **yes for 3.5.4 and 3.5.5** (merging `gp` and `gp_history` records) |
+| V4 | Partly confirmed | All times UTC; JSON is the preferred format; number/string representation and datetime format unknown | FAQ: all times UTC; API tab: "JSON… Preferred format"; only the [example] Python code treats values as strings (`float(e['MEAN_MOTION'])`) | Parser accepts strings and numbers, keeps decimals as strings in payload, parses datetimes as naive-UTC with and without fraction; unknown shapes become findings | **Yes for 3.5.3** until one real or test-server response shape is approved (or the tolerant parser is accepted) |
+| V5 | Unknown | Not stated | — | `gp_history` SATCAT-derived fields excluded from any fingerprint comparison with `gp` until known | No for 3.5.3; yes for 3.5.5 |
+| V6 | Confirmed (syntax); unknown (limits) | Operators `>` `<` `<>` `,` `--` `null-val` `~~` `^` `now`; `orderby` (multiple), `limit/x,offset`, `metadata/true`, `emptyresult/show`, `format/json`; large offsets discouraged | API tab, REST operators and predicates; "To page through large result sets, do not increase the offset. Instead, order by a sequential id…"; "metadata/true Includes data about the request (total # of records, request time, etc)" | Keyset paging; configurable chunk size; every chunk/page counted | No for syntax; URL/response limits are a risk handled by chunking |
+| V7 | Partly confirmed | One valid row per object (`CURRENT` vestigial); COMMENTCODE 1–5; RCSVALUE median RCS since 28 May 2026, 0 without permission; daily delta via `file/>N` ("15% of records"); field list and completeness of one full request unknown | API tab, SATCAT class: "The vestigial "CURRENT" predicate… all valid records in this class now have 'Y' value"; guideline row: "only access the SATCAT API once per day"; "Download only the 15% of records that have changed… Use the "/file/{number}" key/value pair" | Decision D1 (6.1); `metadata/true` total check; field list from `satcat` modeldef | **Yes for 3.5.3** (field list and D1) |
+| V8 | Partly confirmed | ~60 days of changes for INTLDES, NORAD_CAT_ID, SATNAME, COUNTRY, LAUNCH, DECAY; not in guideline table | API tab, class list: "satcat_change \| ~60 days of history showing changes…" | Still not used | No |
+| V9 | Unknown | Only "combine queries… comma-delimited list" instead of "hundreds of individual" queries | API tab, Retrieval Strategy: "Do not send hundreds of individual /class/gp/ or /class/satcat/ queries…" | Scope limited to one request per GP run | Scope limit for 3.5.4, not a blocker |
+| V10 | Unknown | — | GP_HISTORY row: "do not download it again" (no retry rule) | Every sent request counts; `gp_history` never retried automatically | No for 3.5.3 (conservative rule); yes for 3.5.5 ledger design |
+| V11 | Unknown | Link only | GP_HISTORY row: download yearly ZIP files "from our cloud storage site instead" | Bulk path stays design-only | No (not planned) |
+| V12 | Unknown | Example comment only: HTTP 500 "probably the rate throttle" | [example] Python comment; API tab: "To avoid error messages, please limit your query frequency" | Any 429/5xx or unexpected body ends the run with `rate_limit` or `remote_error`, no retry in the same interval | No (conservative mapping), but tests can only use assumed responses |
+| V13 | Partly confirmed | Blanket approval for basic SSA data conditioned on citation; ODR needed otherwise; wording not given | ODR tab: "express blanket approval for transfer/redistribution of basic SSA data… conditioned on appropriate citation"; Contact page: "For permission to redistribute space-track data… submit an Orbital Data Request"; User Agreement: "agrees not to transfer any data… without prior express approval" ("Current as of 1 August 2019") | Internal use only until wording is agreed | No for 3.5.3–3.5.5 (internal); yes for any public display |
+
+### 15.3 Additional findings
+
+* **GP schedule window** tightened to 10–20 minutes before or after the
+  hour (6.2) [doc-auth].
+* **`file/>N` deltas**: FILE is a bookmark, not an identity; "query
+  space-track not more than once every 4 hours" for such deltas [doc-auth].
+* **`modeldef`**: "only query the modeldef once at the start of a
+  script's run" [doc-auth]; the client never calls it per request.
+* **Test server**: "Contact Us to request access to our test server"
+  [doc-auth]; requesting access is an operator action, recommended
+  before 3.5.3 to resolve V2, V4 and V12 without touching production.
+* **Analyst range** 80,000–89,999 is reused (9.2).
+* **Public TLEs**: "A TLE AVAILABLE TO THE PUBLIC SHOULD NOT BE USED FOR
+  CONJUNCTION ASSESSMENT PREDICTION" (User Agreement); unchanged.
+
+### 15.4 Design checks requested in 3.5.2a
+
+| Check | Result | Change |
+| --- | --- | --- |
+| Can the rate limiter count API requests across runs? | **No** with the current design: the in-process limiter forgets requests when the process ends and `import_runs` has no request count; a run is several requests (login, `whoami`, chunks, pages, logout) | Persistent request ledger (section 7); decision D2 |
+| Is `gp_history` recovery safe when a request succeeded but storage or processing failed? | **No** with a ledger derived from completed runs: the object would be downloaded again, against "do not download it again" | `requested` → `stored` ledger, durable raw storage before `stored`, no automatic retry (6.4); decision D3 |
+| Do the NORAD text identity and the INTEGER column fit together? | **Yes**, with a canonical decimal text without leading zeros, range 1–999,999,999 (INTEGER max 2,147,483,647); analyst range is a semantic risk | Canonicalisation rule (9.2) |
+| Can a full SATCAT import be complete within the official frequency? | **Only if one request returns the whole catalog**, which is not documented; a multi-request full import on one day exceeds "once per day" | Decision D1 (6.1): one full request with `metadata/true` check, then daily `file/>N` |
+
+### 15.5 Open decisions
+
+| ID | Decision | Needed before | Status (section 17) |
+| --- | --- | --- | --- |
+| D1 | SATCAT strategy: daily full request versus initial full request plus daily `file/>N`; behaviour when one full request is incomplete | 3.5.3 | Approved (17.1): full import with hard-failing validation, control imports, daily delta not claimed complete (6.1) |
+| D2 | Persistent request ledger: new table or extension of the foundation (schema change, separate approval) | 3.5.3 | Approved as `external_api_requests` (7.1); schema details and migration not approved |
+| D3 | `gp_history` ledger and raw response storage (`requested`/`stored`, manual recovery) | 3.5.5 | Open for 3.5.5 |
+| D4 | Accept the unknown V2 points (cookie name, error response, lockout) with the `whoami` check and no retries, or obtain clarity first (test server or Space-Track support) | 3.5.3 | Approved (17.1), with `external_api_auth_events` and block rules (8.1); schema details not approved |
+
+## 16. Aanvullende documentatieverificatie
+
+Follow-up verification of phase 3.5.2a, carried out on **2026-12-21**
+with only the files supplied by the operator. No login, API request,
+test server, credential, cookie, CSRF token or external source was used.
+Account details visible in the saved pages are not reproduced. Where
+this section contradicts sections 1–15, this section takes precedence;
+the corrections made to earlier sections are listed in 16.10.
+
+Evidence categories used in this section (in addition to the markers at
+the top of this document):
+
+* **[modeldef]**: official model definition page (field, type, null,
+  key, default, extra);
+* **[response]**: a real API response saved and supplied by the
+  operator; it shows the actual representation of *that* response, not
+  a documented guarantee;
+* **derived**: a conclusion drawn from documentation, not stated in it;
+* **not confirmed** / **contradictory**: as the words say.
+
+### 16.1 Files examined
+
+| File (as supplied) | Content | Origin (from the file) |
+| --- | --- | --- |
+| `gp_format.htm` | `gp` model definition, 40 fields | saved from `https://www.space-track.org/basicspacedata/modeldef/class/gp/format/html` |
+| `gp_history.htm` | `gp_history` model definition, 40 fields | saved from `…/modeldef/class/gp_history/format/html` |
+| `satcat_format.htm` | `satcat` model definition, 24 fields | saved from `…/modeldef/class/satcat/format/html` |
+| `satcat_debut.htm` | `satcat_debut` model definition, 25 fields | saved from `…/modeldef/class/satcat_debut/format/html` |
+| `satcat_change.htm` | `satcat_change` model definition, 13 fields | saved from `…/modeldef/class/satcat_change/format/html` |
+| `json_response.json` | one JSON array with one `satcat` row (NORAD 25544); no metadata wrapper | API response supplied by the operator; the request URL is not recorded in the file |
+| `spacetract_tle.html`, `spacetrack_faq.html`, `spacetrack_ssa.html` | the documentation page (same tabs and text as in 15.1), TLE, FAQ and ODR tab active | saved from `https://www.space-track.org/documentation#/tle`, `#/faq`, `#/odr` |
+| `spacetrack_satcat.html` | site home page, SATCAT tab (web table, Recent ELSETs and SSR panels) | saved from `https://www.space-track.org/#/catalog`; page clock 2026-12-21 21:02 UTC |
+
+All tables were compared programmatically (field names, order, type,
+null, key, default) to rule out transcription errors. The Key and Extra
+columns are empty for **every** field in all five model definitions.
+
+### 16.2 Verification table V1–V13
+
+| ID | Status after this verification | Established value | Source and evidence | Consequence |
+| --- | --- | --- | --- | --- |
+| V1 | **Confirmed** [modeldef] | `gp` and `gp_history`: **40** fields (not 39), identical names and order; exactly 4 type differences (`EPHEMERIS_TYPE`, `RCS_SIZE`, `LAUNCH_DATE`, `DECAY_DATE`); identical nullability. Field types in 9.1 are correct; the count was wrong (corrected, 16.10) | `gp_format.htm`, `gp_history.htm`; full comparison in 16.3 | No field missing from the design. Fingerprint and parser use the 16.3 table |
+| V2 | Unchanged: mostly confirmed; cookie name, failed-login response and lockout **not confirmed** | No new authentication information in the supplied files | How To tab as in 15.2 (identical text in the three documentation saves) | See D4 (16.8) |
+| V3 | **Partly confirmed**, unchanged in substance | `GP_ID` int(10) unsigned NOT NULL in both classes [modeldef]; no key declared (Key empty for every field, including `NORAD_CAT_ID` in `gp`, so an empty Key says nothing about uniqueness) | `gp_format.htm`, `gp_history.htm`; "unique ephemerides identifier (GP_ID)", paging example `orderby/gp_id asc` with `gp_id/>last_id` [doc-auth] | Uniqueness: labelled, not specified. Sequential/pageable: documented. Immutability: **not confirmed**. Same value in `gp` and `gp_history`: **not confirmed**. See 16.5 |
+| V4 | **Confirmed for `satcat`** [response]; **not confirmed for `gp`/`gp_history`** | In the `satcat` response every non-null value is a JSON **string**, including integer and decimal columns (`"25544"`, `"92.91"`, `"422"`, `"0"`, `"9683"`); NULL columns are JSON `null`; `date` columns as `"YYYY-MM-DD"` | `json_response.json` (16.4); `satcat` has no datetime column, so no datetime format is shown | Parser rules in 16.6. `EPOCH`/`CREATION_DATE` text format and the representation of `gp` decimals remain unknown |
+| V5 | **Not confirmed** | The SATCAT-derived columns in `gp`/`gp_history` come from the satellite catalog; whether `gp_history` keeps the values as of publication or shows current catalog values is not stated | API tab, GP class: "expanded elset filtering based on additional object metadata from the satellite catalog like: … (RCS_SIZE) … (OBJECT_TYPE) … (SITE) … (LAUNCH_DATE) … (DECAY_DATE) … (COUNTRY_CODE)"; nothing on time semantics | Fingerprint exclusion stays (16.7); new point: `OBJECT_NAME` and `TLE_LINE0` are also catalog-derived and change on renaming |
+| V6 | Unchanged: syntax **confirmed**, limits **not confirmed** | No maximum URL length, list length, response size or server-side row limit in any supplied file | API tab, REST predicates; nothing in the model definitions | Chunking and keyset paging as in section 6; see 16.8 (D1) |
+| V7 | **Field list confirmed** [modeldef]; representation confirmed [response]; completeness of one full request **not confirmed**; metadata shape **not confirmed** | 24 fields (16.4); `NORAD_CAT_ID` **nullable**; no key; no change timestamp; `FILE` smallint(5) unsigned NOT NULL default 0; `CURRENT` enum('Y','N') NOT NULL default 'N'; aliases `OBJECT_NAME`/`SATNAME`, `OBJECT_ID`/`INTLDES`, `OBJECT_NUMBER`/`NORAD_CAT_ID` carry equal values in the sample | `satcat_format.htm`; `json_response.json`; web table "Showing 1 to 10 of 71,702 entries" (`spacetrack_satcat.html`) | D1 assessment (16.8). Catalog size order of magnitude: ~72,000 rows on 2026-12-21 (web table; derived as indicator, not a documented API count) |
+| V8 | **Fields confirmed** [modeldef]; frequency **not confirmed** | 13 fields: `NORAD_CAT_ID`, `OBJECT_NUMBER`, `CURRENT_`/`PREVIOUS_` pairs for NAME, INTLDES, COUNTRY, LAUNCH, DECAY, and `CHANGE_MADE` datetime; `NORAD_CAT_ID` nullable | `satcat_change.htm`; class still absent from the guideline table | Still not used (no documented frequency) |
+| V9 | Not confirmed | — | No supplied file addresses several queries within one run | Scope limit for 3.5.4 unchanged |
+| V10 | Not confirmed | — | GP_HISTORY row: "do not download it again"; no retry rule | Conservative rule unchanged (D3) |
+| V11 | Not confirmed | Link only | GP_HISTORY row and class description: zip files "by year from our cloud storage site" | Bulk path stays design-only |
+| V12 | Not confirmed | Only "To avoid error messages, please limit your query frequency" [doc-auth] and the HTTP 500 hint [example] | API tab; Python example | Conservative error mapping unchanged |
+| V13 | Partly confirmed, unchanged | Blanket approval "conditioned on appropriate citation"; no wording | ODR tab (`spacetrack_ssa.html`), as in 15.2 | Internal use only until wording is agreed |
+
+### 16.3 `gp` versus `gp_history` [modeldef]
+
+| Field | `gp` type | `gp_history` type | Null (both) | Default | Same? |
+| --- | --- | --- | --- | --- | --- |
+| `CCSDS_OMM_VERS` | varchar(3) | varchar(3) | NO |  | yes |
+| `COMMENT` | varchar(33) | varchar(33) | NO |  | yes |
+| `CREATION_DATE` | datetime | datetime | YES |  | yes |
+| `ORIGINATOR` | varchar(7) | varchar(7) | NO |  | yes |
+| `OBJECT_NAME` | varchar(25) | varchar(25) | YES |  | yes |
+| `OBJECT_ID` | varchar(12) | varchar(12) | YES |  | yes |
+| `CENTER_NAME` | varchar(5) | varchar(5) | NO |  | yes |
+| `REF_FRAME` | varchar(4) | varchar(4) | NO |  | yes |
+| `TIME_SYSTEM` | varchar(3) | varchar(3) | NO |  | yes |
+| `MEAN_ELEMENT_THEORY` | varchar(4) | varchar(4) | NO |  | yes |
+| `EPOCH` | datetime(6) | datetime(6) | YES |  | yes |
+| `MEAN_MOTION` | decimal(13,8) | decimal(13,8) | YES |  | yes |
+| `ECCENTRICITY` | decimal(13,8) | decimal(13,8) | YES |  | yes |
+| `INCLINATION` | decimal(7,4) | decimal(7,4) | YES |  | yes |
+| `RA_OF_ASC_NODE` | decimal(7,4) | decimal(7,4) | YES |  | yes |
+| `ARG_OF_PERICENTER` | decimal(7,4) | decimal(7,4) | YES |  | yes |
+| `MEAN_ANOMALY` | decimal(7,4) | decimal(7,4) | YES |  | yes |
+| `EPHEMERIS_TYPE` | tinyint(4) | tinyint(3) unsigned | YES | 0 | **no** |
+| `CLASSIFICATION_TYPE` | char(1) | char(1) | YES |  | yes |
+| `NORAD_CAT_ID` | int(10) unsigned | int(10) unsigned | NO |  | yes |
+| `ELEMENT_SET_NO` | smallint(5) unsigned | smallint(5) unsigned | YES |  | yes |
+| `REV_AT_EPOCH` | mediumint(8) unsigned | mediumint(8) unsigned | YES |  | yes |
+| `BSTAR` | decimal(19,14) | decimal(19,14) | YES |  | yes |
+| `MEAN_MOTION_DOT` | decimal(9,8) | decimal(9,8) | YES |  | yes |
+| `MEAN_MOTION_DDOT` | decimal(22,13) | decimal(22,13) | YES |  | yes |
+| `SEMIMAJOR_AXIS` | double(12,3) | double(12,3) | YES |  | yes |
+| `PERIOD` | double(12,3) | double(12,3) | YES |  | yes |
+| `APOAPSIS` | double(12,3) | double(12,3) | YES |  | yes |
+| `PERIAPSIS` | double(12,3) | double(12,3) | YES |  | yes |
+| `OBJECT_TYPE` | varchar(12) | varchar(12) | YES |  | yes |
+| `RCS_SIZE` | char(6) | varchar(6) | YES |  | **no** |
+| `COUNTRY_CODE` | char(6) | char(6) | YES |  | yes |
+| `LAUNCH_DATE` | date | varchar(10) | YES |  | **no** |
+| `SITE` | char(5) | char(5) | YES |  | yes |
+| `DECAY_DATE` | date | varchar(10) | YES |  | **no** |
+| `FILE` | bigint(20) unsigned | bigint(20) unsigned | YES |  | yes |
+| `GP_ID` | int(10) unsigned | int(10) unsigned | NO |  | yes |
+| `TLE_LINE0` | varchar(27) | varchar(27) | YES |  | yes |
+| `TLE_LINE1` | varchar(71) | varchar(71) | YES |  | yes |
+| `TLE_LINE2` | varchar(71) | varchar(71) | YES |  | yes |
+
+Answers to the V1 questions:
+
+* **Type differences**: only the four rows marked **no**. `LAUNCH_DATE`
+  and `DECAY_DATE` are `date` in `gp` but free text `varchar(10)` in
+  `gp_history`, so their content in `gp_history` is not guaranteed to be
+  a valid date (derived from the type).
+* **Nullable**: everything except the nine NOT NULL fields
+  (`CCSDS_OMM_VERS`, `COMMENT`, `ORIGINATOR`, `CENTER_NAME`, `REF_FRAME`,
+  `TIME_SYSTEM`, `MEAN_ELEMENT_THEORY`, `NORAD_CAT_ID`, `GP_ID`), in both
+  classes.
+* **Guaranteed present**: NOT NULL guarantees a non-null database value,
+  not presence of the key in every JSON row; key presence is not
+  documented (derived caution; the `satcat` sample contains every field
+  including null ones).
+* **`GP_ID` and `NORAD_CAT_ID`** are integer columns (`int(10) unsigned`,
+  maximum 4,294,967,295) [modeldef]. In JSON they may arrive as strings
+  (shown for `satcat`, 16.4); the NORAD canonical-text rule (9.2) covers
+  both. A `GP_ID` above 2,147,483,647 would not fit a PostgreSQL INTEGER;
+  `external_id` is text, so this is no problem for the foundation.
+* **Date/time fields**: `EPOCH` datetime(6) (microseconds) and
+  `CREATION_DATE` datetime (seconds), both **nullable**; `LAUNCH_DATE`
+  and `DECAY_DATE` (see above). All UTC [doc].
+* **Fields not in the design**: none; every one of the 40 fields is
+  listed in 9.1.
+
+### 16.4 `satcat` model definition and the supplied response
+
+| Field | Type | Null | Default | Value in [response] (NORAD 25544) | JSON type |
+| --- | --- | --- | --- | --- | --- |
+| `INTLDES` | char(12) | NO |  | `"1998-067A"` | string |
+| `NORAD_CAT_ID` | int(10) unsigned | YES |  | `"25544"` | string |
+| `OBJECT_TYPE` | varchar(12) | YES |  | `"PAYLOAD"` | string |
+| `SATNAME` | char(25) | NO |  | `"ISS (ZARYA)"` | string |
+| `COUNTRY` | char(6) | NO |  | `"CIS"` | string |
+| `LAUNCH` | date | YES |  | `"1998-11-20"` | string |
+| `SITE` | char(5) | YES |  | `"TTMTR"` | string |
+| `DECAY` | date | YES |  | `null` | null |
+| `PERIOD` | decimal(12,2) | YES |  | `"92.91"` | string |
+| `INCLINATION` | decimal(12,2) | YES |  | `"51.63"` | string |
+| `APOGEE` | bigint(20) unsigned | YES |  | `"422"` | string |
+| `PERIGEE` | bigint(20) unsigned | YES |  | `"412"` | string |
+| `COMMENT` | char(32) | YES |  | `null` | null |
+| `COMMENTCODE` | tinyint(3) unsigned | YES |  | `null` | null |
+| `RCSVALUE` | int(11) | NO | 0 | `"0"` | string |
+| `RCS_SIZE` | varchar(6) | YES |  | `"LARGE"` | string |
+| `FILE` | smallint(5) unsigned | NO | 0 | `"9683"` | string |
+| `LAUNCH_YEAR` | smallint(5) unsigned | NO | 0 | `"1998"` | string |
+| `LAUNCH_NUM` | smallint(5) unsigned | NO | 0 | `"67"` | string |
+| `LAUNCH_PIECE` | varchar(3) | NO |  | `"A"` | string |
+| `CURRENT` | enum('Y','N') | NO | N | `"Y"` | string |
+| `OBJECT_NAME` | char(25) | NO |  | `"ISS (ZARYA)"` | string |
+| `OBJECT_ID` | char(12) | NO |  | `"1998-067A"` | string |
+| `OBJECT_NUMBER` | int(10) unsigned | YES |  | `"25544"` | string |
+
+`satcat_debut` has exactly these 24 fields with identical definitions
+plus `DEBUT` datetime, nullable [modeldef]. Consequence for the design:
+the field `DEBUT` does **not** exist in `satcat`; 9.2 listed it there
+(corrected, 16.10).
+
+Observations (status in brackets):
+
+* **Identity.** `NORAD_CAT_ID` is **nullable** and no key is declared
+  [modeldef]. The record rule "`satcat` without `NORAD_CAT_ID` → failed
+  record" (section 4) and the duplicate-row finding (6.1) are therefore
+  necessary, not just defensive. `OBJECT_NUMBER` is also nullable; it
+  must not be used as a fallback identity (derived: equality with
+  `NORAD_CAT_ID` is shown for one row only, not documented).
+* **Aliases.** `SATNAME`=`OBJECT_NAME`, `INTLDES`=`OBJECT_ID`,
+  `NORAD_CAT_ID`=`OBJECT_NUMBER` in the one sample row [response]; the
+  model definition declares them as separate columns with different
+  nullability. Not documented as aliases; when the values differ, the
+  parser reports a finding and changes nothing.
+* **`FILE`.** smallint(5) unsigned, NOT NULL, default 0 [modeldef];
+  `"9683"` in the sample. In `gp`/`gp_history` `FILE` is bigint(20) and
+  the documented `gp` example values are seven digits ("1339414"). The
+  SATCAT file number is therefore a **separate sequence** from the GP
+  file number (derived from types and examples). Bookmarks are stored
+  per class and never compared across classes. A row with the default
+  `FILE = 0` would never be returned by a `file/>N` delta (derived);
+  such rows are reported when seen in a full download.
+* **`CURRENT`.** NOT NULL with default `'N'` [modeldef], documented as
+  vestigial with all valid records `'Y'` [doc-auth]. A row with `'N'`
+  becomes a finding.
+* **No change timestamp** in `satcat` [modeldef]: `source_updated_at`
+  stays NULL (section 4 confirmed). `satcat_change.CHANGE_MADE` exists
+  but that class is not used (V8).
+* **Analyst objects.** "Note: There will be no SATCAT entries for analyst
+  objects." The home page names two analyst ranges: "satellite numbers
+  between 80000 and 89999" and, for Space Fence analyst objects,
+  "satellite numbers between 270,000 and 339,999" (`spacetrack_satcat.html`,
+  Recent ELSETs panel). A `gp` record in these ranges without a SATCAT
+  row is expected, not a finding. Whether numbers in the Space Fence
+  range are reused like the 80,000–89,999 range is **not confirmed**;
+  until known, both ranges are flagged (extends 9.2).
+* **Web table versus API.** The SATCAT web table loads from an internal
+  endpoint (`master/loadSatCatData`), not from the API. The API overview
+  says it "is identical to the data returned in the site's Graphical User
+  Interface (GUI)" [doc-auth]; the count of 71,702 rows is therefore an
+  indication of the expected size of a full download, not an API
+  guarantee.
+
+### 16.5 GP_ID identity (V3)
+
+| Property | Status | Evidence |
+| --- | --- | --- |
+| Unique | Labelled, not specified | "unique ephemerides identifier (GP_ID)" [doc-auth]; no key in the model definition (Key empty for all fields, so no inference either way) |
+| Sequential, usable for paging | Confirmed | "order by a sequential id and request rows beyond the last id you received (e.g. orderby/gp_id asc with gp_id/>last_id/limit/1000)" [doc-auth] |
+| Immutable for the life of an element set | **Not confirmed** | Nothing in the supplied files |
+| Same value in `gp` and `gp_history` | **Not confirmed** | Same column definition in both classes [modeldef] and "uses the very same elements or "predicates" as the GP class" [doc-auth] describe the schema, not the values |
+| Safe as stable external identity | **Not confirmed** (follows from the two rows above) | — |
+
+`GP_ID` remains the proposed `external_id` for `gp` (section 4), but the
+decision must be taken explicitly before the first `gp` record is
+stored (3.5.4), with the composite fallback of section 4 as the
+alternative.
+
+### 16.6 JSON representation and parser rules (V4)
+
+Facts: the `satcat` response encodes integers and decimals as JSON
+strings and empty columns as `null` [response]; no `gp`/`gp_history`
+response and no datetime value were supplied. Documentation does not
+specify JSON types. A parser that accepts **both** representations is
+safe provided it never converts ambiguous input silently. Recommendations
+(not implemented):
+
+1. The payload stores the row exactly as received; normalisation is only
+   for typed views and validation.
+2. **Integer columns** (`NORAD_CAT_ID`, `GP_ID`, `FILE`, `COMMENTCODE`,
+   `APOGEE`, …): accept a JSON integer or a string matching `^[0-9]+$`;
+   reject booleans, floats, exponents, signs, whitespace and empty
+   strings; check the declared unsigned range.
+3. **Decimal columns**: accept a string matching a plain decimal
+   (`^-?[0-9]+(\.[0-9]+)?$`) or a JSON number parsed as a decimal from
+   the original token, never through binary floating point; reject
+   exponent notation unless a real response shows it (`BSTAR` may need
+   it: unknown, to be checked against the first `gp` response).
+4. **Null and empty**: JSON `null` is NULL. An empty string is **not**
+   silently NULL: for NOT NULL columns it is a validation error, for
+   nullable columns a warning finding.
+5. **Dates** (`LAUNCH`, `DECAY`, `LAUNCH_DATE`, `DECAY_DATE`): strict
+   `YYYY-MM-DD`; anything else (possible in `gp_history`'s
+   `varchar(10)`) is kept in the payload and reported, the typed value
+   stays NULL.
+6. **Datetimes** (`EPOCH`, `CREATION_DATE`, `DEBUT`, `CHANGE_MADE`):
+   format unknown. Accept only the shapes seen in an approved sample;
+   until then an unparseable value yields `invalid_time` (section 4), no
+   guessing of zones (all UTC [doc]).
+7. **Enumerations** (`CURRENT`, `RCS_SIZE`, `OBJECT_TYPE`): unknown
+   values are stored and reported, never mapped.
+8. **Unknown or missing keys**: unknown keys are kept in the payload and
+   reported once per run; a missing NOT NULL key is a validation error.
+
+### 16.7 SATCAT-derived fields in GP_HISTORY (V5)
+
+Not resolved. The fingerprint v1 proposal (section 4) excludes
+`OBJECT_TYPE`, `RCS_SIZE`, `COUNTRY_CODE`, `LAUNCH_DATE`, `SITE` and
+`DECAY_DATE`; that remains correct because their time semantics are
+unknown and `gp`/`gp_history` type them differently. New in this
+verification: `OBJECT_NAME` and `TLE_LINE0` are catalog-derived too
+("The common name for the object based on information from the Satellite
+Catalog", TLE tab, line 0), and names change after launch ("they will
+not be renamed until the 18 SDS receives positive identification", FAQ).
+Whether these two fields are also excluded from the `gp` fingerprint is
+an **open decision for 3.5.4** (including them records a rename as an
+updated payload of the same element set; excluding them makes `gp` and
+`gp_history` comparable). Not decided here.
+
+### 16.8 Assessment of decisions D1–D4
+
+**D1 — SATCAT strategy.**
+
+| Element | Supported? | Basis |
+| --- | --- | --- |
+| At most one SATCAT data request per UTC day, after 17:00 UTC | **Yes** | "only access the SATCAT API once per day"; "Once per day after 1700 (UTC)" [doc-auth] |
+| Daily delta with `file/>N` | **Yes** (documented best practice) | "Use the "/file/{number}" key/value pair … use this URL today after the daily upload around 1700(UTC): …/class/satcat/file/>9250" [doc-auth]; `FILE` field confirmed [modeldef] |
+| One initial full request returns the complete catalog | **Not confirmed** | No row, size or time limit documented, none excluded; expected size ~72,000 rows (16.4) |
+| Completeness check via `metadata/true` | **Partly** | Documented: "Includes data about the request (total # of records, request time, etc)" [doc-auth]. Not confirmed: the response shape with metadata (the supplied sample has none) and whether the total is the full match count regardless of limits |
+| Never several full requests on one day | Required by the guideline | — |
+
+Verdict: D1 is **compatible with the documentation and the safest
+compliant option**, but it rests on one unconfirmed point (completeness
+of one request) and needs the metadata shape. If the owner approves D1,
+the run must fail closed: unknown metadata shape or a count mismatch
+fails the run without a second request that day; completing the catalog
+is a later, explicit operator decision. No alternative that sends more
+than one SATCAT request per day is proposed.
+
+**D2 — Persistent request ledger.** `ImportRun` is insufficient: it is
+one row per run, has no request count or per-request timestamps, a
+failed run may have sent zero or several requests, and login, `whoami`,
+logout and retries happen outside any data class. Minimal requirements
+for the ledger (no schema designed here):
+
+* one row per HTTP request, written and committed **before** sending,
+  updated afterwards; append-only, no deletes;
+* request kind (`login`, `whoami`, `query`, `modeldef`, `logout`),
+  API class, run reference (nullable), retry reference, chunk/page index;
+* timestamps (intended, sent, completed), outcome (`sent`, `completed`,
+  `failed`, `unknown`), HTTP status, response size;
+* a redacted request descriptor: path without credentials, never request
+  bodies, cookies, `identity` or session headers;
+* the limiter reads it under the existing per-source lock, so concurrent
+  CLI invocations count correctly; class guards and the authentication
+  stop (D4) read the same rows.
+
+**D3 — GP_HISTORY recovery** (`requested` → `sent` → `response_received`
+→ `stored` → `processed`). Consistent with "do not download it again",
+with two clarifications. First, an entry is committed as `requested`
+before sending, and a crash can occur after the network send but before
+`sent` is recorded; therefore every state from `requested` onwards
+counts as possibly downloaded and is never retried automatically (V10
+unknown). Second, splitting `stored` from `processed` is valuable:
+processing can be repeated from the stored raw response without a new
+request, which is the only automatic recovery allowed. An entry with
+`response_received` but not `stored` is a lost download and needs an
+operator decision (for example the bulk files, 6.5). This needs a raw
+response store keyed by request, in addition to per-record payloads.
+
+**D4 — Accepting unknown authentication behaviour.**
+
+| Unknown | Assessment | Condition |
+| --- | --- | --- |
+| Cookie name | Acceptable | Cookie jar, no name dependency |
+| Failed-login response | Acceptable | Success only when `whoami` returns `logged_in` JSON `true` (documented property); anything else is a generic failure |
+| Session expiry signalling | Acceptable | Runs well under 2 hours; `whoami` documented; at most one re-login per run (superseded by D4: no re-login, an expired session ends the run, 8.1) |
+| Lockout policy | **Acceptable only with an extra safeguard** | One attempt per run is not enough: a wrong password with an hourly GP schedule would produce 24 failed logins a day. After an authentication failure a persistent stop (from the request ledger) blocks further logins until an operator clears it |
+| Rate-limit response (V12) | Acceptable | Any unexpected status ends the run, no retry in the same interval |
+
+Using `whoami` as the only proof of a successful login relies on
+documented behaviour ("logged_in: A boolean true/false indicating
+whether you are authenticated or not") and is sufficient, provided the
+check accepts only a JSON boolean `true`. D4 is therefore an acceptable
+residual risk with the conditions above, **not a technical blocker**;
+it still requires the project owner's explicit acceptance (section 8:
+no production login before that).
+
+### 16.9 Remaining uncertainties
+
+* Completeness of every unfiltered `satcat` request and the stability
+  of the `metadata/true` response shape; observed once in 16.11 (V7,
+  D1).
+* JSON representation of `gp`/`gp_history` values and the datetime text
+  format of `EPOCH`/`CREATION_DATE` (V4).
+* `GP_ID` immutability and cross-class identity (V3).
+* Time semantics of catalog-derived fields in `gp_history` (V5) and the
+  fingerprint treatment of `OBJECT_NAME`/`TLE_LINE0` (16.7).
+* URL, list and response limits (V6); multi-request GP runs (V9); retry
+  counting (V10); yearly ZIP files (V11); throttling responses (V12);
+  citation wording (V13); cookie name, failed-login response and
+  lockout (V2).
+* Reuse of numbers in the Space Fence analyst range 270,000–339,999.
+
+### 16.10 Consequences for the implementation phases
+
+| Phase | Resolved by this verification | Still blocking | Can start? |
+| --- | --- | --- | --- |
+| **3.5.3 SATCAT** | V7 field list and types; V4 for `satcat` (strings, `null`, dates) | Owner decisions D1 (with fail-closed rule), D2 (schema change, separate approval) and D4 (including the authentication stop); one sample with `metadata/true` or acceptance that an unknown metadata shape fails the run | **No**, not yet: the documentation blockers are resolved, the owner decisions are not |
+| **3.5.4 Current GP** | V1 (field table) | V3 identity decision; V4 for `gp` (one approved `gp` response, datetime format); fingerprint decision 16.7; V9 keeps the scope to one request | No |
+| **3.5.5 Per-object history** | — | V3 cross-class identity; V5; V10; D3 ledger and raw response store | No |
+
+The owner decisions D1, D2 (design) and D4 were taken after this
+verification; the current blockers per phase are in 17.3.
+
+Corrections made to earlier sections in this verification:
+
+* Status paragraph at the top: refers to this section as well.
+* Section 2 and 9.1: `gp`/`gp_history` have **40** fields, not 39 (all
+  40 were already listed in 9.1; only the count was wrong).
+* 9.2, SATCAT row: `DEBUT` removed from the `satcat` field list (it
+  belongs to `satcat_debut`); the "model definition not yet consulted"
+  note now points to this section.
+
+### 16.11 `metadata/true` response (empirical, 2026-12-21)
+
+**Source.** `metadata_true_response.json`, supplied by the operator after
+this verification: the response to one unfiltered `satcat` request with
+`metadata/true` and JSON format, retrieved by the operator on
+2026-12-21 (file 33,643,402 bytes). The request URL is not recorded in
+the file. No request was made for this verification; the file was read
+locally and checked programmatically in full. Category [response]: this
+shows what **this one response** contained, not what future responses
+will contain.
+
+**Observed structure.**
+
+| Item | Observed value |
+| --- | --- |
+| Top level | JSON object with exactly two keys: `request_metadata`, `data` |
+| `request_metadata` | `{"Total":71702, "Limit":1000000, "LimitOffset":1, "ReturnedRows":71702, "RequestTime":"1.3407", "DataSize":"8.0 MB"}`: the four counts are JSON integers, `RequestTime` and `DataSize` JSON strings |
+| `data` | JSON array of 71,702 objects |
+| Fields per row | the same 24 keys in every row, equal to the `satcat` model definition (16.4) |
+| `NORAD_CAT_ID` | JSON string in every row, digits only, no empty or missing value, no duplicates; range 1–101,750 |
+| `CURRENT` | `"Y"` in all 71,702 rows |
+| `FILE` | JSON string in every row; values 9552–9693, no `0`; most frequent: 9552 (36,650 rows), 9693 (9,839), 9692 (8,427) |
+| Numbers | every non-null numeric column is a JSON string, as in the one-row sample (16.4); `null` for empty values, no empty strings in any column |
+| Nulls observed | `DECAY` 35,759; `RCS_SIZE` 13,080; `COMMENTCODE` 68,086; `COMMENT` 69,603; `PERIOD`, `APOGEE`, `PERIGEE` 2,111 each; `INCLINATION` 2,120; all other columns never null |
+| Aliases | `OBJECT_ID` = `INTLDES`, `OBJECT_NAME` = `SATNAME`, `OBJECT_NUMBER` = `NORAD_CAT_ID` in every row |
+| Analyst ranges | no row with NORAD 80,000–89,999 or 270,000–339,999 (consistent with "There will be no SATCAT entries for analyst objects", 16.4) |
+| Size | `Total` equals the web table count of the same day ("71,702 entries", 16.4); `DataSize` "8.0 MB" differs from the 33.6 MB file, its meaning is not documented |
+
+**What this confirms (empirically, for this request):** the response
+shape with `metadata/true`; that one unfiltered request returned as many
+rows as its metadata reported (`ReturnedRows` = `Total` = array length);
+that the server applied a limit (`Limit` 1,000,000) far above the
+catalog size; the JSON representation of all 24 fields across the whole
+catalog; one row per `NORAD_CAT_ID`.
+
+**What it does not confirm:** that future responses keep this
+structure or these key names; the documented meaning of `Total`,
+`Limit` and `LimitOffset` (the documentation only says "total # of
+records, request time, etc"); that `Limit` is fixed or that a full
+request will always fit in it; that `Total` is the full match count and
+not, for example, a count after some server-side filter; anything about
+`FILE > N` deltas (whether every change raises `FILE`, whether `FILE`
+rises monotonically per object, removals, timing). The distribution of
+`FILE` values is recorded as an observation only; no conclusion about
+upload contents is drawn from it.
+
+**Effect on the design.** D1's validation rules (6.1 A.3) are written
+against this observed shape and fail closed on any deviation. This
+supersedes the statements in 16.2 (V7, "metadata shape not
+confirmed"), 16.8 (D1 "needs the metadata shape") and 16.10 (sample
+needed) as far as the shape of *this* response is concerned; the
+limits listed above remain.
+
+## 17. Design decisions (phase 3.5.2a completion and preparation of 3.5.3, 2026-12-21)
+
+The project owner decided on D1, D2 and D4 after the verification in
+section 16 (first step), approved a set of refinements in preparation of
+phase 3.5.3 (second step, 17.5), and finalised the remaining open points
+(third step, 17.6). This section records the
+decisions and their status; the design itself is in the sections
+referenced. Nothing is implemented. Table names and functional
+requirements are approved; **no concrete schema or migration is
+approved**.
+
+### 17.1 Decision register
+
+| ID | Decision | Status | Design in |
+| --- | --- | --- | --- |
+| D1 | SATCAT: full import with hard-failing validation (first baseline and operator control imports), at most one SATCAT request per UTC day after 17:00 UTC, daily delta via a separate SATCAT `FILE` bookmark only after a validated baseline | **Approved** (first step conditionally, refinements in the second step). Metadata response shape empirically checked for one request (16.11). Stated limits stay: one request is not proven to return the whole catalog; `FILE > N` is not proven to capture every change, removal or timing (no change timestamp); the full-import check and the delta are separate checks | 6.1 |
+| D2 | Persistent request register `external_api_requests` | **Approved**: name, responsibilities, relations, invariants, state machine, retention, concurrency principles, gate order with `clock_timestamp()` after the lock (third step). Schema details, migration and implementation **not approved** | 7, 7.1 |
+| D3 | `gp_history` download administration and raw response storage | **Open, for phase 3.5.5.** Not worked out. Binding constraint for its design: once a history download may have taken place (any request that is possibly delivered, 7.1), the same history is never downloaded again automatically ("do not download it again" [doc-auth]). The state proposals in 6.4 and 16.8 are input, not decisions | 6.4 (input only) |
+| D4 | Authentication: one login per run, success only on `whoami` `logged_in` JSON `true`, no automatic login retry, `auth_failure_confirmed` (whoami `logged_in: false`, whoami 401/403 after login) blocks immediately, block after two consecutive unclear outcomes, transport errors neither count nor reset, append-only `external_api_auth_events`, lifting only through `spacetrack-auth-unblock` by an explicit actor with a reason, which restarts the series and starts nothing | **Approved, final** (third step); accepts the unknown V2 points under these conditions. Schema details not approved | 8, 8.1 |
+| D5 | Comparison of validated baselines, `missing_from_latest_baseline`, generic table `external_catalog_comparisons` | **Approved as future architecture**; outside phase 3.5.3; no data model decided | 6.7 |
+| D6 | Errors and retries: `unknown_error` on the request, `internal_error` on the run (existing constraint unchanged), stop immediately, **no automatic retries at all in phase 3.5.3**, new attempts only by an explicit administrator action with a new request row | **Approved, final** (third step) | 6.6 |
+| D7 | Scope of phase 3.5.3 | **Approved**; unchanged in the third step apart from the supporting records D8 and D9 within item 8 of 12.1 | 12.1 |
+| D8 | Individual, durable registration of every rejected SATCAT row, separate from `ExternalRecord` observations | **Approved** (third step); additional schema needed, name and columns not decided | 6.1 A.7 |
+| D9 | Durable baseline record per `satcat_full` request (rule results, baseline flag, counts, metadata values), so a baseline is recognisable after a restart | **Approved** (third step); functional requirements only, storage not decided | 6.1 A.6 |
+
+### 17.2 Kinds of statements after this step
+
+* **Confirmed by official documentation**: the [doc], [doc-auth] and
+  [modeldef] items of sections 2, 8, 9, 15 and 16.
+* **Empirically observed**: the [response] items (16.4 one-row sample,
+  16.11 full `metadata/true` response). They describe those responses,
+  not guarantees.
+* **Approved design decisions**: D1, D2, D4, D5 (future), D6, D7, D8,
+  D9, marked [approved] in 6.1, 6.6, 6.7, 7, 7.1, 8.1 and 12.1.
+* **Unconfirmed assumptions**: that the metadata keeps the structure
+  observed once and that `Total` is the full match count; that a
+  `FILE > N` delta returns the records of the uploads since N
+  (completeness not stated); that HTTP 401/403 on login means rejection
+  ([example] only).
+* **Future functionality outside phase 3.5.3**: baseline comparison
+  (6.7), GP (3.5.4), GP_HISTORY and D3 (3.5.5), bulk files (6.5),
+  orbital read model, identification and review (11, 12).
+* **Still open by design** (no longer proposals; to be worked out in
+  the implementation design and approved with the schema): the schema
+  details listed in 7.1 and 8.1, the storage of the baseline record
+  (6.1 A.6) and the table, columns and constraints of the rejected-row
+  registration (6.1 A.7), and the exact options of
+  `spacetrack-auth-unblock`. The second-step proposals (no automatic
+  retries, `auth_block_cleared` restarting the series,
+  `auth_failure_confirmed`, the command name) are final since the third
+  step (17.6).
+* **Open verification points**: section 16.9, unchanged.
+
+### 17.3 Blockers per phase after this step
+
+| Phase | Resolved now | Still open |
+| --- | --- | --- |
+| **3.5.3 SATCAT** | D1, D2, D4, D6–D9 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, the baseline record), worked out in the implementation design, before the migration is written. (2) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
+| **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
+| **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
+| **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
+
+### 17.4 Consistency changes made in the first step
+
+* Section 8: "at most one re-login when a session has expired during a
+  run" contradicted D4 and was replaced by "at most one login attempt
+  per import run"; an expired session now ends the run.
+* Section 6.1: rewritten for D1; the earlier text already proposed the
+  same strategy but did not separate the two checks or state what the
+  delta cannot show.
+* Section 6.6: a SATCAT retry on the same day is only possible when the
+  earlier request did not count (7.1), replacing "unless the failed run
+  sent no data request at all".
+* Section 7: the "Request ledger" paragraph is replaced by the register
+  design in 7.1; the term "request ledger" elsewhere means this
+  register. The `gp_history` per-object ledger of 6.4 remains part of D3.
+* After the `metadata/true` response (16.11): 6.1 A rewritten with the
+  validation rules and the three levels (received, validated, baseline);
+  V7 status (13), risk "No SATCAT baseline" (14), 16.9, 17.1, 17.2 and
+  17.3 updated. Earlier statements in 16.2, 16.8 and 16.10 stay as the
+  record of that verification and are superseded by 16.11 where they
+  concern the metadata shape.
+* Section 1 (SATCAT and authentication rows), section 3 (diagram label),
+  section 12, section 13, section 14 and table 15.5: statuses aligned
+  with sections 16 and 17.
+
+### 17.5 Second step: approved decisions and how they are processed
+
+The decisions of the second step, numbered for traceability:
+
+| # | Approved decision | Processed in |
+| --- | --- | --- |
+| 1 | First full SATCAT import uses the examined `metadata/true` response | 6.1 A.1 |
+| 2 | Existing validation rules for the full response stay in force | 6.1 A.3 |
+| 3 | Received records, individually validated records and a validated baseline are always distinguished; a baseline only when all checks pass | 6.1 A.4 |
+| 4 | Failed full import: valid unique rows stored as observations, invalid and duplicate NORAD rows as failed records, run `failed`, no baseline, no conclusions on missing objects, existing baseline intact | 6.1 A.5 |
+| 5 | Delta blocked until a validated baseline exists | 6.1 C.1 |
+| 6 | New full attempt only on a later allowed UTC day | 6.1 A.2, 6.6 |
+| 7 | The same validation for every later full control import | 6.1 A.3 |
+| 8 | Operator control import replaces that day's delta, one SATCAT request per UTC day after 17:00, baseline only after validation, no automatic domain changes, never a way around limits | 6.1 A.2, A.8 |
+| 9 | Delta: only received records processed; absence means nothing; no new status for absent objects; limits of the `FILE` bookmark stay documented | 6.1 C |
+| 10 | Only two validated baselines can yield `missing_from_latest_baseline`; new/changed/missing distinguished; absence is not deletion; no automatic `Satellite` changes | 6.7, 6.1 D |
+| 11 | Future generic table `external_catalog_comparisons`, individual differences searchable; outside 3.5.3 | 6.7, 12.1 |
+| 12 | Generic table `external_api_requests` with the listed content and exclusions | 7.1 |
+| 13 | Registration committed before sending | 7.1 |
+| 14 | Request statuses and crash recovery semantics, transitions enforced transactionally | 7.1 |
+| 15 | Permanent retention of requests | 7.1 |
+| 16 | Rate limiting and concurrency: source lock, PostgreSQL clock, account and class limits checked separately, uncertain requests counted, no alternative routes, refuse when status is unreliable, refuse or defer on excess | 7, 7.1 |
+| 17 | Generic table `external_api_auth_events`; one login per run; success only on exact `logged_in: true`; no automatic login retry; unclear outcome stops the run | 8.1 |
+| 18 | `unknown_auth_outcome`: two consecutive unclear runs block; success resets; transport errors neither count nor reset; block until lifted | 8.1 |
+| 19 | Append-only event history, derived block status, actors (`system`, explicit administrator, no silent unknown actor), lifting as its own event with mandatory reason, permanent retention | 8.1 |
+| 20 | Errors and retries (`unknown_error`, immediate stop, no automatic retry in the listed cases, administrator review, new row per attempt, no bypass of limits) | 6.6 |
+| 21 | Scope of phase 3.5.3 and the status of the data model (names and functional requirements approved, schema details not; INTEGER keys; existing `Source` relations and ingestion tables unchanged) | 12.1, 7.1, 8.1 |
+
+**Contradictions found and how they are handled** (none is resolved
+silently; the two that needed a decision were decided in the third
+step, 17.6):
+
+1. **`planned` no longer counts for limits** (decision 14), while the
+   first-step design (7.1) counted every row. Processed: the new rule
+   applies, and correctness is kept by moving the rate check to the
+   gate `planned` → `sending` under the source lock (7.1). Without that
+   move, two processes could both plan and exceed a limit.
+2. **`completed` was not in the list of counting statuses** in decision
+   14. It is treated as counting because a completed request was sent;
+   recorded as an interpretation.
+3. **Transport errors and the SATCAT slot**: decision 14 counts a
+   transport error only when the request may have been delivered; the
+   first-step design consumed the slot for every transport error. The
+   new rule applies; a provably undelivered transport error frees the
+   slot (6.6, 7.1). Which transport errors are "provably undelivered" is
+   a schema and implementation detail to review.
+4. **`unknown_error` versus `import_runs`** (decision 20): the existing
+   CHECK constraint on `import_runs.error_category` has no
+   `unknown_error`. Changing it would change an existing table, which is
+   not approved. Interim handling: the request row carries
+   `unknown_error`, the run ends with `internal_error` (6.6).
+   **Decided in the third step** (17.6): kept as interim handling, now final.
+5. **Failed records "registered separately"** (decision 4): the
+   foundation's `register_failed_record` only counts a failed record and
+   logs a redacted reason; it stores no per-record row. Persisting each
+   invalid or duplicate SATCAT row would need new schema. Interim
+   handling: counted and logged, not persisted individually.
+   **Decided in the third step** (17.6): individual, durable registration
+   in additional schema (6.1 A.7).
+6. **`not_returned_by_source`**: the earlier design derived this finding
+   from a single validated full import against stored state. Decisions 9
+   and 10 allow a missing-object meaning only from two validated
+   baselines, and only in the future. Processed: the finding is removed
+   from the SATCAT design for 3.5.3 (6.1 D); it never existed in code.
+7. **Every request belongs to a run** (decision 12): the first-step
+   design had a nullable run reference. Processed: the run reference is
+   required; every Space-Track request happens inside an import run.
+8. **Naming of unclear outcomes**: decision 18 uses `unknown_auth_outcome`
+   for the outcome and `auth_failure_unknown` as an example event type.
+   Processed: the first names the outcome class, the second the event.
+9. **Confirmed failures** are not among the example event types; D4
+   (first step) blocks on them immediately. Processed: D4 is kept and an
+   `auth_failure_confirmed` event type is proposed. **Decided in the
+   third step** (17.6): approved.
+10. **Run summary for metadata counts**: the previous text said the run
+    "summary" keeps the observed metadata values, but `import_runs` has
+    no summary column and completed runs are immutable. Processed: the
+    counts belong to the request row (schema detail, 7.1).
+11. **Table names**: the first step used the working names
+    `external_requests` and `external_source_auth_events`; they are
+    replaced by the approved `external_api_requests` and
+    `external_api_auth_events`, and the event names by the approved ones.
+
+No contradiction was found between the decisions and the verified or
+empirically observed Space-Track facts.
+
+### 17.6 Third step: final decisions before phase 3.5.3
+
+Numbering continues from 17.5.
+
+| # | Approved decision | Processed in |
+| --- | --- | --- |
+| 22 | Every rejected SATCAT row (full import or delta) is registered individually and durably, with request reference, row position, NORAD as found, category, sanitized description, limited row excerpt and timestamps; separate from `ExternalRecord` observations; additional schema needed, details open; INTEGER primary key (D8) | 6.1 A.7 |
+| 23 | Outcome cases of a full import: no usable `data` array, usable array with invalid metadata, usable array with invalid or duplicate rows, all rules passed; only the last yields a new baseline; the eight rules unchanged | 6.1 A.5 |
+| 24 | A validated baseline is durably recognisable after a restart: request, rule results, baseline flag, received/validated/rejected counts, metadata values; `ImportRun` status alone is not enough; storage not decided (D9) | 6.1 A.4, A.6; 7.1 |
+| 25 | Gate order: transaction, source lock, `clock_timestamp()` after the lock (not `now()`), limit checks, check of registered requests, `planned` → `sending`, commit, then send; status semantics unchanged | 7, 7.1 |
+| 26 | No automatic retries at all in phase 3.5.3; new attempts only by explicit administrator action, each with its own request row, under all limits; `unknown_error` on the request and `internal_error` on the run, existing CHECK constraint unchanged | 6.6 |
+| 27 | `auth_failure_confirmed` as its own event, blocking immediately; `whoami` `logged_in: false` and `whoami` HTTP 401/403 after login are confirmed failures; other statuses and invalid bodies are `unknown_auth_outcome`; transport errors neither count nor reset; `auth_success` only after a successful `whoami` | 8.1 |
+| 28 | Lifting a block requires a recorded actor and a mandatory reason, appends `auth_block_cleared`, restarts the series, is never silent; command name `spacetrack-auth-unblock` approved, its implementation part of 3.5.3 | 8.1 |
+
+**Contradictions resolved in this step:**
+
+* **6.1 A.5 versus A.6 (second step):** A.6 said that when rules 1–3
+  fail there are no rows to register, while A.5 allowed valid rows of a
+  failed import to be stored. Rule 3 (metadata) can fail while `data` is
+  a usable array. Resolved by the outcome cases of 6.1 A.5: only a
+  missing or unusable `data` array (rule 1 or 2) prevents row
+  processing; a metadata failure only prevents the baseline.
+* **Contradiction 4 of 17.5** (`unknown_error`): decided; the
+  `import_runs` constraint stays unchanged, the request carries
+  `unknown_error`, the run `internal_error` (6.6).
+* **Contradiction 5 of 17.5** (failed records only counted): decided;
+  rejected rows are registered individually in additional schema (6.1
+  A.7); `register_failed_record` keeps the run counters in step.
+* **Contradiction 9 of 17.5** (confirmed failures): decided;
+  `auth_failure_confirmed` is an approved event type (8.1).
+* **Login HTTP 401/403**: the third step lists the `whoami` statuses; the
+  approved D4 design also treated HTTP 401/403 on the login request as a
+  confirmed failure. Both are kept; no decision of the third step
+  contradicts the login rule. Recorded here so it can be reviewed.
+* **`now()` in 7.1**: the second-step text allowed "`now()`/
+  `clock_timestamp()`"; replaced by `clock_timestamp()` after the lock.
+
+The scope of phase 3.5.3 (12.1) is unchanged in content: the baseline
+record and the rejected-row registration are the supporting records of
+the already approved SATCAT validation (item 8). Everything listed as
+out of scope stays out of scope.

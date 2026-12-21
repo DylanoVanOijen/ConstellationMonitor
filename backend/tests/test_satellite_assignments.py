@@ -3,18 +3,17 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Barrier
-from uuid import uuid4
 
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
-from sqlalchemy import create_engine, delete, text
+from sqlalchemy import delete, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.database import DATABASE_URL, Base
+from app.database import Base
 from app.database import get_db
 from app.main import app
 from app.models.constellation import (
@@ -41,40 +40,19 @@ from app.services.satellite_assignment_service import (
     AssignmentValidationError,
     SatelliteAssignmentService,
 )
+from postgres_test_database import temporary_postgres_schema
 
 TEST_NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 @pytest.fixture
 def postgres_assignment_database():
-    schema_name = f"assignment_test_{uuid4().hex}"
-    admin_engine = create_engine(DATABASE_URL)
-
-    with admin_engine.begin() as connection:
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
-        connection.execute(
-            text(f'CREATE SCHEMA "{schema_name}"')
-        )
-
-    schema_engine = create_engine(
-        DATABASE_URL,
-        connect_args={"options": f"-csearch_path={schema_name}"},
-    )
-
-    try:
+    with temporary_postgres_schema("assignment_test") as schema_engine:
         Base.metadata.create_all(bind=schema_engine)
-        session_factory = sessionmaker(
+        yield sessionmaker(
             bind=schema_engine,
             expire_on_commit=False,
         )
-        yield session_factory
-    finally:
-        schema_engine.dispose()
-        with admin_engine.begin() as connection:
-            connection.execute(
-                text(f'DROP SCHEMA "{schema_name}" CASCADE')
-            )
-        admin_engine.dispose()
 
 
 @pytest.fixture

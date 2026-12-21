@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import read_queries
@@ -26,7 +26,7 @@ from app.auth.rate_limit import LoginRateLimiter
 from app.auth.sessions import AuthenticatedUser, derive_csrf_token
 from app.auth.users import create_user
 from app.config import get_settings
-from app.database import DATABASE_URL, Base, get_db
+from app.database import Base, get_db
 from app.main import CORS_ALLOWED_HEADERS, CORS_ALLOWED_METHODS, app
 from app.security_headers import DOCS_PATHS
 from app.models.constellation import (
@@ -40,6 +40,7 @@ from auth_support import (
     auth_headers,
     create_test_session,
 )
+from postgres_test_database import temporary_postgres_schema
 
 
 SLUG = "cache-policy"
@@ -132,17 +133,7 @@ def _seed(db: Session) -> None:
 
 @pytest.fixture(scope="module")
 def cache_database() -> Iterator[sessionmaker[Session]]:
-    schema_name = f"cache_policy_{uuid4().hex}"
-    admin_engine = create_engine(DATABASE_URL)
-    with admin_engine.begin() as connection:
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
-        connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
-
-    schema_engine = create_engine(
-        DATABASE_URL,
-        connect_args={"options": f"-csearch_path={schema_name}"},
-    )
-    try:
+    with temporary_postgres_schema("cache_policy") as schema_engine:
         Base.metadata.create_all(bind=schema_engine)
         session_factory = sessionmaker(
             bind=schema_engine,
@@ -151,11 +142,6 @@ def cache_database() -> Iterator[sessionmaker[Session]]:
         with session_factory() as db:
             _seed(db)
         yield session_factory
-    finally:
-        schema_engine.dispose()
-        with admin_engine.begin() as connection:
-            connection.execute(text(f'DROP SCHEMA "{schema_name}" CASCADE'))
-        admin_engine.dispose()
 
 
 @pytest.fixture

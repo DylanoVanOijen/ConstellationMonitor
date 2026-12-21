@@ -9,6 +9,7 @@ load_dotenv(PROJECT_ROOT / ".env")
 
 
 from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi.exceptions import RequestValidationError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
@@ -27,6 +28,7 @@ from app.auth.authorization import (
 from app.auth.router import router as auth_router
 from app.config import get_settings
 from app.security_headers import SecurityHeadersMiddleware
+from app.validation_errors import request_validation_error_handler
 from app.cache_control import NoStoreMiddleware, UnhandledErrorMiddleware
 from app.database import get_db
 from app.models.constellation import (
@@ -145,6 +147,12 @@ app.add_middleware(NoStoreMiddleware)
 app.add_middleware(
     SecurityHeadersMiddleware,
     hsts_max_age_seconds=settings.hsts_max_age_seconds,
+)
+
+# 422 responses never echo the submitted input (app/validation_errors.py).
+app.add_exception_handler(
+    RequestValidationError,
+    request_validation_error_handler,
 )
 
 app.include_router(auth_router)

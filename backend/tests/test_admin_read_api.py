@@ -17,16 +17,15 @@ inactive, non-admin) is in tests/test_authorization.py.
 
 from collections.abc import Iterator
 from datetime import date, datetime, timezone
-from uuid import uuid4
+from contextlib import contextmanager
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth.authorization import ADMIN_READ_PREFIX
 from app.config import get_settings
-from app.database import DATABASE_URL, Base, get_db
+from app.database import Base, get_db
 from app.main import app
 from app.models.constellation import (
     ArchitectureVersion,
@@ -57,6 +56,7 @@ from app.schemas.satellite import (
 from app.schemas.satellite_assignment import SatelliteAssignmentAdminResponse
 from app.schemas.satellite_generation import SatelliteGenerationAdminResponse
 from app.schemas.source import SourceAdminResponse
+from postgres_test_database import temporary_postgres_schema
 
 
 STATUSES = ("draft", "announced", "planned", "operational", "superseded")
@@ -228,37 +228,20 @@ def _seed(db: Session) -> None:
     db.commit()
 
 
-def _schema(prefix: str) -> tuple[str, sessionmaker[Session], object, object]:
-    schema_name = f"{prefix}_{uuid4().hex}"
-    admin_engine = create_engine(DATABASE_URL)
-    with admin_engine.begin() as connection:
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
-        connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
-    schema_engine = create_engine(
-        DATABASE_URL,
-        connect_args={"options": f"-csearch_path={schema_name}"},
-    )
-    Base.metadata.create_all(bind=schema_engine)
-    factory = sessionmaker(bind=schema_engine, expire_on_commit=False)
-    return schema_name, factory, admin_engine, schema_engine
-
-
-def _drop(schema_name, admin_engine, schema_engine) -> None:
-    schema_engine.dispose()
-    with admin_engine.begin() as connection:
-        connection.execute(text(f'DROP SCHEMA "{schema_name}" CASCADE'))
-    admin_engine.dispose()
+@contextmanager
+def _schema(prefix: str) -> Iterator[sessionmaker[Session]]:
+    """A fresh schema in the isolated test database (TEST_DATABASE_URL)."""
+    with temporary_postgres_schema(prefix) as schema_engine:
+        Base.metadata.create_all(bind=schema_engine)
+        yield sessionmaker(bind=schema_engine, expire_on_commit=False)
 
 
 @pytest.fixture(scope="module")
 def read_database() -> Iterator[sessionmaker[Session]]:
-    schema_name, factory, admin_engine, schema_engine = _schema("admin_read")
-    try:
+    with _schema("admin_read") as factory:
         with factory() as db:
             _seed(db)
         yield factory
-    finally:
-        _drop(schema_name, admin_engine, schema_engine)
 
 
 def _install(factory: sessionmaker[Session]) -> None:
@@ -613,8 +596,7 @@ def test_admin_read_404s_match_the_public_ones(clients) -> None:
 
 @pytest.fixture
 def manage_database() -> Iterator[sessionmaker[Session]]:
-    schema_name, factory, admin_engine, schema_engine = _schema("admin_manage")
-    try:
+    with _schema("admin_manage") as factory:
         with factory() as db:
             category = ConstellationCategory(id=1, name="Manage", slug="manage")
             db.add_all([
@@ -623,10 +605,10 @@ def manage_database() -> Iterator[sessionmaker[Session]]:
             ])
             db.commit()
         _install(factory)
-        yield factory
-    finally:
-        _uninstall()
-        _drop(schema_name, admin_engine, schema_engine)
+        try:
+            yield factory
+        finally:
+            _uninstall()
 
 
 def test_admin_manages_and_reads_a_version_through_every_status(

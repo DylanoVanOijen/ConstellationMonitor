@@ -5,6 +5,13 @@ from app.models.constellation import (
     OrbitalPlane,
     OrbitalShell,
 )
+from app.models.ingestion import (
+    ExternalDataSource,
+    ExternalRecord,
+    ExternalRecordObservation,
+    ExternalRecordPayload,
+    ImportRun,
+)
 from app.models.organization import Organization
 from app.models.satellite import (
     Satellite,
@@ -21,6 +28,11 @@ __all__ = [
     "ArchitectureVersion",
     "Constellation",
     "ConstellationCategory",
+    "ExternalDataSource",
+    "ExternalRecord",
+    "ExternalRecordObservation",
+    "ExternalRecordPayload",
+    "ImportRun",
     "Organization",
     "OrbitalPlane",
     "OrbitalShell",

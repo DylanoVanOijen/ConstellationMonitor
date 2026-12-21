@@ -29,17 +29,16 @@ endpoints; the admin tests below use those routes.
 from collections.abc import Iterator
 from datetime import datetime, timezone
 import typing
-from uuid import uuid4
 
 import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import BaseModel
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import event, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
-from app.database import DATABASE_URL, Base, get_db
+from app.database import Base, get_db
 from app.main import app
 from app.models.constellation import (
     ArchitectureVersion,
@@ -70,6 +69,7 @@ from app.schemas.satellite_generation import (
 from app.schemas.source import SourcePublicResponse
 from app.schemas.stats import StatsPublicResponse
 from auth_support import TEST_SETTINGS, create_test_session
+from postgres_test_database import temporary_postgres_schema
 
 
 SLUG = "visibility-contract"
@@ -259,19 +259,7 @@ def _seed(db: Session) -> None:
 @pytest.fixture(scope="module")
 def contract_database() -> Iterator[sessionmaker[Session]]:
     """A seeded PostgreSQL schema shared by the (read-only) tests here."""
-    schema_name = f"visibility_contract_{uuid4().hex}"
-    admin_engine = create_engine(DATABASE_URL)
-
-    with admin_engine.begin() as connection:
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
-        connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
-
-    schema_engine = create_engine(
-        DATABASE_URL,
-        connect_args={"options": f"-csearch_path={schema_name}"},
-    )
-
-    try:
+    with temporary_postgres_schema("visibility_contract") as schema_engine:
         Base.metadata.create_all(bind=schema_engine)
         session_factory = sessionmaker(
             bind=schema_engine,
@@ -280,13 +268,6 @@ def contract_database() -> Iterator[sessionmaker[Session]]:
         with session_factory() as db:
             _seed(db)
         yield session_factory
-    finally:
-        schema_engine.dispose()
-        with admin_engine.begin() as connection:
-            connection.execute(
-                text(f'DROP SCHEMA "{schema_name}" CASCADE')
-            )
-        admin_engine.dispose()
 
 
 @pytest.fixture(scope="module")

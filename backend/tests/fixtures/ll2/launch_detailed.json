@@ -1,0 +1,128 @@
+{
+  "id": "f059a1e3-6b4e-4f1b-9a9b-1d2c3e4f5a6b",
+  "url": "https://ll.thespacedevs.com/2.3.0/launches/f059a1e3-6b4e-4f1b-9a9b-1d2c3e4f5a6b/",
+  "name": "Example Heavy | Broadband Group 12",
+  "response_mode": "detailed",
+  "slug": "example-heavy-broadband-group-12",
+  "launch_designator": "2026-245",
+  "status": {"id": 3, "name": "Launch Successful", "abbrev": "Success", "description": "The launch vehicle successfully inserted its payload(s) into the target orbit(s)."},
+  "last_updated": "2026-11-30T10:00:00Z",
+  "net": "2026-11-29T21:14:30Z",
+  "net_precision": {"id": 0, "name": "Second", "abbrev": "SEC", "description": "The T-0 is accurate to the second."},
+  "window_end": "2026-11-29T23:44:30Z",
+  "window_start": "2026-11-29T21:14:30Z",
+  "image": {"id": 1101, "name": "Example Heavy", "image_url": "https://example.org/images/heavy.jpg", "thumbnail_url": "https://example.org/images/heavy_thumb.jpg", "credit": "Example", "license": {"id": 1, "name": "Unknown", "priority": 9, "link": null}, "single_use": false, "variants": []},
+  "infographic": null,
+  "probability": 95,
+  "weather_concerns": "Cumulus clouds",
+  "failreason": "",
+  "hashtag": null,
+  "launch_service_provider": {
+    "response_mode": "detailed", "id": 121, "url": "https://ll.thespacedevs.com/2.3.0/agencies/121/",
+    "name": "Example Space Corporation", "abbrev": "ESC", "type": {"id": 3, "name": "Commercial"},
+    "featured": true, "country": [{"id": 2, "name": "Exampleland", "alpha_2_code": "EX", "alpha_3_code": "EXL", "nationality_name": "Examplish", "nationality_name_composed": "Examplish"}],
+    "description": "Example launch provider.", "administrator": "CEO: A. Example", "founding_year": 2002,
+    "launchers": "Example 9 | Example Heavy", "spacecraft": "Example Capsule",
+    "parent": null, "image": null, "logo": null, "social_logo": null,
+    "total_launch_count": 612, "consecutive_successful_launches": 401, "successful_launches": 601, "failed_launches": 4, "pending_launches": 120,
+    "consecutive_successful_landings": 380, "successful_landings": 520, "failed_landings": 12, "attempted_landings": 532,
+    "successful_landings_spacecraft": 40, "failed_landings_spacecraft": 0, "attempted_landings_spacecraft": 40,
+    "successful_landings_payload": 0, "failed_landings_payload": 0, "attempted_landings_payload": 0,
+    "info_url": "https://example.org", "wiki_url": "https://en.wikipedia.org/wiki/Example", "social_media_links": []
+  },
+  "rocket": {
+    "id": 8801,
+    "configuration": {
+      "response_mode": "detailed", "id": 164, "url": "https://ll.thespacedevs.com/2.3.0/launcher_configurations/164/",
+      "name": "Example Heavy", "families": [{"response_mode": "detailed", "id": 3, "name": "Example", "manufacturer": [], "parent": null, "description": "", "active": true, "maiden_flight_date": "2010-06-04", "total_launch_count": 560, "consecutive_successful_launches": 390, "successful_launches": 555, "failed_launches": 3, "pending_launches": 100, "attempted_landings": 500, "successful_landings": 490, "failed_landings": 10, "consecutive_successful_landings": 370}],
+      "full_name": "Example Heavy Block 5", "variant": "Block 5",
+      "active": true, "is_placeholder": false,
+      "manufacturer": {"response_mode": "detailed", "id": 121, "url": "https://ll.thespacedevs.com/2.3.0/agencies/121/", "name": "Example Space Corporation", "abbrev": "ESC", "type": {"id": 3, "name": "Commercial"}, "featured": true, "country": [], "description": null, "administrator": null, "founding_year": 2002, "launchers": "Example 9 | Example Heavy", "spacecraft": "Example Capsule", "parent": null, "image": null, "logo": null, "social_logo": null, "total_launch_count": 612, "consecutive_successful_launches": 401, "successful_launches": 601, "failed_launches": 4, "pending_launches": 120, "consecutive_successful_landings": 380, "successful_landings": 520, "failed_landings": 12, "attempted_landings": 532, "successful_landings_spacecraft": 40, "failed_landings_spacecraft": 0, "attempted_landings_spacecraft": 40, "successful_landings_payload": 0, "failed_landings_payload": 0, "attempted_landings_payload": 0, "info_url": null, "wiki_url": null, "social_media_links": []},
+      "program": [], "reusable": true, "image": null, "info_url": null, "wiki_url": null, "description": "Heavy lift launcher.", "alias": "", "min_stage": 2, "max_stage": 2,
+      "length": 70.0, "diameter": 3.7, "maiden_flight": "2018-02-06", "launch_cost": null, "launch_mass": 1420, "leo_capacity": 63800.0, "gto_capacity": 26700.0, "geo_capacity": null, "sso_capacity": null, "to_thrust": 22819, "apogee": null,
+      "total_launch_count": 14, "consecutive_successful_launches": 14, "successful_launches": 14, "failed_launches": 0, "pending_launches": 6,
+      "attempted_landings": 30, "successful_landings": 27, "failed_landings": 3, "consecutive_successful_landings": 9, "fastest_turnaround": "P20D"
+    },
+    "launcher_stage": [
+      {
+        "id": 4401, "type": "Core", "reused": true, "launcher_flight_number": 7,
+        "launcher": {"response_mode": "normal", "id": 1201, "url": "https://ll.thespacedevs.com/2.3.0/launchers/1201/", "flight_proven": true, "serial_number": "B9999", "is_placeholder": false, "status": {"id": 1, "name": "Active"}, "image": null, "details": "", "successful_landings": 6, "attempted_landings": 6, "flights": 7, "last_launch_date": "2026-11-29T21:14:30Z", "first_launch_date": "2025-01-10T12:00:00Z", "fastest_turnaround": "P31D"},
+        "previous_flight_date": "2026-10-01T08:00:00Z", "turn_around_time": "P59DT13H14M30S",
+        "landing": {"id": 9901, "url": "https://ll.thespacedevs.com/2.3.0/landings/9901/", "attempt": true, "success": true, "description": "Booster landed on the drone ship.", "downrange_distance": 600.0,
+          "landing_location": {"id": 30, "name": "Example Drone Ship", "active": true, "abbrev": "EDS", "description": "", "location": null, "longitude": null, "latitude": null, "image": null, "successful_landings": 250, "attempted_landings": 255, "failed_landings": 5, "celestial_body": {"id": 1, "name": "Earth"}},
+          "type": {"id": 1, "name": "Autonomous Spaceport Drone Ship", "abbrev": "ASDS", "description": ""}},
+        "previous_flight": {"id": "aa000000-0000-4000-8000-000000000001", "url": "https://ll.thespacedevs.com/2.3.0/launches/aa000000-0000-4000-8000-000000000001/", "name": "Example Heavy | Earlier Mission"}
+      }
+    ],
+    "spacecraft_stage": [],
+    "payloads": [
+      {
+        "response_mode": "normal", "id": 31001, "url": "https://ll.thespacedevs.com/2.3.0/payload_flights/31001/",
+        "destination": "Low Earth Orbit", "amount": 22,
+        "payload": {
+          "response_mode": "detailed", "id": 5501, "name": "Broadband Satellite v3",
+          "type": {"id": 2, "name": "Communications"},
+          "manufacturer": {"response_mode": "detailed", "id": 121, "url": "https://ll.thespacedevs.com/2.3.0/agencies/121/", "name": "Example Space Corporation", "abbrev": "ESC", "type": {"id": 3, "name": "Commercial"}, "featured": true, "country": [], "description": null, "administrator": null, "founding_year": 2002, "launchers": "", "spacecraft": "", "parent": null, "image": null, "logo": null, "social_logo": null, "total_launch_count": 612, "consecutive_successful_launches": 401, "successful_launches": 601, "failed_launches": 4, "pending_launches": 120, "consecutive_successful_landings": 380, "successful_landings": 520, "failed_landings": 12, "attempted_landings": 532, "successful_landings_spacecraft": 40, "failed_landings_spacecraft": 0, "attempted_landings_spacecraft": 40, "successful_landings_payload": 0, "failed_landings_payload": 0, "attempted_landings_payload": 0, "info_url": null, "wiki_url": null, "social_media_links": []},
+          "operator": {"response_mode": "detailed", "id": 121, "url": "https://ll.thespacedevs.com/2.3.0/agencies/121/", "name": "Example Space Corporation", "abbrev": "ESC", "type": {"id": 3, "name": "Commercial"}, "featured": true, "country": [], "description": null, "administrator": null, "founding_year": 2002, "launchers": "", "spacecraft": "", "parent": null, "image": null, "logo": null, "social_logo": null, "total_launch_count": 612, "consecutive_successful_launches": 401, "successful_launches": 601, "failed_launches": 4, "pending_launches": 120, "consecutive_successful_landings": 380, "successful_landings": 520, "failed_landings": 12, "attempted_landings": 532, "successful_landings_spacecraft": 40, "failed_landings_spacecraft": 0, "attempted_landings_spacecraft": 40, "successful_landings_payload": 0, "failed_landings_payload": 0, "attempted_landings_payload": 0, "info_url": null, "wiki_url": null, "social_media_links": []},
+          "image": null, "wiki_link": "", "info_link": "", "program": [], "cost": null, "mass": 800.0,
+          "description": "A group of broadband communication satellites."
+        },
+        "landing": {"id": 9902, "url": "https://ll.thespacedevs.com/2.3.0/landings/9902/", "attempt": false, "success": null, "description": "", "downrange_distance": null, "landing_location": {"id": 1, "name": "N/A", "active": true, "abbrev": "N/A", "description": "", "location": null, "longitude": null, "latitude": null, "image": null, "successful_landings": 0, "attempted_landings": 0, "failed_landings": 0, "celestial_body": {"id": 1, "name": "Earth"}}, "type": {"id": 9, "name": "None", "abbrev": "N/A", "description": ""}},
+        "docking_events": []
+      },
+      {
+        "response_mode": "normal", "id": 31002, "url": "https://ll.thespacedevs.com/2.3.0/payload_flights/31002/",
+        "destination": null, "amount": 1,
+        "payload": {
+          "response_mode": "detailed", "id": 5502, "name": "Rideshare Demonstrator",
+          "type": {"id": 7, "name": "Technology"},
+          "manufacturer": {"response_mode": "detailed", "id": 777, "url": "https://ll.thespacedevs.com/2.3.0/agencies/777/", "name": "Example University", "abbrev": "EU", "type": {"id": 4, "name": "Educational"}, "featured": false, "country": [], "description": null, "administrator": null, "founding_year": null, "launchers": "", "spacecraft": "", "parent": null, "image": null, "logo": null, "social_logo": null, "total_launch_count": 0, "consecutive_successful_launches": 0, "successful_launches": 0, "failed_launches": 0, "pending_launches": 0, "consecutive_successful_landings": 0, "successful_landings": 0, "failed_landings": 0, "attempted_landings": 0, "successful_landings_spacecraft": 0, "failed_landings_spacecraft": 0, "attempted_landings_spacecraft": 0, "successful_landings_payload": 0, "failed_landings_payload": 0, "attempted_landings_payload": 0, "info_url": null, "wiki_url": null, "social_media_links": []},
+          "operator": {"response_mode": "detailed", "id": 777, "url": "https://ll.thespacedevs.com/2.3.0/agencies/777/", "name": "Example University", "abbrev": "EU", "type": {"id": 4, "name": "Educational"}, "featured": false, "country": [], "description": null, "administrator": null, "founding_year": null, "launchers": "", "spacecraft": "", "parent": null, "image": null, "logo": null, "social_logo": null, "total_launch_count": 0, "consecutive_successful_launches": 0, "successful_launches": 0, "failed_launches": 0, "pending_launches": 0, "consecutive_successful_landings": 0, "successful_landings": 0, "failed_landings": 0, "attempted_landings": 0, "successful_landings_spacecraft": 0, "failed_landings_spacecraft": 0, "attempted_landings_spacecraft": 0, "successful_landings_payload": 0, "failed_landings_payload": 0, "attempted_landings_payload": 0, "info_url": null, "wiki_url": null, "social_media_links": []},
+          "image": null, "wiki_link": "", "info_link": "", "program": [], "cost": null, "mass": null,
+          "description": ""
+        },
+        "landing": {"id": 9903, "url": "https://ll.thespacedevs.com/2.3.0/landings/9903/", "attempt": false, "success": null, "description": "", "downrange_distance": null, "landing_location": {"id": 1, "name": "N/A", "active": true, "abbrev": "N/A", "description": "", "location": null, "longitude": null, "latitude": null, "image": null, "successful_landings": 0, "attempted_landings": 0, "failed_landings": 0, "celestial_body": {"id": 1, "name": "Earth"}}, "type": {"id": 9, "name": "None", "abbrev": "N/A", "description": ""}},
+        "docking_events": []
+      }
+    ]
+  },
+  "mission": {
+    "id": 6601, "name": "Broadband Group 12", "type": "Communications",
+    "description": "A batch of 22 broadband satellites and one rideshare payload.",
+    "image": null,
+    "orbit": {"id": 8, "name": "Low Earth Orbit", "abbrev": "LEO", "celestial_body": {"response_mode": "mini", "id": 1, "name": "Earth"}},
+    "agencies": [],
+    "info_urls": [], "vid_urls": []
+  },
+  "pad": {
+    "id": 80, "url": "https://ll.thespacedevs.com/2.3.0/pads/80/", "active": true, "agencies": [],
+    "name": "Example Launch Complex 39", "image": null, "description": null,
+    "info_url": null, "wiki_url": "", "map_url": "", "latitude": 28.6, "longitude": -80.6,
+    "country": {"id": 2, "name": "Exampleland", "alpha_2_code": "EX", "alpha_3_code": "EXL", "nationality_name": "Examplish", "nationality_name_composed": "Examplish"},
+    "map_image": null, "total_launch_count": 250, "orbital_launch_attempt_count": 248, "fastest_turnaround": "P2D",
+    "location": {
+      "response_mode": "normal", "id": 27, "url": "https://ll.thespacedevs.com/2.3.0/locations/27/",
+      "name": "Example Space Center", "celestial_body": {"response_mode": "detailed", "id": 1, "name": "Earth", "type": {"id": 1, "name": "Planet"}, "diameter": 12742000.0, "mass": 5.972e24, "gravity": 9.807, "length_of_day": "1 00:00:00", "atmosphere": true, "image": null, "description": "", "wiki_url": "", "total_attempted_launches": 7000, "successful_launches": 6600, "failed_launches": 400, "total_attempted_landings": 600, "successful_landings": 580, "failed_landings": 20},
+      "active": true, "country": {"id": 2, "name": "Exampleland", "alpha_2_code": "EX", "alpha_3_code": "EXL", "nationality_name": "Examplish", "nationality_name_composed": "Examplish"},
+      "description": "", "image": null, "map_image": null, "longitude": -80.6, "latitude": 28.6, "timezone_name": "America/New_York",
+      "total_launch_count": 900, "total_landing_count": 70
+    }
+  },
+  "webcast_live": false,
+  "program": [],
+  "orbital_launch_attempt_count": 7012,
+  "location_launch_attempt_count": 890,
+  "pad_launch_attempt_count": 248,
+  "agency_launch_attempt_count": 612,
+  "orbital_launch_attempt_count_year": 301,
+  "location_launch_attempt_count_year": 95,
+  "pad_launch_attempt_count_year": 60,
+  "agency_launch_attempt_count_year": 150,
+  "flightclub_url": null,
+  "updates": [{"id": 4001, "profile_image": "https://example.org/u.png", "comment": "Payloads deployed.", "info_url": "", "created_by": "editor", "created_on": "2026-11-29T22:30:00Z"}],
+  "info_urls": [],
+  "vid_urls": [],
+  "timeline": [],
+  "pad_turnaround": "P2DT3H",
+  "mission_patches": []
+}

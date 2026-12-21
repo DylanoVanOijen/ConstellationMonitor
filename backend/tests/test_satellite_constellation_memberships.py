@@ -1,12 +1,11 @@
 from datetime import datetime, timezone
-from uuid import uuid4
 
 import pytest
-from sqlalchemy import create_engine, delete, text
+from sqlalchemy import delete
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-from app.database import DATABASE_URL, Base
+from app.database import Base
 from app.models.constellation import (
     Constellation,
     ConstellationCategory,
@@ -16,35 +15,14 @@ from app.models.satellite import (
     SatelliteConstellationMembership,
 )
 from app.models.source import Source
+from postgres_test_database import temporary_postgres_schema
 
 
 @pytest.fixture
 def postgres_membership_database():
-    schema_name = f"membership_test_{uuid4().hex}"
-    admin_engine = create_engine(DATABASE_URL)
-
-    with admin_engine.begin() as connection:
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
-        connection.execute(
-            text(f'CREATE SCHEMA "{schema_name}"')
-        )
-
-    schema_engine = create_engine(
-        DATABASE_URL,
-        connect_args={"options": f"-csearch_path={schema_name}"},
-    )
-
-    try:
+    with temporary_postgres_schema("membership_test") as schema_engine:
         Base.metadata.create_all(bind=schema_engine)
-        session_factory = sessionmaker(bind=schema_engine)
-        yield session_factory
-    finally:
-        schema_engine.dispose()
-        with admin_engine.begin() as connection:
-            connection.execute(
-                text(f'DROP SCHEMA "{schema_name}" CASCADE')
-            )
-        admin_engine.dispose()
+        yield sessionmaker(bind=schema_engine)
 
 
 def _add_constellation(db, constellation_id: int) -> Constellation:

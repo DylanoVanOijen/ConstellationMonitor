@@ -16,12 +16,12 @@ from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import event
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth.authorization import ADMIN_READ_PREFIX, iter_routes
 from app.config import get_settings
-from app.database import DATABASE_URL, Base, get_db
+from app.database import Base, get_db
 from app.main import app
 from app.models.constellation import (
     ArchitectureVersion,
@@ -34,6 +34,7 @@ from app.models.organization import Organization
 from app.models.satellite import Satellite, SatelliteAssignment
 from app.models.source import Source
 from auth_support import TEST_SETTINGS, create_test_session
+from postgres_test_database import temporary_postgres_schema
 from test_cache_policy import assert_no_store
 
 
@@ -60,24 +61,9 @@ SEEDED = {
 
 @contextmanager
 def _schema() -> Iterator[sessionmaker[Session]]:
-    schema_name = f"stats_{uuid4().hex}"
-    admin_engine = create_engine(DATABASE_URL)
-    with admin_engine.begin() as connection:
-        connection.execute(text("CREATE EXTENSION IF NOT EXISTS btree_gist"))
-        connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
-
-    schema_engine = create_engine(
-        DATABASE_URL,
-        connect_args={"options": f"-csearch_path={schema_name}"},
-    )
-    try:
+    with temporary_postgres_schema("stats") as schema_engine:
         Base.metadata.create_all(bind=schema_engine)
         yield sessionmaker(bind=schema_engine, expire_on_commit=False)
-    finally:
-        schema_engine.dispose()
-        with admin_engine.begin() as connection:
-            connection.execute(text(f'DROP SCHEMA "{schema_name}" CASCADE'))
-        admin_engine.dispose()
 
 
 def _seed(db: Session) -> None:
