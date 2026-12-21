@@ -10,6 +10,7 @@ from app.models.constellation import (
 )
 from app.models.organization import Organization
 from app.models.satellite import Satellite
+from app.models.satellite_generation import SatelliteGeneration
 from app.models.source import Source
 from scripts.seed_database import seed_database
 
@@ -72,6 +73,17 @@ def test_seed_database_is_idempotent_and_preserves_existing_data(
         ) == 6
         assert _count(
             db,
+            SatelliteGeneration,
+            condition=SatelliteGeneration.name.like("Demo %"),
+        ) == 3
+        # Seeding never assigns generations to satellites.
+        assert _count(
+            db,
+            Satellite,
+            condition=Satellite.generation_id.is_not(None),
+        ) == 0
+        assert _count(
+            db,
             Source,
             condition=Source.name.like("Demo %"),
         ) == 3
@@ -132,7 +144,7 @@ def test_seed_database_demo_records_are_available_from_api(
     ]) == 3
     assert len([
         item
-        for item in satellites_response.json()
+        for item in satellites_response.json()["items"]
         if item["name"].startswith("Demo ")
     ]) == 6
     assert len([

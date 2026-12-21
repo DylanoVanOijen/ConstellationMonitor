@@ -62,6 +62,15 @@ class Constellation(Base):
         list["SatelliteConstellationMembership"]
     ] = relationship(back_populates="constellation")
 
+    # Independent of architecture_versions: no cascade. passive_deletes
+    # ="all" stops the ORM from trying to null out constellation_id, so
+    # the database (ON DELETE RESTRICT) blocks deleting a constellation
+    # that still has generations.
+    satellite_generations: Mapped[list["SatelliteGeneration"]] = relationship(
+        back_populates="constellation",
+        passive_deletes="all",
+    )
+
 
 class ArchitectureVersion(Base):
     __tablename__ = "architecture_versions"

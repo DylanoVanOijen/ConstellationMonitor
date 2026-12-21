@@ -27,7 +27,28 @@ FiniteFloat = Annotated[
 ]
 
 
-class ConstellationCategoryResponse(BaseModel):
+# --- Response contracts -------------------------------------------------------
+#
+# Public and admin responses are separate, explicit contracts. They never
+# inherit from each other (or from a shared base with fields), so adding a
+# field to an admin response can never extend a public response.
+#
+# Internal admin notes (``notes`` of architecture versions, orbital shells,
+# orbital planes and satellite assignments) are admin-only since phase
+# 3.3E.9.3: they appear in the admin contracts only. Public descriptions
+# stay public. tests/test_public_visibility_contract.py pins every public
+# field and tests/test_response_contracts.py every admin field.
+
+
+class ConstellationCategoryPublicResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    slug: str
+
+
+class ConstellationCategoryAdminResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -83,7 +104,7 @@ class ConstellationUpdate(BaseModel):
         return self
 
 
-class ConstellationResponse(BaseModel):
+class ConstellationPublicResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -92,10 +113,32 @@ class ConstellationResponse(BaseModel):
     operator: str | None
     description: str | None
     website: str | None
-    category: ConstellationCategoryResponse
+    category: ConstellationCategoryPublicResponse
 
 
-class ArchitectureVersionResponse(BaseModel):
+class ConstellationAdminResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    slug: str
+    operator: str | None
+    description: str | None
+    website: str | None
+    category: ConstellationCategoryAdminResponse
+
+
+class ArchitectureVersionPublicResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    status: str
+    valid_from: datetime | None
+    valid_until: datetime | None
+
+
+class ArchitectureVersionAdminResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -210,7 +253,24 @@ class ArchitectureVersionStatusUpdate(BaseModel):
     status: ArchitectureVersionStatus
 
 
-class OrbitalShellResponse(BaseModel):
+class OrbitalShellPublicResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    architecture_version_id: int
+    name: str
+    altitude_km: float | None
+    inclination_deg: float | None
+    eccentricity: float | None
+    orbit_type: str | None
+    plane_count: int | None
+    satellites_per_plane: int | None
+    planned_satellite_count: int | None
+    raan_spacing_deg: float | None
+    mean_anomaly_spacing_deg: float | None
+
+
+class OrbitalShellAdminResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -323,7 +383,20 @@ class OrbitalShellUpdate(BaseModel):
         return self
 
 
-class OrbitalPlaneResponse(BaseModel):
+class OrbitalPlanePublicResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    shell_id: int
+    plane_number: int
+    raan_deg: float | None
+    inclination_deg: float | None
+    argument_of_perigee_deg: float | None
+    mean_anomaly_offset_deg: float | None
+    planned_satellite_count: int | None
+
+
+class OrbitalPlaneAdminResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int

@@ -21,6 +21,15 @@ from app.models.constellation import (
 )
 
 
+@pytest.fixture
+def client(admin_client: TestClient) -> TestClient:
+    """Tests in this module exercise admin mutations as an authenticated admin.
+
+    Anonymous and non-admin access is covered in tests/test_authorization.py.
+    """
+    return admin_client
+
+
 INVALID_NUMERIC_VALUES = [
     ("altitude_km", 0),
     ("altitude_km", -1),
@@ -333,7 +342,11 @@ def test_create_orbital_shell_rejects_non_finite_floats(
         _add_version(db)
         db.commit()
 
-    with TestClient(app, raise_server_exceptions=False) as no_raise_client:
+    with TestClient(
+        app,
+        raise_server_exceptions=False,
+        headers=client.headers,
+    ) as no_raise_client:
         response = no_raise_client.post(
             _shells_url(),
             content=(
@@ -635,6 +648,7 @@ def test_create_orbital_shell_returns_404_for_unknown_version(
 
 
 def test_get_orbital_shells_still_returns_non_draft_version(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -643,7 +657,7 @@ def test_get_orbital_shells_still_returns_non_draft_version(
         _add_shell(db, version)
         db.commit()
 
-    response = client.get(_shells_url())
+    response = read_client.get(_shells_url())
 
     assert response.status_code == 200
     assert response.json()[0]["name"] == "Existing"
@@ -968,7 +982,8 @@ def test_check_migration_upgrade_downgrade_preserves_shell_and_plane(
             for row in db.execute(
                 text(
                     "SELECT conname FROM pg_constraint "
-                    "WHERE conname LIKE 'ck_orbital_%'"
+                    "WHERE conname LIKE 'ck_orbital_%' "
+                    "AND connamespace = current_schema()::regnamespace"
                 )
             )
         }
@@ -981,7 +996,8 @@ def test_check_migration_upgrade_downgrade_preserves_shell_and_plane(
         remaining = db.execute(
             text(
                 "SELECT conname FROM pg_constraint "
-                "WHERE conname LIKE 'ck_orbital_%'"
+                "WHERE conname LIKE 'ck_orbital_%' "
+                "AND connamespace = current_schema()::regnamespace"
             )
         ).fetchall()
         assert remaining == []

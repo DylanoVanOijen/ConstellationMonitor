@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -20,6 +20,7 @@ from app.models.constellation import (
 )
 from app.models.organization import Organization
 from app.models.satellite import Satellite
+from app.models.satellite_generation import SatelliteGeneration
 from app.models.source import Source
 
 
@@ -565,6 +566,59 @@ def _seed_satellites(session: Session) -> None:
         )
 
 
+def _seed_satellite_generations(
+    session: Session,
+    constellations: dict[str, Constellation],
+) -> None:
+    """Fictional demo generations only; no real-world generation data.
+
+    Satellites are deliberately not linked to these generations.
+    """
+    generation_data = [
+        {
+            # Shared by both Demo Aether architecture versions: a
+            # generation is independent of the orbital architecture.
+            "constellation": "demo-aether-relay",
+            "name": "Demo Aether Block 1",
+            "designation": "DA-B1",
+            "valid_from": date(2026, 1, 1),
+            "valid_until": None,
+        },
+        {
+            "constellation": "demo-aether-relay",
+            "name": "Demo Aether Block 2",
+            "designation": "DA-B2",
+            "valid_from": date(2028, 1, 1),
+            "valid_until": None,
+        },
+        {
+            "constellation": "demo-borealis-survey",
+            "name": "Demo Borealis Series A",
+            "designation": "DB-A",
+            "valid_from": None,
+            "valid_until": None,
+        },
+    ]
+
+    for data in generation_data:
+        _get_or_create(
+            session,
+            SatelliteGeneration,
+            {
+                "constellation_id": constellations[data["constellation"]].id,
+                "name": data["name"],
+            },
+            {
+                "designation": data["designation"],
+                "manufacturer": "Fictional Demo Manufacturer",
+                "description": "Fictional demo satellite generation.",
+                "valid_from": data["valid_from"],
+                "valid_until": data["valid_until"],
+                "created_at": DEMO_CREATED_AT,
+            },
+        )
+
+
 def _seed_sources(session: Session) -> None:
     source_data = [
         {
@@ -620,6 +674,7 @@ def seed_database(
         shells = _seed_shells(session, versions)
         _seed_planes(session, shells)
         _seed_satellites(session)
+        _seed_satellite_generations(session, constellations)
         _seed_sources(session)
         session.commit()
 

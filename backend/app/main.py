@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+import logging
 from pathlib import Path
 import re
 import unicodedata
@@ -8,11 +8,26 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
 
 
-from fastapi import Depends, FastAPI, HTTPException
-from sqlalchemy import or_, select
+from fastapi import Depends, FastAPI, HTTPException, Query
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
+from app import read_queries
+from app.pagination import PageRequest, page_request
+from app.visibility import ReadScope
+from app.admin_read_router import (
+    router as admin_read_router,
+)
+from app.auth.authorization import (
+    assert_admin_read_routes_protected,
+    assert_mutation_routes_protected,
+    require_admin_mutation,
+)
+from app.auth.router import router as auth_router
+from app.config import get_settings
+from app.security_headers import SecurityHeadersMiddleware
+from app.cache_control import NoStoreMiddleware, UnhandledErrorMiddleware
 from app.database import get_db
 from app.models.constellation import (
     ArchitectureVersion,
@@ -21,44 +36,78 @@ from app.models.constellation import (
     OrbitalPlane,
     OrbitalShell,
 )
-from app.models.organization import Organization
-from app.models.satellite import Satellite, SatelliteAssignment
-from app.models.source import Source
 from app.schemas.constellation import (
+    ArchitectureVersionAdminResponse,
     ArchitectureVersionCreate,
-    ArchitectureVersionResponse,
+    ArchitectureVersionPublicResponse,
     ArchitectureVersionStatusUpdate,
     ArchitectureVersionUpdate,
-    ConstellationCategoryResponse,
+    ConstellationAdminResponse,
+    ConstellationCategoryPublicResponse,
     ConstellationCreate,
-    ConstellationResponse,
+    ConstellationPublicResponse,
     ConstellationUpdate,
+    OrbitalPlaneAdminResponse,
     OrbitalPlaneCreate,
-    OrbitalPlaneResponse,
+    OrbitalPlanePublicResponse,
     OrbitalPlaneUpdate,
+    OrbitalShellAdminResponse,
     OrbitalShellCreate,
-    OrbitalShellResponse,
+    OrbitalShellPublicResponse,
     OrbitalShellUpdate,
 )
-from app.schemas.organization import OrganizationResponse
-from app.schemas.satellite import SatelliteResponse
-from app.schemas.satellite_assignment import (
-    SatelliteAssignmentCreate,
-    SatelliteAssignmentResponse,
+from app.schemas.organization import OrganizationPublicResponse
+from app.schemas.satellite import (
+    SatelliteAdminResponse,
+    SatellitePublicPageResponse,
+    SatellitePublicResponse,
+    SatelliteUpdate,
 )
-from app.schemas.source import SourceResponse
+from app.schemas.satellite_assignment import (
+    SatelliteAssignmentAdminResponse,
+    SatelliteAssignmentCreate,
+    SatelliteAssignmentPublicResponse,
+)
+from app.schemas.satellite_generation import (
+    SatelliteGenerationAdminResponse,
+    SatelliteGenerationCreate,
+    SatelliteGenerationPublicResponse,
+    SatelliteGenerationUpdate,
+)
+from app.schemas.source import SourcePublicResponse
+from app.schemas.stats import StatsPublicResponse
 from app.services.satellite_assignment_service import (
     AssignmentConflictError,
     AssignmentNotFoundError,
     AssignmentValidationError,
     SatelliteAssignmentService,
 )
+from app.services.satellite_generation_service import (
+    SatelliteGenerationService,
+)
+from app.services.satellite_service import SatelliteService
 
+settings = get_settings()
+
+# Interactive API documentation is disabled in production unless
+# API_DOCS_ENABLED=true is set explicitly.
 app = FastAPI(
     title="Constellation Monitor API",
     description="API for satellite constellation monitoring",
-    version="0.1.0"
+    version="0.1.0",
+    docs_url="/docs" if settings.api_docs_enabled else None,
+    redoc_url="/redoc" if settings.api_docs_enabled else None,
+    openapi_url="/openapi.json" if settings.api_docs_enabled else None,
 )
+
+if settings.is_production and settings.api_docs_enabled:
+    logging.getLogger("app").warning(
+        "API_DOCS_ENABLED=true in production: /docs, /redoc and "
+        "/openapi.json are publicly reachable."
+    )
+
+CORS_ALLOWED_METHODS = ("GET", "POST", "PATCH")
+CORS_ALLOWED_HEADERS = ("Content-Type", "X-CSRF-Token")
 
 ARCHITECTURE_VERSION_STATUS_TRANSITIONS = {
     "draft": {"announced", "planned"},
@@ -70,13 +119,37 @@ ARCHITECTURE_VERSION_STATUS_TRANSITIONS = {
 
 from fastapi.middleware.cors import CORSMiddleware
 
+# Middleware order (Starlette: the middleware added last is outermost):
+#   SecurityHeaders -> NoStore -> CORS -> UnhandledError -> routes
+# UnhandledError is innermost so that the 500 for an unexpected exception
+# also passes CORS, the cache policy and the security headers.
+app.add_middleware(UnhandledErrorMiddleware)
+
+# Only explicitly configured origins may make credentialed requests, and
+# only with the methods and headers the frontend actually uses.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=list(settings.allowed_origins),
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=list(CORS_ALLOWED_METHODS),
+    allow_headers=list(CORS_ALLOWED_HEADERS),
+    max_age=600,
 )
+
+# Every API response, including errors and CORS preflight responses, is
+# Cache-Control: no-store (app/cache_control.py).
+app.add_middleware(NoStoreMiddleware)
+
+# Added last, so it is the outermost middleware: CORS preflight and error
+# responses also carry the security headers.
+app.add_middleware(
+    SecurityHeadersMiddleware,
+    hsts_max_age_seconds=settings.hsts_max_age_seconds,
+)
+
+app.include_router(auth_router)
+app.include_router(admin_read_router)
+
 
 @app.get("/")
 def root():
@@ -93,20 +166,6 @@ def health():
     }
 
 
-def _get_constellation_by_slug(
-    db: Session,
-    slug: str,
-    *options,
-) -> Constellation | None:
-    statement = (
-        select(Constellation)
-        .where(Constellation.slug == slug)
-        .options(*options)
-    )
-
-    return db.scalar(statement)
-
-
 def _generate_constellation_slug(name: str) -> str:
     normalized = unicodedata.normalize("NFKD", name)
     ascii_name = normalized.encode("ascii", "ignore").decode("ascii")
@@ -121,60 +180,35 @@ def _generate_constellation_slug(name: str) -> str:
 
 @app.get(
     "/api/constellation-categories",
-    response_model=list[ConstellationCategoryResponse],
+    response_model=list[ConstellationCategoryPublicResponse],
 )
 def get_constellation_categories(
     db: Session = Depends(get_db),
 ):
-    statement = (
-        select(ConstellationCategory)
-        .order_by(
-            ConstellationCategory.name,
-            ConstellationCategory.id,
-        )
-    )
-
-    return db.scalars(statement).all()
+    return read_queries.list_constellation_categories(db)
 
 
 @app.get(
     "/api/constellations",
-    response_model=list[ConstellationResponse]
+    response_model=list[ConstellationPublicResponse]
 )
 def get_constellations(db: Session = Depends(get_db)):
-    statement = (
-        select(Constellation)
-        .options(selectinload(Constellation.category))
-        .order_by(Constellation.id)
-    )
-
-    return db.scalars(statement).all()
+    return read_queries.list_constellations(db)
 
 
 @app.get(
     "/api/constellations/{slug}",
-    response_model=ConstellationResponse
+    response_model=ConstellationPublicResponse
 )
 def get_constellation(slug: str, db: Session = Depends(get_db)):
-    constellation = _get_constellation_by_slug(
-        db,
-        slug,
-        selectinload(Constellation.category),
-    )
-
-    if constellation is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Constellation not found",
-        )
-
-    return constellation
+    return read_queries.get_constellation(db, slug)
 
 
 @app.post(
     "/api/constellations",
-    response_model=ConstellationResponse,
+    response_model=ConstellationAdminResponse,
     status_code=201,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def create_constellation(
     data: ConstellationCreate,
@@ -220,7 +254,7 @@ def create_constellation(
             )
             db.add(constellation)
             db.flush()
-            response = ConstellationResponse.model_validate(
+            response = ConstellationAdminResponse.model_validate(
                 constellation
             )
     except IntegrityError as exc:
@@ -234,7 +268,8 @@ def create_constellation(
 
 @app.patch(
     "/api/constellations/{slug}",
-    response_model=ConstellationResponse,
+    response_model=ConstellationAdminResponse,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def update_constellation(
     slug: str,
@@ -243,7 +278,7 @@ def update_constellation(
 ):
     try:
         with db.begin():
-            constellation = _get_constellation_by_slug(
+            constellation = read_queries.get_constellation_by_slug(
                 db,
                 slug,
                 selectinload(Constellation.category),
@@ -260,7 +295,7 @@ def update_constellation(
                 setattr(constellation, field, value)
 
             db.flush()
-            response = ConstellationResponse.model_validate(
+            response = ConstellationAdminResponse.model_validate(
                 constellation
             )
     except IntegrityError as exc:
@@ -274,38 +309,22 @@ def update_constellation(
 
 @app.get(
     "/api/constellations/{slug}/architecture-versions",
-    response_model=list[ArchitectureVersionResponse]
+    response_model=list[ArchitectureVersionPublicResponse]
 )
 def get_architecture_versions(
     slug: str,
     db: Session = Depends(get_db),
 ):
-    constellation = _get_constellation_by_slug(
-        db,
-        slug,
-        selectinload(Constellation.architecture_versions),
-    )
-
-    if constellation is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Constellation not found",
-        )
-
-    return sorted(
-        constellation.architecture_versions,
-        key=lambda version: (
-            version.valid_from is None,
-            version.valid_from,
-            version.id,
-        ),
+    return read_queries.list_architecture_versions(
+        db, slug, scope=ReadScope.PUBLIC
     )
 
 
 @app.post(
     "/api/constellations/{slug}/architecture-versions",
-    response_model=ArchitectureVersionResponse,
+    response_model=ArchitectureVersionAdminResponse,
     status_code=201,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def create_architecture_version(
     slug: str,
@@ -314,7 +333,7 @@ def create_architecture_version(
 ):
     try:
         with db.begin():
-            constellation = _get_constellation_by_slug(db, slug)
+            constellation = read_queries.get_constellation_by_slug(db, slug)
             if constellation is None:
                 raise HTTPException(
                     status_code=404,
@@ -331,7 +350,7 @@ def create_architecture_version(
             )
             db.add(architecture_version)
             db.flush()
-            response = ArchitectureVersionResponse.model_validate(
+            response = ArchitectureVersionAdminResponse.model_validate(
                 architecture_version
             )
     except IntegrityError as exc:
@@ -348,42 +367,22 @@ def create_architecture_version(
 
 @app.get(
     "/api/constellations/{slug}/architecture-versions/{version_id}",
-    response_model=ArchitectureVersionResponse,
+    response_model=ArchitectureVersionPublicResponse,
 )
 def get_architecture_version(
     slug: str,
     version_id: int,
     db: Session = Depends(get_db),
 ):
-    constellation = _get_constellation_by_slug(db, slug)
-    if constellation is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Constellation not found",
-        )
-
-    statement = (
-        select(ArchitectureVersion)
-        .where(
-            ArchitectureVersion.id == version_id,
-            ArchitectureVersion.constellation_id
-            == constellation.id,
-        )
+    return read_queries.get_architecture_version(
+        db, slug, version_id, scope=ReadScope.PUBLIC
     )
-    architecture_version = db.scalar(statement)
-
-    if architecture_version is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Architecture version not found",
-        )
-
-    return architecture_version
 
 
 @app.patch(
     "/api/constellations/{slug}/architecture-versions/{version_id}",
-    response_model=ArchitectureVersionResponse,
+    response_model=ArchitectureVersionAdminResponse,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def update_architecture_version(
     slug: str,
@@ -393,7 +392,7 @@ def update_architecture_version(
 ):
     try:
         with db.begin():
-            constellation = _get_constellation_by_slug(db, slug)
+            constellation = read_queries.get_constellation_by_slug(db, slug)
             if constellation is None:
                 raise HTTPException(
                     status_code=404,
@@ -449,7 +448,7 @@ def update_architecture_version(
                 )
 
             db.flush()
-            response = ArchitectureVersionResponse.model_validate(
+            response = ArchitectureVersionAdminResponse.model_validate(
                 architecture_version
             )
     except IntegrityError as exc:
@@ -467,7 +466,8 @@ def update_architecture_version(
 @app.patch(
     "/api/constellations/{slug}/architecture-versions/"
     "{version_id}/status",
-    response_model=ArchitectureVersionResponse,
+    response_model=ArchitectureVersionAdminResponse,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def update_architecture_version_status(
     slug: str,
@@ -477,7 +477,7 @@ def update_architecture_version_status(
 ):
     try:
         with db.begin():
-            constellation = _get_constellation_by_slug(db, slug)
+            constellation = read_queries.get_constellation_by_slug(db, slug)
             if constellation is None:
                 raise HTTPException(
                     status_code=404,
@@ -518,7 +518,7 @@ def update_architecture_version_status(
 
             architecture_version.status = data.status
             db.flush()
-            response = ArchitectureVersionResponse.model_validate(
+            response = ArchitectureVersionAdminResponse.model_validate(
                 architecture_version
             )
     except IntegrityError as exc:
@@ -535,37 +535,15 @@ def update_architecture_version_status(
 
 @app.get(
     "/api/constellations/{slug}/architecture-versions/{version_id}/shells",
-    response_model=list[OrbitalShellResponse]
+    response_model=list[OrbitalShellPublicResponse]
 )
 def get_orbital_shells(
     slug: str,
     version_id: int,
     db: Session = Depends(get_db),
 ):
-    statement = (
-        select(ArchitectureVersion)
-        .join(
-            Constellation,
-            ArchitectureVersion.constellation_id == Constellation.id,
-        )
-        .where(
-            Constellation.slug == slug,
-            ArchitectureVersion.id == version_id,
-        )
-        .options(selectinload(ArchitectureVersion.shells))
-    )
-
-    architecture_version = db.scalar(statement)
-
-    if architecture_version is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Architecture version not found",
-        )
-
-    return sorted(
-        architecture_version.shells,
-        key=lambda shell: (shell.name, shell.id),
+    return read_queries.list_orbital_shells(
+        db, slug, version_id, scope=ReadScope.PUBLIC
     )
 
 
@@ -574,7 +552,7 @@ def _get_draft_architecture_version_for_mutation(
     slug: str,
     version_id: int,
 ) -> ArchitectureVersion:
-    constellation = _get_constellation_by_slug(db, slug)
+    constellation = read_queries.get_constellation_by_slug(db, slug)
     if constellation is None:
         raise HTTPException(
             status_code=404,
@@ -680,8 +658,9 @@ def _plane_number_exists(
 @app.post(
     "/api/constellations/{slug}/architecture-versions/"
     "{version_id}/shells",
-    response_model=OrbitalShellResponse,
+    response_model=OrbitalShellAdminResponse,
     status_code=201,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def create_orbital_shell(
     slug: str,
@@ -718,7 +697,7 @@ def create_orbital_shell(
             )
             db.add(shell)
             db.flush()
-            response = OrbitalShellResponse.model_validate(shell)
+            response = OrbitalShellAdminResponse.model_validate(shell)
     except IntegrityError as exc:
         raise HTTPException(
             status_code=409,
@@ -731,7 +710,8 @@ def create_orbital_shell(
 @app.patch(
     "/api/constellations/{slug}/architecture-versions/"
     "{version_id}/shells/{shell_id}",
-    response_model=OrbitalShellResponse,
+    response_model=OrbitalShellAdminResponse,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def update_orbital_shell(
     slug: str,
@@ -788,7 +768,7 @@ def update_orbital_shell(
                 setattr(shell, field, value)
 
             db.flush()
-            response = OrbitalShellResponse.model_validate(shell)
+            response = OrbitalShellAdminResponse.model_validate(shell)
     except IntegrityError as exc:
         raise HTTPException(
             status_code=409,
@@ -801,7 +781,7 @@ def update_orbital_shell(
 @app.get(
     "/api/constellations/{slug}/architecture-versions/"
     "{version_id}/shells/{shell_id}/planes",
-    response_model=list[OrbitalPlaneResponse]
+    response_model=list[OrbitalPlanePublicResponse]
 )
 def get_orbital_planes(
     slug: str,
@@ -809,43 +789,17 @@ def get_orbital_planes(
     shell_id: int,
     db: Session = Depends(get_db),
 ):
-    statement = (
-        select(OrbitalShell)
-        .join(
-            ArchitectureVersion,
-            OrbitalShell.architecture_version_id == ArchitectureVersion.id,
-        )
-        .join(
-            Constellation,
-            ArchitectureVersion.constellation_id == Constellation.id,
-        )
-        .where(
-            Constellation.slug == slug,
-            ArchitectureVersion.id == version_id,
-            OrbitalShell.id == shell_id,
-        )
-        .options(selectinload(OrbitalShell.planes))
-    )
-
-    shell = db.scalar(statement)
-
-    if shell is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Orbital shell not found",
-        )
-
-    return sorted(
-        shell.planes,
-        key=lambda plane: (plane.plane_number, plane.id),
+    return read_queries.list_orbital_planes(
+        db, slug, version_id, shell_id, scope=ReadScope.PUBLIC
     )
 
 
 @app.post(
     "/api/constellations/{slug}/architecture-versions/"
     "{version_id}/shells/{shell_id}/planes",
-    response_model=OrbitalPlaneResponse,
+    response_model=OrbitalPlaneAdminResponse,
     status_code=201,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def create_orbital_plane(
     slug: str,
@@ -888,7 +842,7 @@ def create_orbital_plane(
             )
             db.add(plane)
             db.flush()
-            response = OrbitalPlaneResponse.model_validate(plane)
+            response = OrbitalPlaneAdminResponse.model_validate(plane)
     except IntegrityError as exc:
         raise HTTPException(
             status_code=409,
@@ -901,7 +855,8 @@ def create_orbital_plane(
 @app.patch(
     "/api/constellations/{slug}/architecture-versions/"
     "{version_id}/shells/{shell_id}/planes/{plane_id}",
-    response_model=OrbitalPlaneResponse,
+    response_model=OrbitalPlaneAdminResponse,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def update_orbital_plane(
     slug: str,
@@ -964,7 +919,7 @@ def update_orbital_plane(
                 setattr(plane, field, value)
 
             db.flush()
-            response = OrbitalPlaneResponse.model_validate(plane)
+            response = OrbitalPlaneAdminResponse.model_validate(plane)
     except IntegrityError as exc:
         raise HTTPException(
             status_code=409,
@@ -974,39 +929,133 @@ def update_orbital_plane(
     return response
 
 
+# --- Satellite generations ---------------------------------------------------
+#
+# A satellite generation is a spacecraft series of one constellation. It
+# is independent of architecture versions (orbital design): neither
+# references the other. There is deliberately no DELETE endpoint, in
+# line with the rest of the API; the database restricts deleting a
+# generation that satellites still reference.
+
+
+@app.get(
+    "/api/satellite-generations",
+    response_model=list[SatelliteGenerationPublicResponse],
+)
+def get_satellite_generations(
+    constellation_id: int | None = Query(default=None, gt=0),
+    db: Session = Depends(get_db),
+):
+    return read_queries.list_satellite_generations(db, constellation_id)
+
+
+@app.get(
+    "/api/satellite-generations/{generation_id}",
+    response_model=SatelliteGenerationPublicResponse,
+)
+def get_satellite_generation(
+    generation_id: int,
+    db: Session = Depends(get_db),
+):
+    return read_queries.get_satellite_generation(db, generation_id)
+
+
+@app.post(
+    "/api/satellite-generations",
+    response_model=SatelliteGenerationAdminResponse,
+    status_code=201,
+    dependencies=[Depends(require_admin_mutation)],
+)
+def create_satellite_generation(
+    data: SatelliteGenerationCreate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            response = SatelliteGenerationService(db).create_generation(
+                data
+            )
+    except read_queries.SERVICE_ERRORS as exc:
+        raise read_queries.service_http_error(exc) from exc
+
+    return response
+
+
+@app.patch(
+    "/api/satellite-generations/{generation_id}",
+    response_model=SatelliteGenerationAdminResponse,
+    dependencies=[Depends(require_admin_mutation)],
+)
+def update_satellite_generation(
+    generation_id: int,
+    data: SatelliteGenerationUpdate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            response = SatelliteGenerationService(db).update_generation(
+                generation_id,
+                data,
+            )
+    except read_queries.SERVICE_ERRORS as exc:
+        raise read_queries.service_http_error(exc) from exc
+
+    return response
+
+
+# --- Satellites --------------------------------------------------------------
+
+
 @app.get(
     "/api/satellites",
-    response_model=list[SatelliteResponse]
+    response_model=SatellitePublicPageResponse,
 )
-def get_satellites(db: Session = Depends(get_db)):
-    statement = select(Satellite).order_by(Satellite.id)
+def get_satellites(
+    page: PageRequest = Depends(page_request),
+    db: Session = Depends(get_db),
+):
+    return read_queries.list_satellites_page(db, page)
 
-    return db.scalars(statement).all()
+
+@app.patch(
+    "/api/satellites/{satellite_id}",
+    response_model=SatelliteAdminResponse,
+    dependencies=[Depends(require_admin_mutation)],
+)
+def update_satellite(
+    satellite_id: int,
+    data: SatelliteUpdate,
+    db: Session = Depends(get_db),
+):
+    try:
+        with db.begin():
+            satellite = SatelliteService(db).update_satellite(
+                satellite_id,
+                data,
+            )
+            response = SatelliteAdminResponse.model_validate(satellite)
+    except read_queries.SERVICE_ERRORS as exc:
+        raise read_queries.service_http_error(exc) from exc
+
+    return response
 
 
 @app.get(
     "/api/satellites/{satellite_id}",
-    response_model=SatelliteResponse
+    response_model=SatellitePublicResponse
 )
 def get_satellite(
     satellite_id: int,
     db: Session = Depends(get_db),
 ):
-    satellite = db.get(Satellite, satellite_id)
-
-    if satellite is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Satellite not found",
-        )
-
-    return satellite
+    return read_queries.get_satellite(db, satellite_id)
 
 
 @app.post(
     "/api/satellites/{satellite_id}/assignments",
-    response_model=SatelliteAssignmentResponse,
+    response_model=SatelliteAssignmentAdminResponse,
     status_code=201,
+    dependencies=[Depends(require_admin_mutation)],
 )
 def register_satellite_assignment(
     satellite_id: int,
@@ -1018,7 +1067,7 @@ def register_satellite_assignment(
             assignment = SatelliteAssignmentService(
                 db
             ).register_assignment(satellite_id, data)
-            response = SatelliteAssignmentResponse.model_validate(
+            response = SatelliteAssignmentAdminResponse.model_validate(
                 assignment
             )
     except AssignmentNotFoundError as exc:
@@ -1042,125 +1091,79 @@ def register_satellite_assignment(
 
 @app.get(
     "/api/satellites/{satellite_id}/assignments",
-    response_model=list[SatelliteAssignmentResponse],
+    response_model=list[SatelliteAssignmentPublicResponse],
 )
 def get_satellite_assignments(
     satellite_id: int,
     db: Session = Depends(get_db),
 ):
-    if db.get(Satellite, satellite_id) is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Satellite not found",
-        )
-
-    statement = (
-        select(SatelliteAssignment)
-        .where(
-            SatelliteAssignment.satellite_id == satellite_id
-        )
-        .order_by(
-            SatelliteAssignment.valid_from,
-            SatelliteAssignment.id,
-        )
+    return read_queries.list_satellite_assignments(
+        db, satellite_id, scope=ReadScope.PUBLIC
     )
-
-    return db.scalars(statement).all()
 
 
 @app.get(
     "/api/satellites/{satellite_id}/assignments/current",
-    response_model=SatelliteAssignmentResponse,
+    response_model=SatelliteAssignmentPublicResponse,
 )
 def get_current_satellite_assignment(
     satellite_id: int,
     db: Session = Depends(get_db),
 ):
-    if db.get(Satellite, satellite_id) is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Satellite not found",
-        )
-
-    at = datetime.now(timezone.utc)
-    statement = (
-        select(SatelliteAssignment)
-        .where(
-            SatelliteAssignment.satellite_id == satellite_id,
-            SatelliteAssignment.valid_from <= at,
-            or_(
-                SatelliteAssignment.valid_until.is_(None),
-                at < SatelliteAssignment.valid_until,
-            ),
-        )
-        .limit(1)
+    return read_queries.get_current_satellite_assignment(
+        db, satellite_id, scope=ReadScope.PUBLIC
     )
-    assignment = db.scalar(statement)
-
-    if assignment is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Current assignment not found",
-        )
-
-    return assignment
 
 
 @app.get(
     "/api/organizations",
-    response_model=list[OrganizationResponse]
+    response_model=list[OrganizationPublicResponse]
 )
 def get_organizations(db: Session = Depends(get_db)):
-    statement = select(Organization).order_by(Organization.id)
-
-    return db.scalars(statement).all()
+    return read_queries.list_organizations(db)
 
 
 @app.get(
     "/api/organizations/{organization_id}",
-    response_model=OrganizationResponse
+    response_model=OrganizationPublicResponse
 )
 def get_organization(
     organization_id: int,
     db: Session = Depends(get_db),
 ):
-    organization = db.get(Organization, organization_id)
+    return read_queries.get_organization(db, organization_id)
 
-    if organization is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Organization not found",
-        )
 
-    return organization
+@app.get(
+    "/api/stats",
+    response_model=StatsPublicResponse,
+)
+def get_stats(db: Session = Depends(get_db)):
+    """Public dashboard counts, computed with COUNT(*) in the database."""
+    return read_queries.get_public_stats(db)
 
 
 @app.get(
     "/api/sources",
-    response_model=list[SourceResponse]
+    response_model=list[SourcePublicResponse]
 )
 def get_sources(db: Session = Depends(get_db)):
-    statement = select(Source).order_by(Source.id)
-
-    return db.scalars(statement).all()
+    return read_queries.list_sources(db)
 
 
 @app.get(
     "/api/sources/{source_id}",
-    response_model=SourceResponse
+    response_model=SourcePublicResponse
 )
 def get_source(
     source_id: int,
     db: Session = Depends(get_db),
 ):
-    source = db.get(Source, source_id)
+    return read_queries.get_source(db, source_id)
 
-    if source is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Source not found",
-        )
 
-    return source
-    
-    
+# Deny-by-default: refuse to start if any mutating route is not protected
+# by require_admin_mutation or explicitly exempted (see app/auth/authorization.py).
+assert_mutation_routes_protected(app)
+# Every /api/admin read route must require an admin session.
+assert_admin_read_routes_protected(app)

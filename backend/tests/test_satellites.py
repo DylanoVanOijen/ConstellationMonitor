@@ -6,6 +6,7 @@ from app.models.satellite import Satellite
 
 
 def test_get_satellites_returns_multiple_satellites(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -32,10 +33,11 @@ def test_get_satellites_returns_multiple_satellites(
         ])
         db.commit()
 
-    response = client.get("/api/satellites")
+    response = read_client.get("/api/satellites")
 
     assert response.status_code == 200
-    assert response.json() == [
+    assert response.json()["next_cursor"] is None
+    assert response.json()["items"] == [
         {
             "id": 1,
             "norad_catalog_id": None,
@@ -44,6 +46,8 @@ def test_get_satellites_returns_multiple_satellites(
             "object_type": None,
             "launch_date": None,
             "decay_date": None,
+            "generation_id": None,
+            "generation": None,
         },
         {
             "id": 2,
@@ -53,20 +57,24 @@ def test_get_satellites_returns_multiple_satellites(
             "object_type": "payload",
             "launch_date": "1998-11-20T00:00:00",
             "decay_date": None,
+            "generation_id": None,
+            "generation": None,
         },
     ]
 
 
 def test_get_satellites_returns_empty_array(
+    read_client,
     client,
 ) -> None:
-    response = client.get("/api/satellites")
+    response = read_client.get("/api/satellites")
 
     assert response.status_code == 200
-    assert response.json() == []
+    assert response.json() == {"items": [], "next_cursor": None}
 
 
 def test_get_satellite_returns_one_satellite(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -84,7 +92,7 @@ def test_get_satellite_returns_one_satellite(
         )
         db.commit()
 
-    response = client.get("/api/satellites/1")
+    response = read_client.get("/api/satellites/1")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -95,13 +103,16 @@ def test_get_satellite_returns_one_satellite(
         "object_type": "payload",
         "launch_date": "2017-06-23T00:00:00",
         "decay_date": "2025-01-01T00:00:00",
+        "generation_id": None,
+        "generation": None,
     }
 
 
 def test_get_satellite_returns_404_for_unknown_id(
+    read_client,
     client,
 ) -> None:
-    response = client.get("/api/satellites/999")
+    response = read_client.get("/api/satellites/999")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Satellite not found"}

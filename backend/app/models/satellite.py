@@ -46,6 +46,21 @@ class Satellite(Base):
         DateTime(timezone=True)
     )
 
+    # Optional spacecraft generation. NULL means "unknown / not recorded";
+    # generations are never inferred from names or NORAD IDs.
+    generation_id: Mapped[int | None] = mapped_column(
+        ForeignKey(
+            "satellite_generations.id",
+            ondelete="RESTRICT",
+            name="fk_satellites_generation_id_satellite_generations",
+        ),
+        index=True,
+    )
+
+    generation: Mapped["SatelliteGeneration | None"] = relationship(
+        back_populates="satellites"
+    )
+
     assignments: Mapped[list["SatelliteAssignment"]] = relationship(
         back_populates="satellite"
     )

@@ -19,6 +19,15 @@ from app.models.constellation import (
 )
 
 
+@pytest.fixture
+def client(admin_client: TestClient) -> TestClient:
+    """Tests in this module exercise admin mutations as an authenticated admin.
+
+    Anonymous and non-admin access is covered in tests/test_authorization.py.
+    """
+    return admin_client
+
+
 PLANE_CHECK_NAMES = (
     "ck_orbital_planes_plane_number",
     "ck_orbital_planes_raan_deg",
@@ -134,6 +143,7 @@ def _add_plane(
 
 
 def test_get_orbital_planes_returns_multiple_planes(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -181,13 +191,13 @@ def test_get_orbital_planes_returns_multiple_planes(
         ])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/starlink/"
         "architecture-versions/1/shells/1/planes"
     )
 
     assert response.status_code == 200
-    assert response.json() == [
+    assert response.json() == read_client.expect([
         {
             "id": 1,
             "shell_id": 1,
@@ -210,10 +220,11 @@ def test_get_orbital_planes_returns_multiple_planes(
             "planned_satellite_count": 20,
             "notes": "Second plane.",
         },
-    ]
+    ])
 
 
 def test_get_orbital_planes_returns_empty_array(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -238,7 +249,7 @@ def test_get_orbital_planes_returns_empty_array(
         )
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/starlink/"
         "architecture-versions/1/shells/1/planes"
     )
@@ -248,6 +259,7 @@ def test_get_orbital_planes_returns_empty_array(
 
 
 def test_get_orbital_planes_excludes_other_shells(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -311,7 +323,7 @@ def test_get_orbital_planes_excludes_other_shells(
         ])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/starlink/"
         "architecture-versions/1/shells/1/planes"
     )
@@ -321,6 +333,7 @@ def test_get_orbital_planes_excludes_other_shells(
 
 
 def test_get_orbital_planes_returns_404_for_invalid_combinations(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -417,7 +430,7 @@ def test_get_orbital_planes_returns_404_for_invalid_combinations(
     ]
 
     for url in invalid_urls:
-        response = client.get(url)
+        response = read_client.get(url)
         assert response.status_code == 404
         assert response.json() == {"detail": "Orbital shell not found"}
 
@@ -632,7 +645,11 @@ def test_create_orbital_plane_rejects_non_finite_floats(
         _add_shell(db, version, shell_id=1, name="Primary")
         db.commit()
 
-    with TestClient(app, raise_server_exceptions=False) as no_raise_client:
+    with TestClient(
+        app,
+        raise_server_exceptions=False,
+        headers=client.headers,
+    ) as no_raise_client:
         response = no_raise_client.post(
             _planes_url(),
             content=(
@@ -780,7 +797,11 @@ def test_update_orbital_plane_rejects_non_finite_floats(
         _add_plane(db, shell, plane_id=1, plane_number=1)
         db.commit()
 
-    with TestClient(app, raise_server_exceptions=False) as no_raise_client:
+    with TestClient(
+        app,
+        raise_server_exceptions=False,
+        headers=client.headers,
+    ) as no_raise_client:
         response = no_raise_client.patch(
             _plane_url(1),
             content=(
@@ -1061,7 +1082,8 @@ def test_create_orbital_plane_returns_404_for_unknown_shell(
     assert response.json() == {"detail": "Orbital shell not found"}
 
 
-def test_get_orbital_planes_still_returns_draft_and_non_draft_versions(
+def test_get_orbital_planes_of_draft_are_admin_only_and_of_non_draft_public(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -1084,9 +1106,15 @@ def test_get_orbital_planes_still_returns_draft_and_non_draft_versions(
         )
         db.commit()
 
-    draft_response = client.get(_planes_url())
-    assert draft_response.status_code == 200
-    assert draft_response.json()[0]["plane_number"] == 1
+    draft_response = read_client.get(_planes_url())
+    if read_client.api == "public":
+        # Planes of a draft version are admin-only (Phase 3.3E.9.4) and
+        # answer exactly like a shell that does not exist.
+        assert draft_response.status_code == 404
+        assert draft_response.json() == {"detail": "Orbital shell not found"}
+    else:
+        assert draft_response.status_code == 200
+        assert draft_response.json()[0]["plane_number"] == 1
 
     with test_database() as db:
         version = db.get(ArchitectureVersion, 1)
@@ -1094,7 +1122,7 @@ def test_get_orbital_planes_still_returns_draft_and_non_draft_versions(
         version.status = "planned"
         db.commit()
 
-    non_draft_response = client.get(_planes_url())
+    non_draft_response = read_client.get(_planes_url())
     assert non_draft_response.status_code == 200
     assert non_draft_response.json()[0]["plane_number"] == 1
 

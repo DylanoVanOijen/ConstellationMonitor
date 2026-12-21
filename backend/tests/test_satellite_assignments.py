@@ -32,7 +32,8 @@ from app.models.satellite import SatelliteConstellationMembership
 from app.models.source import Source
 from app.schemas.satellite_assignment import (
     SatelliteAssignmentCreate,
-    SatelliteAssignmentResponse,
+    SatelliteAssignmentAdminResponse,
+    SatelliteAssignmentPublicResponse,
 )
 from app.services.satellite_assignment_service import (
     AssignmentConflictError,
@@ -77,14 +78,15 @@ def postgres_assignment_database():
 
 
 @pytest.fixture
-def assignment_api_client(postgres_assignment_database):
+def assignment_api_client(postgres_assignment_database, authenticate_admin):
     def override_get_db():
         with postgres_assignment_database() as db:
             yield db
 
     app.dependency_overrides[get_db] = override_get_db
+    headers = authenticate_admin(postgres_assignment_database)
 
-    with TestClient(app) as client:
+    with TestClient(app, headers=headers) as client:
         yield client
 
     app.dependency_overrides.pop(get_db, None)
@@ -297,7 +299,8 @@ def test_service_registers_first_shell_only_assignment(
         assert assignment.plane_id is None
         assert assignment.certainty == "confirmed"
         assert assignment.status == "historical"
-        SatelliteAssignmentResponse.model_validate(assignment)
+        SatelliteAssignmentPublicResponse.model_validate(assignment)
+        SatelliteAssignmentAdminResponse.model_validate(assignment)
 
 
 def test_service_registers_assignment_with_valid_plane(

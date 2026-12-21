@@ -12,7 +12,9 @@ from app.models.satellite import (
     SatelliteConstellationMembership,
     TLERecord,
 )
+from app.models.satellite_generation import SatelliteGeneration
 from app.models.source import Source
+from app.models.user import User, UserRole, UserSession
 
 
 __all__ = [
@@ -25,6 +27,10 @@ __all__ = [
     "Satellite",
     "SatelliteAssignment",
     "SatelliteConstellationMembership",
+    "SatelliteGeneration",
     "Source",
     "TLERecord",
+    "User",
+    "UserRole",
+    "UserSession",
 ]

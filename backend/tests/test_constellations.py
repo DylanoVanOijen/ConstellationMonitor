@@ -1,6 +1,7 @@
 from datetime import datetime
 
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -13,6 +14,15 @@ from app.models.constellation import (
     OrbitalPlane,
     OrbitalShell,
 )
+
+
+@pytest.fixture
+def client(admin_client: TestClient) -> TestClient:
+    """Tests in this module exercise admin mutations as an authenticated admin.
+
+    Anonymous and non-admin access is covered in tests/test_authorization.py.
+    """
+    return admin_client
 
 
 def _add_constellation_for_architecture_test(
@@ -217,6 +227,7 @@ def test_architecture_version_valid_period_constraint_rejects_invalid_periods(
 
 
 def test_get_constellations_returns_expected_fields_and_categories(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -247,7 +258,7 @@ def test_get_constellations_returns_expected_fields_and_categories(
         ])
         db.commit()
 
-    response = client.get("/api/constellations")
+    response = read_client.get("/api/constellations")
 
     assert response.status_code == 200
     assert response.json() == [
@@ -281,15 +292,17 @@ def test_get_constellations_returns_expected_fields_and_categories(
 
 
 def test_get_constellations_returns_empty_list(
+    read_client,
     client,
 ) -> None:
-    response = client.get("/api/constellations")
+    response = read_client.get("/api/constellations")
 
     assert response.status_code == 200
     assert response.json() == []
 
 
 def test_get_constellation_returns_expected_fields_and_category(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -312,7 +325,7 @@ def test_get_constellation_returns_expected_fields_and_category(
         ])
         db.commit()
 
-    response = client.get("/api/constellations/gps")
+    response = read_client.get("/api/constellations/gps")
 
     assert response.status_code == 200
     assert response.json() == {
@@ -331,18 +344,20 @@ def test_get_constellation_returns_expected_fields_and_category(
 
 
 def test_get_constellation_returns_404_for_unknown_slug(
+    read_client,
     client,
 ) -> None:
-    response = client.get("/api/constellations/unknown")
+    response = read_client.get("/api/constellations/unknown")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Constellation not found"}
 
 
 def test_get_constellation_returns_404_for_invalid_slug(
+    read_client,
     client,
 ) -> None:
-    response = client.get("/api/constellations/invalid%20slug")
+    response = read_client.get("/api/constellations/invalid%20slug")
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Constellation not found"}
@@ -363,6 +378,7 @@ def test_get_constellation_empty_slug_redirects_to_collection(
 
 
 def test_get_architecture_versions_returns_one_version(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -395,12 +411,12 @@ def test_get_architecture_versions_returns_one_version(
         ])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/starlink/architecture-versions"
     )
 
     assert response.status_code == 200
-    assert response.json() == [
+    assert response.json() == read_client.expect([
         {
             "id": 1,
             "name": "Initial architecture",
@@ -409,10 +425,11 @@ def test_get_architecture_versions_returns_one_version(
             "valid_until": None,
             "notes": "Initial announced architecture.",
         }
-    ]
+    ])
 
 
 def test_get_architecture_versions_returns_only_requested_constellation(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -481,12 +498,11 @@ def test_get_architecture_versions_returns_only_requested_constellation(
         ])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/gps/architecture-versions"
     )
 
-    assert response.status_code == 200
-    assert response.json() == [
+    expected = [
         {
             "id": 1,
             "name": "GPS III",
@@ -512,9 +528,16 @@ def test_get_architecture_versions_returns_only_requested_constellation(
             "notes": None,
         },
     ]
+    if read_client.api == "public":
+        # Draft versions are admin-only (Phase 3.3E.9.4).
+        expected = [v for v in expected if v["status"] != "draft"]
+
+    assert response.status_code == 200
+    assert response.json() == read_client.expect(expected)
 
 
 def test_get_architecture_versions_returns_empty_array(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -537,7 +560,7 @@ def test_get_architecture_versions_returns_empty_array(
         ])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/gps/architecture-versions"
     )
 
@@ -546,9 +569,10 @@ def test_get_architecture_versions_returns_empty_array(
 
 
 def test_get_architecture_versions_returns_404_for_unknown_slug(
+    read_client,
     client,
 ) -> None:
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/unknown/architecture-versions"
     )
 
@@ -712,9 +736,15 @@ def test_create_architecture_version_rolls_back_on_integrity_error(
         assert db.query(ArchitectureVersion).count() == 0
 
 
+@pytest.mark.parametrize(
+    "status",
+    ["draft", "announced", "planned", "operational", "superseded"],
+)
 def test_get_specific_architecture_version(
+    read_client,
     client,
     test_database: sessionmaker,
+    status: str,
 ) -> None:
     with test_database() as db:
         constellation = _add_constellation_for_architecture_test(db)
@@ -722,7 +752,7 @@ def test_get_specific_architecture_version(
             id=1,
             constellation=constellation,
             name="Initial architecture",
-            status="draft",
+            status=status,
             valid_from=None,
             valid_until=None,
             notes=None,
@@ -730,26 +760,40 @@ def test_get_specific_architecture_version(
         db.add(version)
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/test-constellation/"
         "architecture-versions/1"
     )
 
+    if read_client.api == "public" and status == "draft":
+        # A draft is admin-only and answers exactly like a missing
+        # version (Phase 3.3E.9.4).
+        missing = read_client.get(
+            "/api/constellations/test-constellation/"
+            "architecture-versions/999"
+        )
+        assert response.status_code == missing.status_code == 404
+        assert response.json() == missing.json() == {
+            "detail": "Architecture version not found"
+        }
+        return
+
     assert response.status_code == 200
-    assert response.json() == {
+    assert response.json() == read_client.expect({
         "id": 1,
         "name": "Initial architecture",
-        "status": "draft",
+        "status": status,
         "valid_from": None,
         "valid_until": None,
         "notes": None,
-    }
+    })
 
 
 def test_get_specific_architecture_version_returns_404_for_unknown_constellation(
+    read_client,
     client,
 ) -> None:
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/unknown/"
         "architecture-versions/1"
     )
@@ -761,6 +805,7 @@ def test_get_specific_architecture_version_returns_404_for_unknown_constellation
 
 
 def test_get_specific_architecture_version_returns_404_for_unknown_version(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -768,7 +813,7 @@ def test_get_specific_architecture_version_returns_404_for_unknown_version(
         _add_constellation_for_architecture_test(db)
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/test-constellation/"
         "architecture-versions/999"
     )
@@ -780,6 +825,7 @@ def test_get_specific_architecture_version_returns_404_for_unknown_version(
 
 
 def test_get_specific_architecture_version_returns_404_for_other_constellation(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -807,7 +853,7 @@ def test_get_specific_architecture_version_returns_404_for_other_constellation(
         ])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/test-constellation/"
         "architecture-versions/1"
     )
@@ -1573,6 +1619,7 @@ def test_update_architecture_version_status_preserves_relations(
 
 
 def test_get_orbital_shells_returns_all_shells_for_requested_version(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -1661,13 +1708,13 @@ def test_get_orbital_shells_returns_all_shells_for_requested_version(
         ])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/starlink/"
         "architecture-versions/1/shells"
     )
 
     assert response.status_code == 200
-    assert response.json() == [
+    assert response.json() == read_client.expect([
         {
             "id": 1,
             "architecture_version_id": 1,
@@ -1698,10 +1745,11 @@ def test_get_orbital_shells_returns_all_shells_for_requested_version(
             "mean_anomaly_spacing_deg": None,
             "notes": "Polar shell.",
         },
-    ]
+    ])
 
 
 def test_get_orbital_shells_returns_empty_array(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -1731,7 +1779,7 @@ def test_get_orbital_shells_returns_empty_array(
         db.add_all([category, constellation, version])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/gps/architecture-versions/1/shells"
     )
 
@@ -1740,9 +1788,10 @@ def test_get_orbital_shells_returns_empty_array(
 
 
 def test_get_orbital_shells_returns_404_for_unknown_constellation(
+    read_client,
     client,
 ) -> None:
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/unknown/"
         "architecture-versions/1/shells"
     )
@@ -1754,6 +1803,7 @@ def test_get_orbital_shells_returns_404_for_unknown_constellation(
 
 
 def test_get_constellation_categories_returns_sorted_categories(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -1772,7 +1822,7 @@ def test_get_constellation_categories_returns_sorted_categories(
         ])
         db.commit()
 
-    response = client.get("/api/constellation-categories")
+    response = read_client.get("/api/constellation-categories")
 
     assert response.status_code == 200
     assert response.json() == [
@@ -1790,9 +1840,10 @@ def test_get_constellation_categories_returns_sorted_categories(
 
 
 def test_get_constellation_categories_returns_empty_list(
+    read_client,
     client,
 ) -> None:
-    response = client.get("/api/constellation-categories")
+    response = read_client.get("/api/constellation-categories")
 
     assert response.status_code == 200
     assert response.json() == []
@@ -2288,6 +2339,7 @@ def test_update_constellation_does_not_change_architecture(
 
 
 def test_get_orbital_shells_returns_404_for_unknown_version(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -2310,7 +2362,7 @@ def test_get_orbital_shells_returns_404_for_unknown_version(
         ])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/gps/architecture-versions/999/shells"
     )
 
@@ -2321,6 +2373,7 @@ def test_get_orbital_shells_returns_404_for_unknown_version(
 
 
 def test_get_orbital_shells_returns_404_for_wrong_constellation(
+    read_client,
     client,
     test_database: sessionmaker,
 ) -> None:
@@ -2362,7 +2415,7 @@ def test_get_orbital_shells_returns_404_for_wrong_constellation(
         ])
         db.commit()
 
-    response = client.get(
+    response = read_client.get(
         "/api/constellations/gps/architecture-versions/1/shells"
     )
 
