@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { ApiError, api } from "@/lib/api";
+import { adminApi, api, ApiError } from "@/lib/api";
 import type {
-  ArchitectureVersion,
+  AdminArchitectureVersion,
   Constellation,
   OrbitalShellCreate,
 } from "@/types/api";
@@ -113,7 +113,7 @@ export default function ShellCreateForm({
   const [constellation, setConstellation] = useState<Constellation | null>(
     null
   );
-  const [version, setVersion] = useState<ArchitectureVersion | null>(null);
+  const [version, setVersion] = useState<AdminArchitectureVersion | null>(null);
   const [form, setForm] = useState<FormValues>(emptyForm);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [apiError, setApiError] = useState<string | null>(null);
@@ -139,8 +139,8 @@ export default function ShellCreateForm({
 
       try {
         const [constellationData, versionsData] = await Promise.all([
-          api.getConstellation(slug),
-          api.getArchitectureVersions(slug),
+          adminApi.getConstellation(slug),
+          adminApi.getArchitectureVersions(slug),
         ]);
 
         const foundVersion = versionsData.find(

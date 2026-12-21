@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { api } from "@/lib/api";
+import { adminApi } from "@/lib/api";
 import type { Constellation } from "@/types/api";
 
 export default function ConstellationsList() {
@@ -14,7 +14,7 @@ export default function ConstellationsList() {
   useEffect(() => {
     async function loadConstellations() {
       try {
-        const data = await api.getConstellations();
+        const data = await adminApi.getConstellations();
         setConstellations(data);
       } catch (err) {
         setError(

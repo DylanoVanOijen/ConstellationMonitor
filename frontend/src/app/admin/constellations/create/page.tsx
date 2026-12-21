@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
-import { ApiError, api } from "@/lib/api";
+import { adminApi, api, ApiError } from "@/lib/api";
 import type {
   ConstellationCategory,
   ConstellationCreate,
@@ -42,7 +42,7 @@ export default function CreateConstellation() {
   useEffect(() => {
     async function loadCategories() {
       try {
-        const data = await api.getConstellationCategories();
+        const data = await adminApi.getConstellationCategories();
         setCategories(data);
       } catch (err) {
         setCategoriesError(

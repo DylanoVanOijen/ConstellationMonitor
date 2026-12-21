@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { ApiError, api } from "@/lib/api";
-import type { ArchitectureVersion, Constellation, OrbitalShell } from "@/types/api";
+import { adminApi, ApiError } from "@/lib/api";
+import type { AdminArchitectureVersion, AdminOrbitalShell, Constellation } from "@/types/api";
 
 interface ShellListProps {
   slug: string;
@@ -18,8 +18,8 @@ export default function ShellList({
   const [constellation, setConstellation] = useState<Constellation | null>(
     null
   );
-  const [version, setVersion] = useState<ArchitectureVersion | null>(null);
-  const [shells, setShells] = useState<OrbitalShell[]>([]);
+  const [version, setVersion] = useState<AdminArchitectureVersion | null>(null);
+  const [shells, setShells] = useState<AdminOrbitalShell[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -33,9 +33,9 @@ export default function ShellList({
 
       try {
         const [constellationData, versionsData, shellsData] = await Promise.all([
-          api.getConstellation(slug),
-          api.getArchitectureVersions(slug),
-          api.getOrbitalShells(slug, versionId),
+          adminApi.getConstellation(slug),
+          adminApi.getArchitectureVersions(slug),
+          adminApi.getOrbitalShells(slug, versionId),
         ]);
         setConstellation(constellationData);
         const found = versionsData.find((v) => v.id === versionId);

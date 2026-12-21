@@ -3,13 +3,13 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { ApiError, api } from "@/lib/api";
+import { adminApi, api, ApiError } from "@/lib/api";
 import type {
-  ArchitectureVersion,
+  AdminArchitectureVersion,
+  AdminOrbitalPlane,
+  AdminOrbitalShell,
   Constellation,
-  OrbitalPlane,
   OrbitalPlaneUpdate,
-  OrbitalShell,
 } from "@/types/api";
 
 interface PlaneDetailPageProps {
@@ -48,7 +48,7 @@ const emptyForm: FormValues = {
   notes: "",
 };
 
-function toFormValues(plane: OrbitalPlane): FormValues {
+function toFormValues(plane: AdminOrbitalPlane): FormValues {
   return {
     plane_number: String(plane.plane_number),
     raan_deg: plane.raan_deg === null ? "" : String(plane.raan_deg),
@@ -128,9 +128,9 @@ export default function PlaneDetailPage({
   const [constellation, setConstellation] = useState<Constellation | null>(
     null
   );
-  const [version, setVersion] = useState<ArchitectureVersion | null>(null);
-  const [shell, setShell] = useState<OrbitalShell | null>(null);
-  const [plane, setPlane] = useState<OrbitalPlane | null>(null);
+  const [version, setVersion] = useState<AdminArchitectureVersion | null>(null);
+  const [shell, setShell] = useState<AdminOrbitalShell | null>(null);
+  const [plane, setPlane] = useState<AdminOrbitalPlane | null>(null);
   const [form, setForm] = useState<FormValues>(emptyForm);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [apiError, setApiError] = useState<string | null>(null);
@@ -162,10 +162,10 @@ export default function PlaneDetailPage({
       try {
         const [constellationData, versionsData, shellsData, planesData] =
           await Promise.all([
-            api.getConstellation(slug),
-            api.getArchitectureVersions(slug),
-            api.getOrbitalShells(slug, versionId),
-            api.getOrbitalPlanes(slug, versionId, shellId),
+            adminApi.getConstellation(slug),
+            adminApi.getArchitectureVersions(slug),
+            adminApi.getOrbitalShells(slug, versionId),
+            adminApi.getOrbitalPlanes(slug, versionId, shellId),
           ]);
 
         const foundVersion = versionsData.find((item) => item.id === versionId);

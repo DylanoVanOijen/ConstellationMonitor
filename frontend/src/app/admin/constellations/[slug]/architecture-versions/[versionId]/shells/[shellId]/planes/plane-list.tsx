@@ -3,12 +3,12 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { ApiError, api } from "@/lib/api";
+import { adminApi, ApiError } from "@/lib/api";
 import type {
-  ArchitectureVersion,
+  AdminArchitectureVersion,
+  AdminOrbitalPlane,
+  AdminOrbitalShell,
   Constellation,
-  OrbitalPlane,
-  OrbitalShell,
 } from "@/types/api";
 
 interface PlaneListProps {
@@ -58,9 +58,9 @@ export default function PlaneList({
   const [constellation, setConstellation] = useState<Constellation | null>(
     null
   );
-  const [version, setVersion] = useState<ArchitectureVersion | null>(null);
-  const [shell, setShell] = useState<OrbitalShell | null>(null);
-  const [planes, setPlanes] = useState<OrbitalPlane[]>([]);
+  const [version, setVersion] = useState<AdminArchitectureVersion | null>(null);
+  const [shell, setShell] = useState<AdminOrbitalShell | null>(null);
+  const [planes, setPlanes] = useState<AdminOrbitalPlane[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -81,10 +81,10 @@ export default function PlaneList({
       try {
         const [constellationData, versionsData, shellsData, planesData] =
           await Promise.all([
-            api.getConstellation(slug),
-            api.getArchitectureVersions(slug),
-            api.getOrbitalShells(slug, versionId),
-            api.getOrbitalPlanes(slug, versionId, shellId),
+            adminApi.getConstellation(slug),
+            adminApi.getArchitectureVersions(slug),
+            adminApi.getOrbitalShells(slug, versionId),
+            adminApi.getOrbitalPlanes(slug, versionId, shellId),
           ]);
 
         const foundVersion = versionsData.find((item) => item.id === versionId);

@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 
-import { ApiError, api } from "@/lib/api";
+import { adminApi, api, ApiError } from "@/lib/api";
 import type {
   ArchitectureVersionCreate,
   Constellation,
@@ -48,7 +48,7 @@ export default function CreateArchitectureVersion({ slug }: { slug: string }) {
   useEffect(() => {
     async function loadConstellation() {
       try {
-        const constellationData = await api.getConstellation(slug);
+        const constellationData = await adminApi.getConstellation(slug);
         setConstellation(constellationData);
       } catch (err) {
         if (err instanceof ApiError && err.status === 404) {

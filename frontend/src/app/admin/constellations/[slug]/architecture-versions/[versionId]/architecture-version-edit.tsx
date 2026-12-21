@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { ApiError, api } from "@/lib/api";
+import { adminApi, api, ApiError } from "@/lib/api";
 import type {
-  ArchitectureVersion,
+  AdminArchitectureVersion,
   ArchitectureVersionUpdate,
   Constellation,
 } from "@/types/api";
@@ -51,7 +51,7 @@ export default function ArchitectureVersionEdit({
   const [constellation, setConstellation] = useState<Constellation | null>(
     null
   );
-  const [version, setVersion] = useState<ArchitectureVersion | null>(null);
+  const [version, setVersion] = useState<AdminArchitectureVersion | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -76,10 +76,10 @@ export default function ArchitectureVersionEdit({
       }
 
       try {
-        const constellationData = await api.getConstellation(slug);
+        const constellationData = await adminApi.getConstellation(slug);
         setConstellation(constellationData);
 
-        const versionsResponse = await api.getArchitectureVersions(slug);
+        const versionsResponse = await adminApi.getArchitectureVersions(slug);
         const found = versionsResponse.find((v) => v.id === versionId);
         if (found) {
           setVersion(found);
@@ -168,7 +168,7 @@ export default function ArchitectureVersionEdit({
       await api.updateArchitectureVersion(slug, version.id, payload);
       setSuccess("Architecture version updated successfully.");
 
-      const versionsResponse = await api.getArchitectureVersions(slug);
+      const versionsResponse = await adminApi.getArchitectureVersions(slug);
       const updated = versionsResponse.find((v) => v.id === version.id);
       if (updated) {
         setVersion(updated);

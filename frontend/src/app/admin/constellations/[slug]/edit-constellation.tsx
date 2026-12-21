@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { ApiError, api } from "@/lib/api";
+import { adminApi, api, ApiError } from "@/lib/api";
 import type { Constellation } from "@/types/api";
 
 interface FormValues {
@@ -50,7 +50,7 @@ export default function EditConstellation({
       }
 
       try {
-        const data = await api.getConstellation(slug);
+        const data = await adminApi.getConstellation(slug);
         setConstellation(data);
         setForm({
           operator: data.operator ?? "",
@@ -130,7 +130,7 @@ export default function EditConstellation({
       await api.updateConstellation(slug, payload);
       setSuccess("Constellation updated successfully.");
 
-      const updated = await api.getConstellation(slug);
+      const updated = await adminApi.getConstellation(slug);
       setConstellation(updated);
       setForm({
         operator: updated.operator ?? "",

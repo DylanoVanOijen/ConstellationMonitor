@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { api } from "@/lib/api";
+import { adminApi } from "@/lib/api";
 import type {
-  ArchitectureVersion,
+  AdminArchitectureVersion,
+  AdminOrbitalShell,
   Constellation,
-  OrbitalShell,
 } from "@/types/api";
 
 function getErrorMessage(error: unknown): string {
@@ -25,13 +25,13 @@ function selectionClassName(isSelected: boolean): string {
 
 export default function OrbitalPlanesEntry() {
   const [constellations, setConstellations] = useState<Constellation[]>([]);
-  const [versions, setVersions] = useState<ArchitectureVersion[]>([]);
-  const [shells, setShells] = useState<OrbitalShell[]>([]);
+  const [versions, setVersions] = useState<AdminArchitectureVersion[]>([]);
+  const [shells, setShells] = useState<AdminOrbitalShell[]>([]);
   const [selectedConstellation, setSelectedConstellation] =
     useState<Constellation | null>(null);
   const [selectedVersion, setSelectedVersion] =
-    useState<ArchitectureVersion | null>(null);
-  const [selectedShell, setSelectedShell] = useState<OrbitalShell | null>(null);
+    useState<AdminArchitectureVersion | null>(null);
+  const [selectedShell, setSelectedShell] = useState<AdminOrbitalShell | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isLoadingVersions, setIsLoadingVersions] = useState(false);
   const [isLoadingShells, setIsLoadingShells] = useState(false);
@@ -42,7 +42,7 @@ export default function OrbitalPlanesEntry() {
   useEffect(() => {
     async function loadConstellations() {
       try {
-        const data = await api.getConstellations();
+        const data = await adminApi.getConstellations();
         setConstellations(data);
       } catch (err) {
         setError(getErrorMessage(err));
@@ -65,7 +65,7 @@ export default function OrbitalPlanesEntry() {
     setIsLoadingVersions(true);
 
     try {
-      const data = await api.getArchitectureVersions(constellation.slug);
+      const data = await adminApi.getArchitectureVersions(constellation.slug);
       setVersions(data);
     } catch (err) {
       setVersionsError(getErrorMessage(err));
@@ -74,7 +74,7 @@ export default function OrbitalPlanesEntry() {
     }
   };
 
-  const handleVersionSelect = async (version: ArchitectureVersion) => {
+  const handleVersionSelect = async (version: AdminArchitectureVersion) => {
     if (!selectedConstellation) return;
 
     setSelectedVersion(version);
@@ -84,7 +84,7 @@ export default function OrbitalPlanesEntry() {
     setIsLoadingShells(true);
 
     try {
-      const data = await api.getOrbitalShells(
+      const data = await adminApi.getOrbitalShells(
         selectedConstellation.slug,
         version.id
       );
@@ -96,7 +96,7 @@ export default function OrbitalPlanesEntry() {
     }
   };
 
-  const handleShellSelect = (shell: OrbitalShell) => {
+  const handleShellSelect = (shell: AdminOrbitalShell) => {
     setSelectedShell(shell);
   };
 

@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { ApiError, api } from "@/lib/api";
+import { adminApi, ApiError } from "@/lib/api";
 import type {
-  ArchitectureVersion,
+  AdminArchitectureVersion,
   Constellation,
 } from "@/types/api";
 
@@ -35,7 +35,7 @@ export default function ArchitectureVersionList({
   const [constellation, setConstellation] = useState<Constellation | null>(
     null
   );
-  const [versions, setVersions] = useState<ArchitectureVersion[]>([]);
+  const [versions, setVersions] = useState<AdminArchitectureVersion[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [constellationError, setConstellationError] = useState<
     string | null
@@ -46,8 +46,8 @@ export default function ArchitectureVersionList({
     async function loadData() {
       try {
         const [constellationData, versionsData] = await Promise.all([
-          api.getConstellation(slug),
-          api.getArchitectureVersions(slug),
+          adminApi.getConstellation(slug),
+          adminApi.getArchitectureVersions(slug),
         ]);
         setConstellation(constellationData);
         setVersions(versionsData);
@@ -62,7 +62,7 @@ export default function ArchitectureVersionList({
           );
         }
         try {
-          const versionsData = await api.getArchitectureVersions(slug);
+          const versionsData = await adminApi.getArchitectureVersions(slug);
           setVersions(versionsData);
         } catch (verErr) {
           setVersionsError(

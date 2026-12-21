@@ -4,11 +4,12 @@ import Link from "next/link";
 import { Fragment, useEffect, useState } from "react";
 
 import { ApiError, api } from "@/lib/api";
+import { isPublicArchitectureVersion } from "@/lib/visibility";
 import type {
-  ArchitectureVersion,
   Constellation,
-  OrbitalPlane,
-  OrbitalShell,
+  PublicArchitectureVersion,
+  PublicOrbitalPlane,
+  PublicOrbitalShell,
 } from "@/types/api";
 
 interface ConstellationDetailProps {
@@ -37,7 +38,7 @@ function OrbitalPlaneList({
   versionId,
   shellId,
 }: OrbitalPlaneListProps) {
-  const [planes, setPlanes] = useState<OrbitalPlane[]>([]);
+  const [planes, setPlanes] = useState<PublicOrbitalPlane[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -111,9 +112,6 @@ function OrbitalPlaneList({
             <th scope="col" className="px-4 py-3 font-medium">
               Planned satellite count
             </th>
-            <th scope="col" className="px-4 py-3 font-medium">
-              Notes
-            </th>
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-800">
@@ -131,9 +129,6 @@ function OrbitalPlaneList({
               <td className="whitespace-nowrap px-4 py-3 text-slate-300">
                 {displayValue(plane.planned_satellite_count)}
               </td>
-              <td className="min-w-56 px-4 py-3 text-slate-300">
-                {displayValue(plane.notes)}
-              </td>
             </tr>
           ))}
         </tbody>
@@ -146,7 +141,7 @@ function OrbitalShellList({
   slug,
   versionId,
 }: OrbitalShellListProps) {
-  const [shells, setShells] = useState<OrbitalShell[]>([]);
+  const [shells, setShells] = useState<PublicOrbitalShell[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [allPlanesExpanded, setAllPlanesExpanded] = useState(true);
@@ -262,9 +257,6 @@ function OrbitalShellList({
               <th scope="col" className="px-4 py-3 font-medium">
                 Mean anomaly spacing (degrees)
               </th>
-              <th scope="col" className="px-4 py-3 font-medium">
-                Notes
-              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800">
@@ -309,14 +301,11 @@ function OrbitalShellList({
                   <td className="whitespace-nowrap px-4 py-3 text-slate-300">
                     {displayValue(shell.mean_anomaly_spacing_deg)}
                   </td>
-                  <td className="min-w-56 px-4 py-3 text-slate-300">
-                    {displayValue(shell.notes)}
-                  </td>
                 </tr>
                 {allPlanesExpanded && (
                   <tr>
                     <td
-                      colSpan={11}
+                      colSpan={10}
                       className="border-t border-slate-800 bg-slate-950/70"
                     >
                       <OrbitalPlaneList
@@ -345,7 +334,7 @@ export default function ConstellationDetail({
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
   const [architectureVersions, setArchitectureVersions] =
-    useState<ArchitectureVersion[]>([]);
+    useState<PublicArchitectureVersion[]>([]);
   const [isArchitectureLoading, setIsArchitectureLoading] =
     useState(true);
   const [architectureError, setArchitectureError] =
@@ -384,7 +373,9 @@ export default function ConstellationDetail({
     async function loadArchitectureVersions() {
       try {
         const data = await api.getArchitectureVersions(slug);
-        setArchitectureVersions(data);
+        // Defence in depth: the public API never returns drafts, and
+        // the default selection below must never be one.
+        setArchitectureVersions(data.filter(isPublicArchitectureVersion));
       } catch (err) {
         setArchitectureError(
           err instanceof Error
@@ -554,12 +545,6 @@ export default function ConstellationDetail({
                             >
                               Valid until
                             </th>
-                            <th
-                              scope="col"
-                              className="px-4 py-3 font-medium"
-                            >
-                              Notes
-                            </th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800">
@@ -601,9 +586,6 @@ export default function ConstellationDetail({
                                 </td>
                                 <td className="whitespace-nowrap px-4 py-3 text-slate-300">
                                   {displayValue(version.valid_until)}
-                                </td>
-                                <td className="min-w-72 px-4 py-3 text-slate-300">
-                                  {displayValue(version.notes)}
                                 </td>
                               </tr>
                             );

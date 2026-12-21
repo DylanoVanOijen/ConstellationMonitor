@@ -3,11 +3,11 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { ApiError, api } from "@/lib/api";
+import { adminApi, api, ApiError } from "@/lib/api";
 import type {
-  ArchitectureVersion,
+  AdminArchitectureVersion,
+  AdminOrbitalShell,
   Constellation,
-  OrbitalShell,
   OrbitalShellUpdate,
 } from "@/types/api";
 
@@ -59,7 +59,7 @@ const emptyForm: FormValues = {
   notes: "",
 };
 
-function toFormValues(shell: OrbitalShell): FormValues {
+function toFormValues(shell: AdminOrbitalShell): FormValues {
   return {
     name: shell.name,
     altitude_km:
@@ -158,8 +158,8 @@ export default function ShellDetailPage({
   const [constellation, setConstellation] = useState<Constellation | null>(
     null
   );
-  const [version, setVersion] = useState<ArchitectureVersion | null>(null);
-  const [shell, setShell] = useState<OrbitalShell | null>(null);
+  const [version, setVersion] = useState<AdminArchitectureVersion | null>(null);
+  const [shell, setShell] = useState<AdminOrbitalShell | null>(null);
   const [form, setForm] = useState<FormValues>(emptyForm);
   const [errors, setErrors] = useState<FieldErrors>({});
   const [apiError, setApiError] = useState<string | null>(null);
@@ -186,9 +186,9 @@ export default function ShellDetailPage({
 
       try {
         const [constellationData, versionsData, shellsData] = await Promise.all([
-          api.getConstellation(slug),
-          api.getArchitectureVersions(slug),
-          api.getOrbitalShells(slug, versionId),
+          adminApi.getConstellation(slug),
+          adminApi.getArchitectureVersions(slug),
+          adminApi.getOrbitalShells(slug, versionId),
         ]);
 
         const foundVersion = versionsData.find(

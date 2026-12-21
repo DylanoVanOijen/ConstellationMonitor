@@ -1,26 +1,74 @@
 "use client";
 
+import { Suspense } from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+import { ADMIN_LOGIN_PATH } from "@/lib/admin-redirect";
+
+import {
+  AdminSessionGate,
+  AdminSessionProvider,
+  AdminUserMenu,
+} from "./admin-session";
 
 export default function AdminLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  // usePathname() is request data; with Cache Components it must be read
+  // inside a Suspense boundary. The fallback shows no admin content.
+  return (
+    <Suspense
+      fallback={
+        <div className="flex flex-1 items-center justify-center bg-slate-950 p-8">
+          <p className="text-sm text-slate-400">Laden…</p>
+        </div>
+      }
+    >
+      <AdminFrame>{children}</AdminFrame>
+    </Suspense>
+  );
+}
+
+function AdminFrame({ children }: { children: React.ReactNode }) {
+  const pathname = usePathname();
+
+  return (
+    <AdminSessionProvider>
+      {pathname === ADMIN_LOGIN_PATH ? (
+        <div className="flex flex-col flex-1 bg-slate-950 text-slate-100 min-h-0">
+          {children}
+        </div>
+      ) : (
+        <AdminSessionGate>
+          <AdminShell>{children}</AdminShell>
+        </AdminSessionGate>
+      )}
+    </AdminSessionProvider>
+  );
+}
+
+function AdminShell({ children }: { children: React.ReactNode }) {
   const navItems = [
     { href: "/admin/constellations", label: "Constellations" },
     { href: "/admin/architecture-versions", label: "Architecture Versions" },
     { href: "/admin/orbital-shells", label: "Orbital Shells" },
     { href: "/admin/orbital-planes", label: "Orbital Planes" },
+    { href: "/admin/satellite-generations", label: "Satellite Generations" },
   ];
 
   return (
     <div className="flex flex-col flex-1 bg-slate-950 text-slate-100 min-h-0">
-      <header className="border-b border-slate-800 bg-slate-900/80 px-6 py-4">
-        <h1 className="text-xl font-semibold text-cyan-300">
-          Constellation Monitor — Admin
-        </h1>
-        <p className="text-xs text-slate-500 mt-1">Beheeromgeving</p>
+      <header className="flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-6 py-4">
+        <div>
+          <h1 className="text-xl font-semibold text-cyan-300">
+            Constellation Monitor — Admin
+          </h1>
+          <p className="text-xs text-slate-500 mt-1">Beheeromgeving</p>
+        </div>
+        <AdminUserMenu />
       </header>
       <div className="flex flex-1 overflow-hidden min-h-0">
         <aside className="w-64 bg-slate-900 border-r border-slate-800 flex-shrink-0">

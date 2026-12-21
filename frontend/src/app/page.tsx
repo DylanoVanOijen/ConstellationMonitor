@@ -4,18 +4,13 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { api } from "@/lib/api";
-import type {
-  Constellation,
-  Organization,
-  Satellite,
-  Source,
-} from "@/types/api";
+import type { Constellation, PublicStats } from "@/types/api";
 
 interface DashboardData {
+  /** The constellation table. */
   constellations: Constellation[];
-  satellites: Satellite[];
-  organizations: Organization[];
-  sources: Source[];
+  /** Counts for the statistic cards, computed by the API. */
+  stats: PublicStats;
 }
 
 export default function Home() {
@@ -27,23 +22,14 @@ export default function Home() {
   useEffect(() => {
     async function loadDashboardData() {
       try {
-        const [
-          constellations,
-          satellites,
-          organizations,
-          sources,
-        ] = await Promise.all([
+        const [constellations, stats] = await Promise.all([
           api.getConstellations(),
-          api.getSatellites(),
-          api.getOrganizations(),
-          api.getSources(),
+          api.getStats(),
         ]);
 
         setDashboardData({
           constellations,
-          satellites,
-          organizations,
-          sources,
+          stats,
         });
       } catch (err) {
         setError(
@@ -62,19 +48,19 @@ export default function Home() {
   const statistics = [
     {
       label: "Total constellations",
-      value: dashboardData?.constellations.length,
+      value: dashboardData?.stats.constellations,
     },
     {
       label: "Total satellites",
-      value: dashboardData?.satellites.length,
+      value: dashboardData?.stats.satellites,
     },
     {
       label: "Total organizations",
-      value: dashboardData?.organizations.length,
+      value: dashboardData?.stats.organizations,
     },
     {
       label: "Total sources",
-      value: dashboardData?.sources.length,
+      value: dashboardData?.stats.sources,
     },
   ];
 

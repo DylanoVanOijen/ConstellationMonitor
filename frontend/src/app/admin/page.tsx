@@ -21,6 +21,12 @@ const sections = [
     description: "Beheer orbital planes binnen shells van concept-versies.",
     href: "/admin/orbital-planes",
   },
+  {
+    title: "Satellite Generations",
+    description:
+      "Beheer satellietgeneraties (ruimtevaartuigseries), onafhankelijk van architectuurversies.",
+    href: "/admin/satellite-generations",
+  },
 ];
 
 export default function AdminDashboard() {

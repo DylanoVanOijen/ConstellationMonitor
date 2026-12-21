@@ -3,15 +3,15 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import { api } from "@/lib/api";
+import { adminApi } from "@/lib/api";
 import type {
-  ArchitectureVersion,
+  AdminArchitectureVersion,
   Constellation,
 } from "@/types/api";
 
 export default function OrbitalShellsEntry() {
   const [constellations, setConstellations] = useState<Constellation[]>([]);
-  const [versions, setVersions] = useState<ArchitectureVersion[]>([]);
+  const [versions, setVersions] = useState<AdminArchitectureVersion[]>([]);
   const [selectedConstellation, setSelectedConstellation] = useState<
     Constellation | null
   >(null);
@@ -23,7 +23,7 @@ export default function OrbitalShellsEntry() {
   useEffect(() => {
     async function loadConstellations() {
       try {
-        const data = await api.getConstellations();
+        const data = await adminApi.getConstellations();
         setConstellations(data);
       } catch (err) {
         setError(
@@ -45,7 +45,7 @@ export default function OrbitalShellsEntry() {
     setVersionsError(null);
     setVersionsLoading(true);
     try {
-      const data = await api.getArchitectureVersions(constellation.slug);
+      const data = await adminApi.getArchitectureVersions(constellation.slug);
       setVersions(data);
     } catch (err) {
       setVersionsError(
