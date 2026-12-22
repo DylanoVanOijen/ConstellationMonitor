@@ -10,7 +10,9 @@ Revised on 2026-12-22 after the owner's decisions on O-1 … O-24
 O-26 … O-29, O-7a, O-8a, O-11a, O-14a and O-16 (design document 17.13,
 D21–D23), and after the document corrections of D24 (design document
 17.14: throttle request of an ended run, atomic unblock, XID sentinel,
-O-30, O-31); see the change history in section 16. **No PostgreSQL test
+O-30, O-31), and after the approved direction for O-32 (design
+document 17.15, D25: header deadline, scope-lock timeout, bounded
+database phases, section 6.11); see the change history in section 16. **No PostgreSQL test
 mentioned in this document has been run.**
 
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
@@ -1858,6 +1860,391 @@ it changes behaviour: a total deadline per attempt until the headers
 arrive; a lock timeout for register transactions; a heartbeat inside
 long database phases.
 
+The approved direction for O-32 (design document 17.15, D25) combines
+all three; the bounds, the recomputed gap and the refined start-up
+acceptance are worked out in 6.11, which takes precedence over this
+paragraph where they differ.
+
+### 6.11 Bounded heartbeat gap (O-32) [Approved direction, D25, decisions 92–94; mechanisms and values Proposal or To decide]
+
+**Approved direction** (design document 17.15, decision 92): the gap
+between two committed heartbeats is bounded by the combination of
+(1) a total HTTP deadline until the response headers arrive, (2) a
+bounded wait for the account-scope lock, and (3) bounded database
+phases with heartbeats at safe transaction boundaries; the maximum gap
+is recomputed from these bounds (6.11.4), and the start-up check
+accepts a configuration only when the relevant bound demonstrably fits
+the stale threshold with the approved margin of factor 2 (decision 93,
+6.11.5). A refused or timed-out lock always fails closed: no HTTP
+request without a successfully committed gate (decision 94). The
+request status semantics (decisions 71, 72, 82), the retry rules
+(decisions 52, 53, 58, 73, D6), D13, D14 and D21–D24 are unchanged.
+
+Facts used below [Existing, HEAD `92633a0`]:
+
+* `LL2Client` (`client.py`) builds one `httpx.Client` with
+  `httpx.Timeout(read_timeout_seconds, connect=connect_timeout_seconds)`
+  (httpx 0.28.1, `backend/requirements.txt`); there is no total
+  deadline. `_request` uses `self._http.get`, which reads the whole
+  body; retries: `TransportError` and 502/503/504 up to
+  `MAX_ATTEMPTS = 3`, 500 up to `MAX_ATTEMPTS_ON_500 = 2`, backoff
+  `BACKOFF_BASE_SECONDS · 2^(n−1) + random.random()`; the backoff calls
+  no hook.
+* No `lock_timeout` or `statement_timeout` is set anywhere in the
+  application code; only tests set `lock_timeout = '15s'`
+  (`backend/tests/test_ingestion_concurrency.py`). The driver is
+  psycopg 3.3.10 with SQLAlchemy 2.1.10.
+* Size limits in the code: `MAX_PAGE_SIZE = 100` (`config.py`, the
+  page size can only be lowered), `LOOKUP_BATCH_SIZE = 50`
+  (`importer.py`), `tie_window_max_passes = 3`,
+  `max_requests_per_run = 200`. The number of payload flights and
+  issues per launch is **not** limited by the code.
+* The importer commits once per page (`_walk`, `_paged_pass`), once per
+  lookup batch (`_reconcile`), once at completion (`_complete`), and in
+  the failure path (`fail_import_run`); `register_payload` and
+  `register_failed_record` touch the heartbeat inside the data
+  transaction (`ingestion_service.py`, `_touch`).
+
+#### 6.11.1 Total deadline until response headers [Proposal; value To decide, O-32a, O-32b]
+
+The timeouts of one attempt, in the order they can occur:
+
+| Timeout | What it limits (httpx semantics) | Today | Bounds the attempt? |
+| --- | --- | --- | --- |
+| pool | waiting for a free connection from the client's pool | 60 s (= read) | per wait; the client sends one request at a time, so normally no wait |
+| connect | establishing TCP and TLS | 10 s | per connection attempt |
+| write | each wait until request bytes can be written | 60 s (= read) | per write operation, not in total |
+| read | each wait for response bytes | 60 s | per read operation, not in total: a server that sends one byte every 59 s never triggers it |
+| **header deadline** (new) | total elapsed time from the start of `send` until the response headers have been parsed | none | **yes**, in total |
+| body (after headers) | each chunk wait: read timeout; overall: no deadline | — | covered by the progress heartbeat (6.8), not by a deadline |
+
+**Rule** [Proposal]: every attempt has a total header deadline `D_h`,
+measured with a monotonic clock from just before `send` until `send`
+returns (headers received). The deadline stops at that moment; the body
+is read afterwards under the per-chunk read timeout with progress
+heartbeats, exactly as section 9.4 describes. The deadline exists only
+to stop a server that answers slowly but always just in time from
+stretching the phase before the headers without bound; a body cannot
+stretch the gap, because every chunk is followed by a progress
+heartbeat once the interval has passed.
+
+**Mechanism** [Proposal, to be proven; O-32a]: httpx 0.28 offers only
+per-operation timeouts in the synchronous client. Proposed: a watchdog
+timer, started immediately before `send` and cancelled as soon as `send`
+returns. The client passes an httpcore `trace` extension with the
+request, which reports the connection's network stream once the
+connection is established; on expiry the watchdog shuts that socket
+down (`shutdown(SHUT_RDWR)`), which makes the blocked read or write in
+the client raise a transport exception; the client records that the
+watchdog fired and treats the exception as "header deadline exceeded".
+Whether shutting the socket down reliably interrupts every blocking
+phase (connect, TLS handshake, write, header read) on the supported
+platform is **to be proven** (HT-1, HT-2, HT-4). Alternatives, each a
+separate choice: (a) `httpx.AsyncClient` under an `anyio.fail_after`
+scope (a cancellable total deadline, but a larger change of the client
+and importer); (b) a pool timeout lowered so that pool + connect +
+write + read itself is the bound (does not help: write and read stay
+per operation); rejected: running `send` in a thread that is abandoned
+on expiry (the request would continue in the background, possibly
+being delivered after the row was finalised).
+
+**Value** [To decide, O-32b]: no total deadline value exists in the
+repository. Proposal: by default `D_h` = pool + connect + write + read
+of the same client (190 s with the defaults), configurable per client
+(`LL2_HEADER_DEADLINE_SECONDS`; Space-Track gets its own value with its
+own timeouts). Reason: this is exactly the conditional bound of 6.10,
+so no attempt that today receives its headers within one read operation
+of each phase is cut off, and the deadline only removes the unbounded
+case. A smaller value shortens the gap but can stop slow but healthy
+requests; that is the owner's choice. The start-up check (6.11.5)
+refuses `D_h ≤ 0` and every value for which the margin rule fails.
+
+**When the deadline expires** [Proposal, consistent with decisions 72,
+82 and the retry rules; confirmation O-32c]:
+
+| Question | Answer |
+| --- | --- |
+| possibly sent? | yes: the deadline can expire after request bytes were written (the gate already committed `sending`); no stage is assumed |
+| request status | `transport_error` (no headers received, decision 82), `possibly_delivered = true`, `error_category = 'network'`, summary `header_deadline_exceeded` plus the exception type; never `not_sent` (design document 7.1) and never `transport_error` with `possibly_delivered = false`, because non-delivery is not proven (decision 72) |
+| counts for rate limiting? | yes, through the counting predicate (`transport_error` with `possibly_delivered`) |
+| retry? | LL2: handled exactly like any `httpx.TransportError` before headers today (a `ReadTimeout` that ends a slow header trickle is retried as a network error): a new attempt with its own row, `retry_reason = 'network_error'`, up to `MAX_ATTEMPTS`, with the existing backoff [Approved, decision 58; unchanged]. Space-Track: no automatic retry (D6). No retry rule changes; treating the deadline differently from a read timeout would be a separate decision |
+| run outcome | as for a transport error today: after the last attempt `LL2NetworkError` → run `failed`, `network` |
+| `unknown`? | only if the client cannot classify the exception (decision 71); a watchdog expiry it caused itself is classified, so it is not `unknown` |
+
+#### 6.11.2 Bounded wait for the account-scope lock [Proposal; value To decide, O-32d, O-32e]
+
+**Who takes L-scope** [from 6.1, 6.2]: the gate (and the refusing gate
+that writes `not_sent`), `mark_not_sent`, every finalisation
+(`finish_completed`, `finish_transport_error`, `finish_unknown`, with
+the auth events for Space-Track), stale-run recovery, the backstop, and
+the unblock. Lock order unchanged: account scope → source (not needed
+by register transactions) → ImportRun; unblock: scope → user row.
+
+**Who can hold it, and for how long**: only these short register,
+recovery and unblock transactions (no HTTP inside any of them); in
+addition, a source-registration transaction holds `FOR KEY SHARE` on
+the scope row (FK check of the link insert), which conflicts with the
+gate's `FOR UPDATE` until that transaction commits; and the downgrade
+migration takes `ACCESS EXCLUSIVE` on the request tables (section 11),
+blocking every register transaction while it runs. None of these is
+bounded in time by the code today.
+
+**Rule** [Proposal]: every register, recovery and unblock transaction
+starts with `SET LOCAL lock_timeout = :L`. PostgreSQL applies
+`lock_timeout` **per lock acquisition attempt**, separately for each
+lock a statement waits for (documented behaviour; to be proven, PG-G12).
+The bound per register **operation** follows from the lock structure:
+a register transaction can wait at most for L-scope, because every
+other lock it needs (L-req of its own row, the FK `FOR KEY SHARE`
+locks) is either held only by L-scope holders or compatible with
+everything the importer holds (6.3, to be proven); so one operation
+waits at most `L`. If PG-G12 shows a second wait, the bound per
+operation becomes `k · L` with the proven `k`, or the register uses
+the transaction budget of 6.11.3 (which bounds the whole operation).
+Planning (`plan`) takes no explicit lock and should never wait (6.3,
+point 1); it gets the same `lock_timeout` as a backstop.
+
+**Lock timeout versus database error** [Proposal]: a lock timeout is
+SQLSTATE `55P03` (`lock_not_available`, psycopg
+`errors.LockNotAvailable`, wrapped in SQLAlchemy `OperationalError`);
+the register checks `orig.sqlstate == '55P03'` and raises
+`RequestRegisterLockTimeout` (a subclass of `RequestRegisterUnavailable`,
+summary `account_scope_lock_timeout`). A statement or transaction-budget
+timeout is `57014` (`query_canceled`, summary `transaction_budget_exceeded`,
+6.11.3); everything else stays a database error. Run category in all
+three cases: `database_error` (existing category; no new `ImportRun`
+category); the summaries keep them apart.
+
+**What a lock timeout does** [Proposal; fail closed, decision 94]:
+
+| Operation | On lock timeout | HTTP? |
+| --- | --- | --- |
+| `plan` | rollback; nothing registered | no |
+| gate | rollback; the row stays `planned`; `RequestRegisterLockTimeout`; the run fails `database_error`; the row becomes `not_sent` (`interrupted`) through the backstop once the run has ended (section 7.2); no `mark_not_sent` attempt, because it would need the same lock | **never**: sending requires the committed `sending` transition |
+| finalisation | rollback; the row stays `sending` (counts conservatively); the client raises the register error after the HTTP result is known (9.4, unchanged); the backstop later makes it `unknown` | the attempt was already sent; no further attempt |
+| stale-run recovery / backstop | rollback of that run's or scope's transaction; the command continues with the next candidate and reports the skipped one; the next `fail-stale` run retries | no |
+| unblock | refuse with a clear message; nothing written (8.3) | no |
+
+A lock timeout never leads to a retry of the HTTP request and never to
+an HTTP request without a committed gate. Retrying the **gate
+transaction** for the same row (no new row, no HTTP until it commits)
+after a timeout, with a heartbeat in between, would keep runs alive
+under contention; it is a separate decision (alternative to O-32e),
+not part of this proposal.
+
+**Value** [To decide, O-32d]: no production lock-timeout value exists
+in the repository (tests use 15 s; section 8.3 proposes 10 s for the
+unblock and section 11 30 s for the downgrade, both proposals of this
+document). Proposal: one setting `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`
+for all register, recovery and unblock transactions, default 10 s to
+match the unblock proposal; the value is the owner's choice within the
+admissible range of 6.11.4. The same `lock_timeout` is set in the
+importer's own transactions (heartbeat, data, completion): they wait
+only for L-run, held by a `fail-stale` transaction or a writer of the
+same run; a timeout there is `database_error` with summary
+`import_run_lock_timeout` [Proposal, part of O-32e].
+
+#### 6.11.3 Database phases: inventory, heartbeats and bounds [Proposal; transaction budget To decide, O-32f, O-32g]
+
+Phases between two committed heartbeats. "HB" is `commit_heartbeat`
+(6.8) in the importer's session; "budget" is the transaction budget
+`W` below.
+
+| # | Phase | Writes | Safe heartbeat point | Committed before the next phase | If the next phase fails | Size limit | Bound |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| L1 | LL2 run creation and start (`run`, `retry`) | run (L-source) | the start sets `heartbeat_at`; the first HB follows at `before_attempt` | run `running` | run fails as today | 1 run | budget |
+| L2 | listing page: parse JSON, register up to `page_size` launches (savepoint per launch, payload flights, failed records), commit (`_walk`, `_paged_pass`) | payloads, observations, failed records, run counters | **new** HB after JSON parse and before the data transaction; no HB inside it | the page | earlier pages stay committed; the failed page is rolled back; run `failed` (today's semantics) | ≤ 100 launches per page; payload flights per launch **not limited** | budget |
+| L3 | window splits, counts, completeness and recount checks | none | HB before every attempt (exists) | — | — | — | HTTP only |
+| L4 | lookup batch phase A (HTTP), B (data, commit), C (HTTP) (decision 80) | phase B only | HB before every attempt in A and C; **new** HB before phase B | phase B | phase C failure leaves phase B committed (decision 80, unchanged) | ≤ 50 ids | budget for B |
+| L5 | reconciliation reads: `current_launch_summaries` (twice) and the payload-flight scan | none | **new** HB before each read query (reads assign no transaction id, so the sentinel allows it) | — | — | grows with the source's records | budget per query |
+| L6 | completion `_complete`: run lock, `complete_import_run`, commit | run final | **new** HB before it | run final | rollback; failure path (L7) | 1 run | budget |
+| L7 | failure path: rollback, `fail_import_run`, commit | run final | none needed (a new transaction) | run `failed` | if this fails too, the run stays `running` and `fail-stale` fails it later (`interrupted`), as today | 1 run | budget |
+| L8 | rate-limit waits (`on_wait`), backoff | heartbeat | every chunk (exists); backoff ends at the next `before_attempt` | heartbeat | — | chunk 60 s; backoff < 3 s | constant |
+| S1 | SATCAT run creation and start | run | as L1 | run | — | 1 run | budget |
+| S2 | `login`, `whoami`, `logout`: register finalisations with auth events | request rows, auth events (register session) | HB before every attempt (exists) | rows, events | auth failure ends the run (section 8) | — | budget, L |
+| S3 | `satcat_full` / `satcat_delta` body read | none | progress HB (exists) | — | — | streamed | HTTP |
+| S4 | JSON decoding of the SATCAT body | none | HB before and after; **none possible inside one decoding call** | — | — | body size not limited | **not bounded** (O-32h) |
+| S5 | validation of rules 1–8 and duplicates, in memory (step 6) | none | **new** HB between rows whenever the interval has passed (pure code, no transaction id) | — | — | — | per row: CPU, conditional |
+| S6 | observation batches (step 7), one commit per batch | payloads, observations, run counters | **new** HB before each batch | each batch | earlier batches stay committed as observations of a run that will fail; never a baseline (decision 66, section 10.3) | batch size To decide (O-32g) | budget |
+| S7 | rejected-row batches (step 8) | rejected rows, failed records, counters | **new** HB before each batch | each batch | as S6 | batch size (O-32g) | budget |
+| S8 | final transaction (step 9): run lock, outcome row, complete or fail | outcome, run final | **new** HB before it | outcome and run status together | no outcome row; failure path (L7); deferred trigger guarantees no `validated` outcome without a completed run | 1 row | budget |
+| S9 | delta: bookmark query and "latest validated baseline" lookup (reads) | none | HB before each | — | — | indexed reads | budget per query |
+
+Baseline comparisons: phase 3.5.3 performs none. `missing_from_latest_baseline`
+exists only in the future comparison (D5, section 10.5); the only
+baseline-related reads are the latest-validated lookup and the delta
+bookmark (S9).
+
+**Why the new heartbeat points do not change transaction semantics**:
+each new HB lies where the importer's transaction has just committed or
+has only read, so it commits nothing but the run's `heartbeat_at`. The
+data transactions keep their boundaries (one per page, one per lookup
+phase B, one per SATCAT batch, one final transaction), their order,
+their savepoints and their content. Preserved invariants: a baseline
+exists only through an outcome row written in the same transaction as
+the completed run (deferred trigger, section 10.3); checkpoints are
+derived from completed runs only; partially stored observations of a
+failed run keep their meaning (observations of that run, never a
+baseline, decision 66); one row per HTTP attempt; no HTTP without a
+committed gate; no heartbeat inside a data transaction (sentinel, 6.8).
+Implementation note to verify: a heartbeat commit expires the
+session's ORM instances (`expire_on_commit`), so code after a new HB
+must reload what it uses (the run is re-read in `_execute` already).
+
+**Transaction budget** [Proposal; To decide, O-32f]. A size limit alone
+does not bound time: a page can hold any number of payload flights, and
+a statement can be slow. PostgreSQL 13–16 has no per-transaction
+timeout (`transaction_timeout` exists only from PostgreSQL 17, above
+the decided minimum, decision 90). Options:
+
+1. **Client-side transaction budget** (recommended): every importer
+   data, heartbeat and completion transaction and every register
+   transaction has a budget `W`. A SQLAlchemy `before_cursor_execute`
+   hook measures the time since the transaction began (monotonic) and,
+   before each statement, sets `SET LOCAL statement_timeout` to the
+   remaining budget, or aborts with `transaction_budget_exceeded` if
+   nothing remains. PostgreSQL then cancels any statement (including
+   its lock waits) when the budget is used up (`57014`). Python work
+   between two statements is checked at the next statement, so the
+   overshoot is that work (conditional, see 6.11.4). Cost: one extra
+   round trip per statement.
+2. Fixed `statement_timeout` per statement plus a proven maximum number
+   of statements per transaction: not usable for pages, because the
+   statement count per page is not bounded (payload flights).
+3. No hard bound: keep the conditional bound and the gap monitor of
+   6.10.
+
+Options 1 and 2 add a **new failure cause**: a slow but healthy database
+makes the run fail with `database_error` (`transaction_budget_exceeded`)
+where today it would finish. That is a behaviour change and therefore a
+separate decision (O-32f). Splitting a page or a lookup phase B into
+smaller commits would also bound the time, but changes the commit
+semantics (a partly stored page) and is **not** proposed; if it is ever
+wanted, it is its own decision. Value of `W`: none in the repository;
+the admissible maximum follows from 6.11.4.
+
+**SATCAT batch size** [To decide, O-32g]: no value exists in the
+repository or in an approved decision. Proposal: 100 rows per batch,
+the same write volume per transaction as the largest LL2 page
+(`MAX_PAGE_SIZE`), which the code already accepts for one transaction;
+with the budget of option 1 the batch size affects only the number of
+commits, not the gap bound.
+
+#### 6.11.4 Recomputed maximum heartbeat gap
+
+Symbols and values:
+
+| Symbol | Meaning | Value | Status |
+| --- | --- | --- | --- |
+| `r` | read timeout (per chunk) | 60 s | Existing |
+| `c`, `w`, `p` | connect, write, pool timeout | 10, 60, 60 s | Existing (write and pool = read: httpx semantics, unit test) |
+| `I` | heartbeat interval, wait chunk | 60 s | Existing |
+| `b` | longest backoff | < 3 s | Existing |
+| `T` | stale threshold | 1,800 s | Existing (central setting, decision 67) |
+| `D_h` | header deadline | proposal 190 s (= `p + c + w + r`) | To decide (O-32b) |
+| `L` | lock timeout per acquisition | proposal 10 s | To decide (O-32d) |
+| `W` | budget of one database transaction (register, heartbeat, data, completion), including its lock waits (`L ≤ W`) | none | To decide (O-32f) |
+| `P` | Python work outside database transactions between two points (JSON decoding of a body, validation of one row) | not bounded | O-32h |
+
+Segments, from the commit of one heartbeat to the commit of the next
+(the committed value is the database time of the heartbeat's `UPDATE`,
+at most the start of its transaction's commit):
+
+| Segment | Path | Bound |
+| --- | --- | --- |
+| G1 | `before_attempt` HB → `plan` → gate → send without headers (deadline) → `finish_transport_error` → backoff → next `before_attempt` HB | `W + W + D_h + W + b + W` = `4W + D_h + b` |
+| G2 | `before_attempt` HB → `plan` → gate → headers → first progress HB | `max(I, 2W + D_h) + r + W` |
+| G3 | progress HB → next progress HB | `I + r + W` |
+| G4 | last progress HB (or headers) → end of body → finalisation → JSON parse → HB before the data transaction | `max(I, 2W + D_h) + r + W + P + W` |
+| G5 | HB → data transaction (page, lookup phase B, SATCAT batch, final transaction; heartbeat touched inside it, committed at its end) | `W + W` |
+| G6 | rate-limit or `DEFER` wait chunk | `I + W` |
+| G7 | HB → one reconciliation or SATCAT read query → HB | `W + W` |
+| G8 | validation (S5): HB → rows until the interval has passed → HB | `I + P + W` |
+
+`B_bounded` = the maximum of G1–G8 with `P = 0`. With the proposed
+values (`D_h = 190`, `b = 3`) it is G4 = G2 + W =
+`max(60, 2W + 190) + 60 + 2W` = `4W + 250` (G1 = `4W + 193`, G3 =
+`W + 120`, G5, G7 = `2W`, G6 = `W + 60`). The margin rule
+`T ≥ 2 · B_bounded` gives `4W + 250 ≤ 900`, so **`W ≤ 162 s`** with
+`T = 1,800 s`. For example `W = 30 s` gives `B_bounded = 370 s`
+(`2 · B = 740 s ≤ 1,800 s`).
+
+Classification:
+
+| Kind | Components |
+| --- | --- |
+| **Proven bound** (once the mechanism exists and its test passes) | `D_h` (watchdog, HT-1/HT-2), `L` (PostgreSQL `lock_timeout`, PG-G1, PG-G12), `W` (budget, PG-G9), `r`, `I`, `b` and the wait chunk (code constants and httpx timeouts, existing tests) |
+| **Conditional bound** | the overshoot of a transaction budget by Python work between two statements, and the time of `COMMIT` itself and of the client round trip, which `statement_timeout` is not proven to cover (to be measured, PG-G9, PG-G11); the progress-heartbeat pacing relies on the monotonic process clock, while the gap is judged on the database clock (rate difference assumed negligible) |
+| **Not yet bounded** | `P`: JSON decoding of a whole response body in one call (S4; for SATCAT the body size is not limited) and the per-row validation time (S5); a heartbeat from a second session is excluded by decision 79 and is not a way out |
+
+#### 6.11.5 Start-up validation [Approved rule, decision 93; Proposal: code]
+
+Replaces the acceptance part of 6.10 (decision 91 is refined, not
+dropped): the importer starts only when
+
+1. every bounded component has a configured, positive, finite value and
+   its mechanism is active: `D_h` (watchdog enabled), `L`, `W`; a
+   missing component makes the check refuse instead of assuming a
+   value;
+2. `L ≤ W` and `D_h ≥ c` (otherwise the connect timeout can never act);
+3. `2 · B_bounded ≤ T`, computed from the client's actual timeout object
+   and constants and the actual settings (G1–G8 with `P = 0`).
+
+Otherwise it refuses with a `configuration` error naming the values and
+the failing segment. It does not declare the unbounded component `P`
+safe: on every start it logs `B_bounded`, the remaining allowance
+`T/2 − B_bounded` for `P` and the conditional parts, and the runtime
+gap monitor of 6.10 logs an error when a measured gap exceeds `T/2`.
+Whether accepting with a declared, monitored `P` is enough, or whether
+the start must be refused until `P` is bounded, is the owner's decision
+(O-32h). Until O-32f is decided there is no `W`, so under rule 1 the
+check refuses: the register cannot go live before that decision.
+
+#### 6.11.6 Decision points arising from O-32
+
+| Point | Question | Proposal | Alternatives | Effect on existing semantics |
+| --- | --- | --- | --- | --- |
+| O-32a | mechanism of the header deadline | watchdog with socket shutdown via the httpcore `trace` extension, to be proven | `AsyncClient` with `anyio.fail_after` | none (classification unchanged) |
+| O-32b | value of `D_h` | `p + c + w + r` of the client (190 s), configurable | a smaller value | new failure cause only for requests whose headers take longer than `D_h` |
+| O-32c | classification of an expired deadline | `transport_error`, possibly delivered, `network`, LL2 retried as a network error, Space-Track not | treating it differently from a read timeout (would change retry rules) | none: follows decisions 58, 72, 82 |
+| O-32d | value of `L` and where it applies | 10 s in all register, recovery, unblock and importer transactions | per-transaction values | — |
+| O-32e | effect of a lock timeout | run fails `database_error` (`account_scope_lock_timeout`, `import_run_lock_timeout`); no HTTP | retry the gate transaction for the same row within the run, with heartbeats | **new failure cause** where today the run would wait |
+| O-32f | bound of database phases | client-side transaction budget `W` (≤ 162 s with the defaults) | fixed `statement_timeout`; no hard bound | **new failure cause** (`transaction_budget_exceeded`); commit boundaries unchanged |
+| O-32g | SATCAT batch size | 100 rows | another value | none (section 10.2 already uses batches) |
+| O-32h | Python work that cannot be interrupted (`P`) | accept with declared allowance and monitor | refuse until bounded (body-size limit, streaming JSON parser) | a body-size limit would be a new failure cause for SATCAT |
+
+#### 6.11.7 Tests for the bounded gap (none run yet)
+
+Types: **PG** = PostgreSQL integration test (real database, several
+sessions or threads); **HTTP-server** = a local test HTTP server on the
+loopback interface started by the test itself (needed where bytes must
+trickle over a real socket; no external request); **Mock** =
+`httpx.MockTransport` (enough where the response is produced by a
+handler or a streamed body generator); **Unit** = no database, no
+socket. Small settings with the production ratios are used (for
+example `r = 1 s`, `D_h = 3 s`, `L = 0.5 s`, `I = 0.5 s`, `T = 20 s`).
+
+| ID | Type | Prepared | Tested | Expected |
+| --- | --- | --- | --- | --- |
+| HT-1 | HTTP-server | server accepts, then sends the status line and header bytes one at a time, each within `r`, for longer than `D_h` | header deadline against slow headers | negative control without deadline: no exception before `D_h` (proves per-operation timeouts do not fire); with deadline: the attempt ends within `D_h` plus tolerance; row `transport_error`, `possibly_delivered = true`, `network`, summary `header_deadline_exceeded`; LL2 retries as `network_error` with a new row per attempt up to `MAX_ATTEMPTS`; Space-Track client: no retry |
+| HT-2 | HTTP-server | server accepts the connection and reads the request, never answers | deadline before headers | ends at `D_h` (not at `r` per read if `r > D_h` in a variant); same classification as HT-1; the socket is closed; no later delivery possible from the client |
+| HT-3 | Mock | headers at once, then a streamed body whose generator yields a chunk every `0.9 · r` for longer than `D_h` | body after headers | no deadline expiry (the deadline stopped at the headers); `on_body_progress` commits at most once per `I`; row `completed`, `complete` |
+| HT-4 | HTTP-server | two consecutive attempts on one keep-alive connection; the first receives its headers just before `D_h` | watchdog cancelled after headers | the watchdog of the first attempt never shuts down the reused connection; the second attempt succeeds |
+| HT-5 | Unit | deadline expiry injected through the client's watchdog hook | retry rules unchanged | same retry decision, backoff and `retry_reason` as a `ReadTimeout` before headers (LL2-1 rules); Space-Track: no retry |
+| PG-G1 | PG | session X holds the `spacetrack` (or LL2) scope row `FOR UPDATE` longer than `L`; the transport is a spy | gate after a refused lock | the gate fails after about `L` with `55P03` → `RequestRegisterLockTimeout`; the row stays `planned`; **the spy transport received no request**; the run fails `database_error`, summary `account_scope_lock_timeout`; the backstop later sets `not_sent` (`interrupted`) |
+| PG-G2 | PG | two runs of two sources in the same scope plan one request each and gate concurrently | concurrent registrations | the second gate waits (proven via `pg_stat_activity`, `wait_event_type = 'Lock'`) and, when the first commits within `L`, is decided with the first row counted; variant: the first holds the lock longer than `L` → the second times out, nothing sent, no deadlock |
+| PG-G3 | PG | the register meets `55P03` (held lock), `57014` (`pg_sleep` beyond the budget) and a broken connection | distinguishing errors | three different summaries (`account_scope_lock_timeout`, `transaction_budget_exceeded`, database error with the exception type); run category `database_error` in all three; never an HTTP request |
+| PG-G4 | PG | headers received; session X holds the scope lock longer than `L` during `finish_completed` | finalisation lock timeout | row stays `sending` and counts; the client raises the register error after the HTTP result; no further attempt; the backstop makes the row `unknown` |
+| PG-G5 | PG | SATCAT storage of a validated array that needs two batches; observer session; a hook pauses between the batches | heartbeat between two batches | the observer sees the committed heartbeat newer than batch 1's commit, sees all batch-1 rows and no batch-2 rows at that moment; same for LL2 between two pages |
+| PG-G6 | PG | as PG-G5, batch 2 fails (injected database error) | failed batch after a committed batch | batch-1 observations stay committed, batch-2 rows absent; no outcome row; run `failed` (`database_error`); no baseline; LL2 variant: page 1 committed, page 2 absent, run `failed`, checkpoint not moved |
+| PG-G7 | PG | final transaction fails (injected error after the outcome insert, and a variant where the deferred trigger refuses) | failed run finalisation | no outcome row, run failed in the failure-path transaction; when the failure path also fails (injected), the run stays `running` and `fail-stale` later fails it (`interrupted`); never a `validated` outcome; earlier batches unchanged |
+| PG-G8 | PG | a full LL2 reconciliation run and a full SATCAT import with a statement listener that runs `pg_current_xact_id_if_assigned()` at every heartbeat point; plus a forced heartbeat call inside a data transaction after a flushed write | no heartbeat commits an unfinished data transaction | the sentinel is `NULL` at every designed heartbeat point; the forced call raises `HeartbeatBoundaryError` and nothing of the data transaction is visible from another session |
+| PG-G9 | PG | budget `W` small; a data transaction runs `pg_sleep(2 · W)`; a variant waits for a lock longer than `W` | transaction budget | the statement is cancelled at about the remaining budget (`57014`), the transaction rolled back, the run `failed` with `transaction_budget_exceeded`; measured overshoot recorded (conditional part of 6.11.4) |
+| PG-G10 | PG | session X holds the run row `FOR NO KEY UPDATE` longer than `L` | importer lock timeout | `commit_heartbeat` fails with `55P03` → `database_error`, `import_run_lock_timeout`; nothing committed; no HTTP request after it |
+| PG-G11 | PG | a reconciliation run and a SATCAT import with small settings; observer polls the committed `heartbeat_at` | measured gap | the largest observed age stays below `B_bounded` computed by the start-up formula for the same settings (plus a measured tolerance) |
+| PG-G12 | PG | a statement that has to wait for two row locks one after the other, each held slightly shorter than `L` | `lock_timeout` per acquisition | the statement succeeds after waiting nearly `2 · L` (proves per-acquisition semantics); in the register, L-req and the FK locks never wait while L-scope is held (proves `k = 1`) |
+| U-G1 | Unit | settings with `W` missing, `L > W`, `D_h < c`, `2 · B_bounded > T`, and the chosen defaults | start-up rule (decision 93) | refuse with `configuration` naming the values and the segment in the first four cases; accept the defaults and log `B_bounded`, the allowance for `P` and the conditional parts |
+
 ---
 
 ## 7. Recovery and `fail-stale`
@@ -2159,6 +2546,7 @@ that reached `sending`:
 | headers received, another exception while reading the body | `completed` with `http_status` | `read_error` | — | `unknown_error` |
 | response finalised, later processing fails (invalid JSON, schema errors, `LL2ParseError`) | stays `completed` (already final) | `complete` | — | unchanged; the failure is recorded on the run as today |
 | transport failure (an `httpx.TransportError` subclass) **before** headers | `transport_error` | — | `true`, unless the exception type is proven (by test evidence) to occur only before any byte was sent | `network` |
+| header deadline expired before headers (6.11.1, Proposal O-32c) | `transport_error`, summary `header_deadline_exceeded` | — | `true` (no stage assumed) | `network`; LL2 retries it as a network error, unchanged |
 | any other exception before headers that the client cannot classify (another `httpx.HTTPError` subclass, an unexpected exception, `KeyboardInterrupt`) | `unknown` | — | — | `unknown_error` |
 | the process dies | stays `sending` → recovery → `unknown` | — | — | `interrupted` |
 
@@ -2417,6 +2805,9 @@ Policy rules [Approved, §7]:
 | 8 | store rejected rows: `external_catalog_rejected_records` + `register_failed_record` per row, in batches | rejected rows, run counters |
 | 9 | **final transaction**: `_lock_import_run`; insert the outcome row; complete (`completed`/`completed_with_warnings`) or fail the run; commit | outcome, run final |
 
+* Heartbeats and bounds of steps 6–9 (decoding, validation, batches,
+  final transaction): section 6.11.3, phases S4–S8; batch size O-32g.
+  The step order and commit boundaries above are unchanged.
 * Case 1 (no usable `data`): steps 7–8 write nothing; step 9 inserts the
   outcome (rules 3–8 `not_evaluated`, counts NULL) and fails the run.
 * Category of a failed run: the lowest-numbered failed rule decides —
@@ -2804,7 +3195,7 @@ test `decision.decide` with explicit times (section 6.7).
 
 ## 13. Status of the design points
 
-Status after the eleventh step of the design document (17.14, D24). **No PostgreSQL test in this table has been run.**
+Status after the twelfth step of the design document (17.15, D25). **No PostgreSQL test in this table has been run.**
 "Decided" means approved by the owner; "covered" means already settled
 by an earlier approved decision; "implementation detail" means it is
 approved together with this implementation design and needs no
@@ -2849,7 +3240,15 @@ the decision does not replace it.
 | O-29 | `completed` once headers are received | **Decided**; body failure recorded in `response_body_status` plus category; streamed reading is the mechanism (9.4) | D22, decision 82 | PG-R15 (client tests LL2-1, LL2-10, LL2-10c) | column and mechanism with this design |
 | O-30 | Minimum PostgreSQL version | **Decided**: PostgreSQL 13 or later for this feature, start-up check `server_version_num >= 130000`, no compatibility implementation; repository documents only PostgreSQL 16 (development and tests) and declares no project-wide minimum (6.10) | D24, decision 90 | PG-H8, PG-H14 | no |
 | O-31 | Start-up check of the heartbeat margin | **Decided**: refuse unless threshold ≥ 2 · B, B from the configured timeouts and constants (193 s with the defaults); assumptions logged; runtime gap warning (6.10) | D24, decision 91 | PG-H15, PG-H1 | no |
-| O-32 | A reliable upper bound for the heartbeat gap (per-operation httpx timeouts before headers, register lock waits, database phases) | **To decide**: options are a total deadline per attempt until headers, a lock timeout for register transactions, a heartbeat inside long database phases (6.10) | D21, decision 91 | PG-H1, PG-H15 (once decided) | **yes** |
+| O-32 | A reliable upper bound for the heartbeat gap | **Direction decided**: header deadline + bounded scope-lock wait + bounded database phases with heartbeats at safe boundaries; gap recomputed; start-up accepts only a demonstrable fit (6.11); the parts below are open | D25, decisions 92–94 | PG-G1 … PG-G12, HT-1 … HT-5, U-G1 | via O-32a … O-32h |
+| O-32a | Mechanism of the header deadline | **To decide / prove**: watchdog with socket shutdown via the httpcore `trace` extension; alternative `AsyncClient` with `anyio.fail_after` (6.11.1) | D25 | HT-1, HT-2, HT-4 | **yes** |
+| O-32b | Value of the header deadline `D_h` | **To decide**: proposal `p + c + w + r` of the client (190 s), configurable (6.11.1) | D25 | U-G1 | **yes** |
+| O-32c | Classification of an expired deadline | **Proposal, to confirm**: `transport_error`, possibly delivered, `network`; LL2 retried as a network error, Space-Track not; no retry rule changed (6.11.1) | decisions 58, 72, 82; D6 | HT-1, HT-5 | **yes** (confirmation) |
+| O-32d | Lock timeout `L` and where it applies | **To decide**: proposal 10 s, per acquisition, in register, recovery, unblock and importer transactions (6.11.2) | D25, decision 94 | PG-G1, PG-G2, PG-G10, PG-G12 | **yes** |
+| O-32e | Effect of a lock timeout | **To decide** (new failure cause): run `database_error` with `account_scope_lock_timeout` / `import_run_lock_timeout`, no HTTP; alternative: retry the gate transaction for the same row (6.11.2) | D25, decision 94 | PG-G1, PG-G3, PG-G4 | **yes** |
+| O-32f | Time bound of database phases | **To decide** (new failure cause): client-side transaction budget `W` (≤ 162 s with the defaults); alternatives fixed `statement_timeout`, no hard bound; commit boundaries unchanged (6.11.3) | D25 | PG-G9, PG-G11 | **yes** |
+| O-32g | SATCAT storage batch size | **To decide**: proposal 100 rows (6.11.3) | D25 | PG-G5, PG-G6 | **yes** |
+| O-32h | Python work that cannot be interrupted (JSON decoding, per-row validation) | **To decide**: accept with declared allowance and monitor, or refuse until bounded (body-size limit, streaming parser) (6.11.4, 6.11.5) | D25, decision 93 | U-G1, PG-G11 | **yes** |
 | O-33 | Throttle request when the own run has ended | **Decided**: always `LL2ImportRunNotRunningError`, never D14 (9.5) | D24, decision 87 | — (LL2-15, LL2-15b) | no |
 | O-34 | Race between the active-administrator check and the unblock event | **Decided**: one transaction, scope lock then `FOR SHARE` on the user row (8.3) | D24, decision 88 | **PG-A13 … PG-A17** | no |
 | O-35 | Semantics of the XID sentinel | **Decided**: conservative fail-closed guard, not an exact detector (6.8) | D24, decision 89 | **PG-H7, PG-H8, PG-H13** | no |
@@ -2860,7 +3259,8 @@ WP1; none of them has been run): PG-L1 with negative control PG-L1n,
 PG-L2, PG-L3, PG-L4 (O-10); PG-L10, PG-L11, PG-L12 (O-4); PG-I4 (O-9);
 PG-K1, PG-K2, PG-K4, PG-K5 and PG-K6 (O-3, O-26); PG-H1 … PG-H12
 (O-27, in particular PG-H7, PG-H8 and PG-H13 for the sentinel);
-PG-H14, PG-H15 (O-30, O-31); PG-A13 … PG-A17 (O-34); PG-R7b,
+PG-H14, PG-H15 (O-30, O-31); PG-A13 … PG-A17 (O-34); PG-G1 …
+PG-G12 and the HTTP tests HT-1 … HT-5 (O-32); PG-R7b,
 PG-R7c, PG-R7d (O-11a); MIG-6d, MIG-6e (O-8a); PG-T2 and PG-T7
 (deferred trigger at commit and under `SET CONSTRAINTS`). If one of
 them fails, the affected design part is revised and presented again;
@@ -2883,9 +3283,9 @@ existing tables.
 | `backend/app/models/__init__.py` | import the new module | WP2 |
 | `backend/app/models/ingestion.py` | add the new functions to `DROP_FUNCTIONS_SQL` (or a separate drop list in the new module) | WP2 |
 | `backend/alembic/versions/<new>_add_external_api_register.py` (new) | migration of section 11 | WP2 |
-| `backend/app/ingestion/requests/*` (new) | register, gate, decision, policies, recovery | WP4, WP5 |
-| `backend/app/ingestion/sources/launch_library_2/client.py` | register hooks, request types, new error classes (`LL2ImportRunNotRunningError`), streamed body reads with `response_body_status`, heartbeat hooks `before_attempt` / `on_body_progress` | WP6 |
-| `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; `commit_heartbeat` with the boundary check; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); start-up checks for the PostgreSQL version and the heartbeat margin, runtime gap warning (6.10, decisions 90, 91); `throttle_status` decision logic (9.5, decision 87) | WP6 |
+| `backend/app/ingestion/requests/*` (new) | register, gate, decision, policies, recovery; `SET LOCAL lock_timeout` in every register, recovery and unblock transaction, `RequestRegisterLockTimeout` (`55P03`), transaction budget hook if O-32f is decided (6.11.2, 6.11.3) | WP4, WP5 |
+| `backend/app/ingestion/sources/launch_library_2/client.py` | register hooks, request types, new error classes (`LL2ImportRunNotRunningError`), streamed body reads with `response_body_status`, heartbeat hooks `before_attempt` / `on_body_progress`; header deadline watchdog and `header_deadline_exceeded` classification (6.11.1, O-32a … O-32c) | WP6 |
+| `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; `commit_heartbeat` with the boundary check; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); start-up checks for the PostgreSQL version and the heartbeat margin, runtime gap warning (6.10, decisions 90, 91); `throttle_status` decision logic (9.5, decision 87); new heartbeat points at safe boundaries (before data transactions, reconciliation reads and completion) and the refined start-up acceptance (6.11.3, 6.11.5, decision 93) | WP6 |
 | `backend/app/ingestion/sources/launch_library_2/config.py` | `ACCOUNT_SCOPE_KEYS` | WP3 |
 | `backend/app/ingestion/sources/launch_library_2/commands.py` | pass the scope key; `fail_stale_command` loop and backstop | WP3, WP5 |
 | `backend/app/ingestion/sources/space_track/*` (new) | client, policy, SATCAT, importer, commands, adapter | WP7, WP8 |
@@ -2920,6 +3320,8 @@ SQLAlchemy and Alembic are present).
 | Run timestamps, heartbeat visibility, lookup batch | §7.1 "Run timestamps and heartbeats", §7.2 item 11; D21; decisions 78–80 (17.13) |
 | Own run ended, `completed` on headers, retry rules in the database, LL2 types | §7.1, §7.2 items 2, 8, 10; D22; decisions 81–84 |
 | Active administrator, final reason categories, locked downgrade | §7.3, §8.1; D23; decisions 85, 86 |
+| Throttle request of an ended run, atomic unblock, XID sentinel, PostgreSQL 13, start-up margin | §7.1, §7.2 item 9, §8.1; D24; decisions 87–91 (17.14) |
+| Bounded heartbeat gap: header deadline, scope-lock timeout, bounded database phases, start-up acceptance | §7.1 "Run timestamps and heartbeats"; D25; decisions 92–94 (17.15) |
 | Risks | §14 |
 
 ---
@@ -2932,3 +3334,4 @@ SQLAlchemy and Alembic are present).
 | 2026-12-22 | Revised after the owner's decisions on O-1 … O-24 (design document 17.12, D18–D20, decisions 67–77): central stale threshold and removal of `--stale-after-minutes` (6.5); missing heartbeat stale in both paths (6.5, 7.1); database clock for heartbeats and stale decisions, new section 6.7, clock tests PG-K1…K6; `fail-stale` lock modes (7.1, 7.3); outcome classification and exception mapping as a test item, `finish_unknown`, headers before body (5.2, 9.4, 9.5); linear retry chain with validation table (3.4, 5.4); own-run refusal with `internal_error` / `import_run_not_running`, new error class, separated from D13 (5.3, 9.6); unblock syntax (8.3); controlled reason categories (3.5); exact downgrade order and FK dependencies (11); new section 6.8 (uncommitted heartbeats); facts F8–F10; section 13 rewritten as a full status table with new points O-7a, O-8a, O-11a, O-14a, O-26 … O-29; tests and change list updated. Corrected from the first version: a decoding error after received headers is `completed`, not `transport_error`; the own-run refusal is not `rate_limit` and its request category is not `interrupted`. |
 | 2026-12-22 | Revised after the decisions on O-26 … O-29, O-7a, O-8a, O-11a, O-14a and O-16 (design document 17.13, D21–D23, decisions 78–86): all run timestamps from the database clock with monotone rules and the consequences for existing tests (6.7); committed heartbeats before every HTTP attempt, during body reads and waits, with a database-checked commit boundary, and the lookup batch restructured into phases A/B/C with an explicitly changed commit point (6.8); new PostgreSQL test matrix PG-H1 … PG-H12 (6.9); own run ended handled without changing the run, with report field and exit code 1 (9.6); `completed` once headers are received, new column `response_body_status`, streamed body reads (3.4, 5.2, 9.4, 9.5); retry rules in the insert guard (3.4); active administrator (8.3); final reason categories with `whoami_logged_in_true` and `unrecognized_auth_outcome`, and the rule that non-authentication failures produce no event (3.5); downgrade lock order (11); request types by HTTP operation (9.3); tests PG-R7c/d, PG-R15, PG-A11/A12, MIG-6d/e, LL2-10c, LL2-17/18, LL2-I10/I11; section 13 updated with O-30, O-31. Corrected from the previous version: a body read failure after headers is `completed`, not `transport_error`; the own-run outcome returns a failed report instead of re-raising. |
 | 2026-12-22 | Corrections D24 (design document 17.14, decisions 87–91): `/api-throttle/` with an ended own run always raises `LL2ImportRunNotRunningError`, D14 only while the run is `running`, explicit decision table (9.5, 9.4, 9.6, LL2-15/15b); unblock check and event in one transaction with the scope lock and then `FOR SHARE` on the user row, lock inventory and order, tests PG-A13 … PG-A18 (8.3, 6.1, 6.2, 12.3); XID sentinel described as a conservative fail-closed guard, savepoint test PG-H13, PG-H8 extended (6.8, 6.9); new section 6.10: PostgreSQL 13 minimum with start-up check (O-30), heartbeat-margin start-up check with repository values and the conditional bound of 193 s, new open point O-32 (O-31); section 13: O-30, O-31 decided, O-32 … O-35 added; tests PG-H14, PG-H15. Corrected: the earlier heartbeat-gap estimate of about 130 s left out pool and write timeouts and backoff. |
+| 2026-12-22 | O-32 worked out after the approved direction D25 (design document 17.15, decisions 92–94): new section 6.11 with the HTTP timeouts and a total header deadline (mechanism, value, expiry classification without retry-rule change), the bounded account-scope-lock wait (holders, lock order, per-acquisition `lock_timeout`, `55P03` versus `57014` versus other database errors, fail-closed effects), the inventory of LL2 and SATCAT database phases with new heartbeat points at safe boundaries and unchanged commit semantics, the transaction budget, the recomputed gap (`B_bounded = 4W + 250 s` with the proposed values, `W ≤ 162 s`), the refined start-up acceptance and tests HT-1 … HT-5, PG-G1 … PG-G12, U-G1; 9.4 classification row for the deadline; section 13: O-32 direction decided, O-32a … O-32h open; section 14 and 15 updated. |
