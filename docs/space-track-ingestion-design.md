@@ -70,7 +70,9 @@ step (17.15, 2026-12-22, decision group D25) sets the direction for a
 reliable bound on that gap: a total HTTP deadline until the response
 headers, a bounded wait for the account-scope lock and bounded database
 phases with heartbeats at safe boundaries; values and mechanisms are
-still open. Everything in this
+still open. Section 17.16 (2026-12-22) records a proposed measurement
+plan for SATCAT storage batching (O-19, O-32g); it decides nothing.
+Everything in this
 document is design: no code, schema, migration, configuration or test
 has been changed for it.
 
@@ -3912,7 +3914,8 @@ alternatives in the implementation design 6.11.6):
   batching; neither the 1,000 rows per commit (O-19) nor the 100 rows
   per batch named earlier in the implementation design is a decision.
   O-19 and O-32g are one open question; findings and options are in
-  the implementation design, section 10.7;
+  the implementation design, section 10.7, and the proposed
+  measurement plan in section 10.8 (17.16);
 * O-32h: Python work that cannot be interrupted (decoding a large body,
   per-row validation): accept with a declared, monitored allowance, or
   refuse until it is bounded.
@@ -3935,3 +3938,60 @@ alternatives in the implementation design 6.11.6):
 **Still open after this step:** O-32a … O-32h; the PostgreSQL and HTTP
 evidence for D25 (implementation design 6.11.7), none run; and the
 open points listed in 17.14 other than O-32.
+
+### 17.16 Measurement plan for SATCAT storage and batching (O-19, O-32g; proposal, 2026-12-22)
+
+**No decision.** This step records that a measurement plan has been
+drawn up for the open question of SATCAT storage batching (O-19 =
+O-32g). The plan is a **proposal** in the implementation design,
+section 10.8. It was prepared by a read-only investigation of the
+repository (HEAD `3444cce`): no measurement, test or benchmark was run,
+no database was created or connected to, no API was called, and no
+code, configuration or migration was changed. No decision number is
+assigned; numbering stays at 94.
+
+**What the plan covers** (all values and configurations in it are
+proposals, none is approved):
+
+* the existing storage route (`register_payload`,
+  `get_or_create_record`, `_get_or_create_payload`,
+  `register_failed_record`, run lock, heartbeat) and its transactions,
+  separated into facts from the code, earlier approved decisions and
+  assumptions that still have to be tested;
+* a fully isolated, disposable PostgreSQL 16 environment (no
+  development or production database, no external API, no
+  credentials, nothing left behind), with the safety measure that the
+  code under test is exported without `.env`, because the migration
+  environment loads the project's `.env`;
+* the 71,702-row sample of 16.11 as test data: it is available locally
+  outside the repository (size equal to 16.11, checksum recorded in the
+  implementation design); scenario data for mixed imports is derived
+  from it by preparing the stored state, without changing the sample or
+  the fingerprint and payload semantics;
+* scenarios A (first import), B (unchanged repeat), C (mixed) and D
+  (failure during storage, compared with decision 66 and §6.1 A);
+* a comparison of four batch strategies (fixed size; time-based with a
+  row cap; fixed size plus a hard transaction budget; one transaction);
+* which parts of a storage transaction can be bounded at all; **no
+  guaranteed heartbeat gap is calculated**;
+* the role of savepoints and subtransaction ids: the per-backend cache
+  of 64 subtransaction ids is described as a cache whose overflow can
+  affect concurrent snapshots, **not** as a limit or an established
+  problem; its effect is to be measured;
+* the measurement protocol, decision criteria (whose thresholds the
+  owner fixes before measuring) and the results needed before O-19 and
+  O-32g can be closed.
+
+**Unchanged:** every approved decision, in particular decision 66
+(partial observations of a failed import are never a baseline), D9 and
+D11 (baseline only through a `validated` outcome row in the same
+transaction as the completed run), decisions 79, 89 and 91–94
+(heartbeats at safe boundaries, bounded gap, start-up margin), and the
+commit boundaries of the importer. The service still does not commit;
+the caller owns transactions.
+
+**Still open after this step:** O-19 and O-32g (no batch size and no
+time limit chosen; they stay open until the measurements of the
+implementation design 10.8.10 have been run and assessed by the owner);
+O-32a … O-32f and O-32h; the open questions listed in the
+implementation design 10.8.11.

@@ -12,7 +12,9 @@ D21–D23), and after the document corrections of D24 (design document
 17.14: throttle request of an ended run, atomic unblock, XID sentinel,
 O-30, O-31), and after the approved direction for O-32 (design
 document 17.15, D25: header deadline, scope-lock timeout, bounded
-database phases, section 6.11); see the change history in section 16. **No PostgreSQL test
+database phases, section 6.11), and after the read-only investigation
+of SATCAT batching with a proposed measurement plan (sections 10.7 and
+10.8, O-19 and O-32g still open); see the change history in section 16. **No PostgreSQL test
 mentioned in this document has been run.**
 
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
@@ -2129,7 +2131,8 @@ decision. The earlier figures (1,000 rows per commit, 100 rows per
 batch) were never decisions and are withdrawn. With the budget of
 option 1 the batch size decides whether a storage transaction can hit
 the budget, not whether the gap stays bounded. Findings, options and
-risks: section 10.7.
+risks: section 10.7; measurement plan, including which parts of a
+storage transaction can be bounded at all: section 10.8 (10.8.6).
 
 #### 6.11.4 Recomputed maximum heartbeat gap
 
@@ -2211,7 +2214,7 @@ check refuses: the register cannot go live before that decision.
 | O-32d | value of `L` and where it applies | 10 s in all register, recovery, unblock and importer transactions | per-transaction values | — |
 | O-32e | effect of a lock timeout | run fails `database_error` (`account_scope_lock_timeout`, `import_run_lock_timeout`); no HTTP | retry the gate transaction for the same row within the run, with heartbeats | **new failure cause** where today the run would wait |
 | O-32f | bound of database phases | client-side transaction budget `W` (≤ 162 s with the defaults) | fixed `statement_timeout`; no hard bound | **new failure cause** (`transaction_budget_exceeded`); commit boundaries unchanged |
-| O-32g | SATCAT batch size (same question as O-19) | none; options A–F in 10.7.6 | — | depends on the option; A–C keep all approved semantics |
+| O-32g | SATCAT batch size (same question as O-19) | none; options A–F in 10.7.6; measurement plan 10.8 | — | depends on the option; A–C keep all approved semantics |
 | O-32h | Python work that cannot be interrupted (`P`) | accept with declared allowance and monitor | refuse until bounded (body-size limit, streaming JSON parser) | a body-size limit would be a new failure cause for SATCAT |
 
 #### 6.11.7 Tests for the bounded gap (none run yet)
@@ -2888,7 +2891,8 @@ withdrawn as values. O-19 and O-32g are the same question and stay
 open until there is enough technical evidence and the owner has chosen.
 This section collects the findings of a read-only investigation
 (repository at HEAD `d4196be`; no code run, no database used) and the
-options. It does not choose.
+options. It does not choose. The measurement plan that should provide
+the evidence is section 10.8 (proposal, nothing measured).
 
 #### 10.7.1 What the existing code does [Existing]
 
@@ -2986,7 +2990,8 @@ only `launch_library_2`). What a SATCAT importer would reuse:
   to 64 subtransaction ids per backend in shared memory and falls back
   to `pg_subtrans` lookups for concurrent snapshots beyond that
   (documented behaviour; its practical effect here is not measured;
-  LL2 pages already exceed 64 savepoints).
+  LL2 pages already exceed 64 savepoints). The cache size is not a
+  limit; what an overflow can cause and how to measure it: 10.8.7.
 
 #### 10.7.5 Is a fixed batch size necessary?
 
@@ -3048,7 +3053,483 @@ stored row for a first baseline and for a control import; the commit
 cost; peak memory of decoding and validating the array; and, for
 option B, how the elapsed-time check behaves. These are measurements to
 be planned with the implementation; they are not part of this
-investigation and add no test to the test plan.
+investigation and add no test to the test plan. The measurement plan is
+worked out in section 10.8.
+
+### 10.8 Measurement plan: SATCAT storage and batching (O-19, O-32g) [Proposal; nothing measured]
+
+**Status.** This section is a **proposal for a measurement plan**. No
+measurement, test or benchmark has been run for it, no database has
+been created or connected to, no API has been called, and no code,
+configuration or migration has been changed. Every value, grid point,
+repetition count and threshold below is a **proposed test
+configuration**, not an approved decision and not a candidate value for
+O-19/O-32g. **No batch size and no time limit is chosen here.** O-19
+and O-32g stay **To decide** until the measurements of this plan have
+been run and assessed by the owner (10.8.10). Investigation basis:
+repository at HEAD `3444cce`, read only.
+
+Markers used in this section, in addition to those of the document
+header: **[To measure]**: an assumption or effect that only a
+measurement can settle.
+
+#### 10.8.1 Existing storage route and its transactions
+
+**Facts from the code** [Existing, HEAD `3444cce`]:
+
+| # | Fact | Source |
+| --- | --- | --- |
+| F-M1 | Services never commit; the caller owns transactions (module docstring). The LL2 importer commits per listing page, per lookup batch, at completion and in the failure path | `backend/app/services/ingestion_service.py:3-18`; `backend/app/ingestion/sources/launch_library_2/importer.py:3-7, 316-318, 381-388, 429, 480, 502, 662` |
+| F-M2 | `register_payload` per row: run lock (`SELECT … FOR UPDATE`, `populate_existing`), status and time checks, adapter entity-type check, `canonical_payload_json` (recursive value check + `json.dumps` with sorted keys), SHA-256, `json.loads` of the canonical text, `get_or_create_record`, for an existing record `get_current_observation` (join with payload and run), `_get_or_create_payload`, for an existing payload a duplicate-observation lookup, observation insert, `first_seen_at`/`last_seen_at`, run counter and `_touch`, flush | `ingestion_service.py:845-970` |
+| F-M3 | `get_or_create_record` and `_get_or_create_payload` insert inside `db.begin_nested()` (SQL `SAVEPOINT` … `RELEASE SAVEPOINT`), only when the record or payload does not exist yet | `ingestion_service.py:798-843, 1159-1192` |
+| F-M4 | The canonicalisation, hashing and `json.loads` run in Python **inside** the open data transaction, after the run lock was taken | `ingestion_service.py:866-886` |
+| F-M5 | Every `register_payload` call that is not a `DUPLICATE` updates the run row (counters, `heartbeat_at`) and flushes; a `DUPLICATE` updates `heartbeat_at`. So one transaction with `N` rows issues about `N` updates of the **same** `import_runs` row | `ingestion_service.py:921-922, 962-967` |
+| F-M6 | `register_failed_record` per rejected row: run lock, counter update, `_touch`, flush; no savepoint | `ingestion_service.py:505-526` |
+| F-M7 | `heartbeat_import_run`: run lock, `_touch`, flush (no commit) | `ingestion_service.py:493-503` |
+| F-M8 | `fail_stale_import_runs` locks candidates `FOR UPDATE SKIP LOCKED`: a run whose row is locked by an open importer transaction is skipped, whatever its committed heartbeat | `ingestion_service.py:619-658` |
+| F-M9 | The equivalence check through a fingerprint only runs when the source's adapter spec declares fingerprints; without a registered spec there is no fingerprint and no entity-type check | `ingestion_service.py:1096-1157` |
+| F-M10 | Payloads and observations are immutable (ORM events and PostgreSQL triggers); `external_records`, `external_record_payloads`, `external_record_observations` have foreign keys to `external_data_sources`, to each other and (observations) to `import_runs`, all `ON DELETE RESTRICT` | `backend/app/models/ingestion.py:411-700, 740-874` |
+| F-M11 | `SessionLocal`: `autoflush=False`, default `expire_on_commit=True`; `app.database` raises at import when `DB_PASSWORD` is not set and builds its engine from `DB_*` | `backend/app/database.py:24-44` |
+| F-M12 | `backend/alembic/env.py` calls `load_dotenv(PROJECT_ROOT / ".env")` and then uses `app.database.engine`: a migration run picks up `DB_*` from the project's `.env` for every variable that is not already set in the process environment | `backend/alembic/env.py:7-13, 31` |
+| F-M13 | No `lock_timeout`, `statement_timeout` or client-side budget exists in application code (6.11) | 6.11 facts |
+| F-M14 | No SATCAT adapter, parser, importer or registry entry exists; `backend/app/ingestion/sources/` holds only `launch_library_2` | repository tree |
+| F-M15 | The PostgreSQL test helper accepts only a `TEST_DATABASE_URL` whose database name ends in `_test`, on a loopback host, not equal to the development target, verified with `current_database()` after connecting | `backend/tests/postgres_test_database.py:1-27, 128-230` |
+| F-M16 | Development and tests document `postgis/postgis:16-3.4` with a named volume (`docker-compose.yml`); no production environment is documented in the repository | `docker-compose.yml`; 6.10 |
+
+**Derived consequences, counted from the code, not measured** [Existing
+reasoning]:
+
+* Statements per row: about 12 for a new record with a new payload,
+  about 8 for an existing record with unchanged content (10.7.1). WP1
+  adds one `SELECT clock_timestamp()` per row (`_touch` with `_db_now`,
+  6.7) and changes the run lock to `FOR NO KEY UPDATE` (D16).
+* After WP1 every batch commit also commits a heartbeat: `_touch` inside
+  `register_payload` writes `max(heartbeat_at, _db_now)`, so the committed
+  value after a batch is the database time of the batch's last row
+  (6.7). Before WP1 `_touch` uses the caller's `now`; if the importer
+  passed one retrieval time for all rows, a batch commit would not move
+  the heartbeat.
+* Foreign-key checks of the record, payload and observation inserts take
+  `FOR KEY SHARE` on the referenced rows, among them the
+  `external_data_sources` row (PostgreSQL referential-integrity
+  behaviour). That conflicts with `FOR UPDATE`, which `_lock_source`
+  takes during run creation and retry
+  (`importer.py:741-755`; the Space-Track importer is proposed to do the
+  same, 6.1 L-source). The lock inventory of 6.1 lists KS-source only for
+  auth-event and link inserts; whether a concurrent run-creation
+  attempt can make a storage transaction wait (and vice versa) is
+  **[To measure]** (10.8.6).
+
+**Earlier design decisions that apply** [Approved]: validation over the
+whole array before any write (§6.1 A, decisions 64, 66); valid rows of a
+failed import may stay committed as observations, never a baseline
+(decision 66, 10.3); a baseline only as a `validated` outcome row in the
+same transaction as the completed run (D9, D11, 10.3); heartbeats only at
+safe transaction boundaries (decisions 79, 89); gap bounded, threshold ≥
+2 × bound (decisions 91–93); commit boundaries of the importer unchanged
+unless decided separately (D25, "kept unchanged"); a new full attempt
+after a failure only on a later allowed UTC day (§6.1 A.2); entity
+`satcat`, `external_id` = canonical NORAD, payload = the complete row as
+received, `source_updated_at` and `source_effective_at` NULL (§4;
+fingerprint v1 for `satcat` = the complete content is marked as a
+proposal there).
+
+**Assumptions to be tested** [To measure]:
+
+| # | Assumption | Why it matters |
+| --- | --- | --- |
+| A-M1 | The duration per stored row is roughly constant within one transaction | F-M5: `N` updates of one run row in one transaction create `N` row versions that cannot be pruned before the commit; the run-lock lookup and the update may get slower with the position in the batch |
+| A-M2 | A commit costs about the same whatever the batch size | a commit flushes WAL and records every subtransaction id of the transaction (10.8.7) |
+| A-M3 | Savepoints and subtransaction-cache overflow have no measurable effect on the importer or on concurrent sessions | 10.8.7 |
+| A-M4 | The Python work per row (F-M4) is small compared with the database round trips | decides whether a statement-based budget (O-32f) sees most of the transaction time |
+| A-M5 | The control import (mostly existing records) is faster per row than the first import | 10.7.6 option A: the right `N` may differ per scenario |
+| A-M6 | Memory is dominated by the decoded array, not by the session's unit of work | 10.7.5 |
+| A-M7 | A rollback of a failed batch is fast and leaves only dead tuples | PostgreSQL rolls back without undo; the dead tuples are vacuum work |
+| A-M8 | Concurrent run-creation attempts and `fail-stale` cause no relevant wait in a storage transaction | 10.8.6 |
+
+#### 10.8.2 Measurement environment [Proposal]
+
+A fully isolated, disposable PostgreSQL 16 environment, created for one
+measurement session and removed afterwards:
+
+| Aspect | Proposal |
+| --- | --- |
+| Server | one throwaway container from the image of `docker-compose.yml` (`postgis/postgis:16-3.4`, digest recorded), its own container name (not `constellation-monitor-db`), no `restart` policy, started with `--rm` |
+| Storage | an **anonymous** data volume on disk, removed with the container; **not** `tmpfs`, because a RAM disk hides the commit cost (WAL flush) that is one of the quantities to measure; never the named volume `postgres_data` |
+| Network | port published on `127.0.0.1` only, on a free non-default port (never 5432), or the harness in the same container network without a published port; no outbound connection is needed |
+| Credentials | a random password generated for the session and held only in the harness process environment; never read from or written to `.env`; no Space-Track or LL2 credential is set (`SPACETRACK_*`, `LL2_*` unset; the harness refuses to start when one is present) |
+| Database name | ends in `_test` and differs from `constellation_monitor` (the rules of `postgres_test_database.py`, F-M15, are applied before any DDL, including `SELECT current_database()` and the server address after connecting) |
+| Code | an export of the commit under test (`git archive`) into a scratch directory outside the repository: it contains no `.env` and no untracked files, so `alembic/env.py` (F-M12) cannot load the development configuration; in addition every `DB_*` variable and `DB_PASSWORD` is set explicitly to the throwaway target, so `app.database` (F-M11) can only ever point there |
+| Schema | `alembic upgrade head` from that export against the throwaway database, then `alembic current` must report head; no `create_all` (the migration is the real setup, including triggers) |
+| Server settings | image defaults, all recorded (10.8.8); measurement-only settings that change statistics and logging, not behaviour: `shared_preload_libraries = pg_stat_statements`, `track_io_timing = on`, `log_lock_waits = on`, `log_checkpoints = on`, `log_autovacuum_min_duration = 0`; one control repetition without them to estimate their overhead |
+| Observer | a separate read-only connection that samples statistics (10.8.8); it never writes |
+| Teardown | stop the container (removes it and its anonymous volume), verify with `docker ps -a` and `docker volume ls` that nothing with the session's name or label remains, delete the scratch export and the scratch copy of the sample; keep only the result files |
+
+What has to be approved before the plan can run (not done here): using
+Docker on the measuring machine, and fetching the image if it is not
+already present locally (a network action, but no Space-Track or LL2
+request).
+
+#### 10.8.3 Test data and database setup [Proposal; availability Existing]
+
+**Sample.** The operator's 71,702-row response (design document 16.11)
+is **available locally, outside the repository**: file
+`metadata_true_response.json`, 33,643,402 bytes (equal to 16.11), SHA-256
+`da955d3d73830ab078a815fd5498dea0109534e8efaf55518c1723195f6c849b`
+(computed during this investigation; the file content was not parsed or
+changed). It is not in the repository (`data/*` is git-ignored) and must
+not be added to it (terms of use, design document section 10). Proposed
+handling: copy it read-only into the scratch directory, verify size and
+SHA-256 before every measurement session, never modify it, delete the
+copy at teardown. Result files contain timings and counts, no row
+contents.
+
+**Existing database setup needed.** The migrated schema (10.8.2), one
+`external_data_sources` row for `spacetrack` created through
+`ExternalDataSourceService.create_data_source` (after WP3 with its
+account scope, 4.6), and runs created and started through
+`ImportRunService`. Only the services of the commit under test are
+used; no table is filled by hand except where a scenario says so
+explicitly.
+
+**What is missing today** (no substitute is generated):
+
+| Missing | Effect on the plan |
+| --- | --- |
+| SATCAT adapter spec (entity `satcat`, fingerprint v1), parser and validation (WP8) | without a registered spec the service runs without fingerprint and entity check (F-M9), so the per-row cost would be too low for rows whose content changed. The storage measurements run only once the adapter spec exists, or with a measurement-only spec that reproduces the documented mapping exactly; results from such a spec are marked as such and repeated with the real adapter |
+| WP1 (run lock `FOR NO KEY UPDATE`, `_db_now`, `commit_heartbeat`) | changes the statements per row and the heartbeat behaviour; measurements are taken on a commit with WP1 in place. A measurement before WP1 is only a reference and is labelled as such |
+| WP2 schema (`external_catalog_import_outcomes`, `external_catalog_rejected_records`, request register) and step 9 (final transaction) | scenario D's baseline checks and the cost of rejected-row storage (S7) cannot be measured before WP2; until then only the observation part of scenario D runs |
+| transaction budget mechanism (O-32f) | strategy C (hard budget) can only be measured with the mechanism; until then the harness records the duration that would have been compared with `W` |
+| rejected rows in the sample | 16.11 found none (unique, valid NORAD ids); the rejected-row path is measured with the derived variant of scenario C, not with invented rows |
+| a representative full LL2 page | `backend/tests/fixtures/ll2/` holds small fixtures only; the LL2 part of 10.8.6 cannot be measured at full page size with local data |
+
+**Derived data for scenario C** [Proposal]. The imported array is
+always the **unchanged** sample. "New", "changed" and "unchanged" are
+produced by preparing the **stored state** before the measured run,
+through the real service path in an earlier run:
+
+* *unchanged*: the row was stored before with exactly the same content;
+* *new*: the row was not stored before (left out of the preparing run);
+* *changed*: the row was stored before with a modified copy of its
+  content, in which `FILE` is lowered (for example by one, as a string,
+  keeping the JSON representation of 16.11). The genuine row of the
+  sample then has a different canonical hash, so it is stored as a new
+  payload and becomes `updated`, exactly as a real change would.
+
+The canonicalisation, hash and fingerprint functions are not touched;
+only the prepared history differs. The selection of rows per class is
+deterministic (a recorded seed over the NORAD ids). Proposed mixes, as
+test configurations only: about 15 % changed (the share named in the
+documented best practice, design document §6.1 facts), a small share
+of new rows, the rest unchanged; plus one mix with a much higher
+changed share to show the sensitivity. For the rejected-row variant a
+recorded set of positions is marked as rejected by the harness and sent
+through `register_failed_record` (and, after WP2, the rejected-row
+insert) instead of `register_payload`; the rows themselves are not
+altered. The prepared state is saved once as a template database
+(`CREATE DATABASE … TEMPLATE …`) inside the throwaway server, so every
+repetition starts from an identical state.
+
+#### 10.8.4 Scenarios [Proposal]
+
+Common to all scenarios: the full decoded and validated array is in
+memory before the first write (approved order); storage uses
+`register_payload` per row under the strategy being measured
+(10.8.5); a heartbeat transaction (`commit_heartbeat`, 6.8, or before
+WP1 `heartbeat_import_run` + commit) precedes each batch as proposed in
+6.11.3 S6; measured quantities per scenario are those of 10.8.8.
+
+| Scenario | Prepared state | Run | Specific questions |
+| --- | --- | --- | --- |
+| **A. First import** | migrated schema, source, no SATCAT records | one run storing all 71,702 rows | per-row duration of the `CREATED` path and its trend within a transaction (A-M1); savepoints per row (10.8.7); WAL volume; growth of tables and indexes; transaction ids consumed |
+| **B. Unchanged repeat** | template after one complete scenario-A run (run completed) | one new run storing the same 71,702 rows | per-row duration of the `UNCHANGED` path (one observation insert per row, no payload, no savepoint in the service); the `first_seen_at`/`last_seen_at` updates; comparison with A (A-M5) |
+| **C. Mixed import** | template prepared as in 10.8.3 | one new run with the full sample | per-row duration per outcome (`CREATED`, `UPDATED`, `UNCHANGED`) and the fingerprint comparison on changed rows; rejected-row variant (S7) |
+| **D. Failure during storage** | template of A or C; for the baseline part (after WP2) a template with one earlier `validated` outcome | a run in which batch `k` (not the first) fails | see below |
+
+**Scenario D variants** (fault injection only inside the throwaway
+database or the harness):
+
+| Variant | Injected fault | Expected under the approved rules (to be confirmed) |
+| --- | --- | --- |
+| D1 | database error in batch `k`: a temporary trigger in the throwaway database raises on the insert of a chosen observation | batches `1 … k−1` committed (records, payloads, observations, counters); every row of batch `k` absent, including records and payloads created in its savepoints and its counter and heartbeat changes; failure path in a new transaction; run `failed`, `database_error`; no outcome row |
+| D2 | Python exception after row `j` of batch `k` (harness hook) | as D1; run `failed` with the category the SATCAT importer maps an unexpected error to (`internal_error` in the LL2 analogue, `importer.py:411-416`) |
+| D3 | connection of the importer terminated during batch `k` (`pg_terminate_backend` from the observer) | batch `k` absent; failure path on a new connection; if that also fails, the run stays `running` and `fail-stale` fails it later (`interrupted`) |
+| D4 | harness process killed during batch `k` | batch `k` absent; run `running` with an ageing committed heartbeat; `fail-stale` (with a small test threshold) fails it `interrupted`; no outcome row |
+| D5 (after WP2) | D1 with an earlier `validated` outcome present | as D1; the earlier outcome stays the latest validated baseline; no `validated` outcome for the failed run; the delta bookmark unchanged (it uses completed runs only) |
+
+Recorded for every variant: which rows exist per table afterwards
+(compared with what batches `1 … k−1` should contain), the run status,
+category and counters, `records_received` against the committed
+observation count, the presence of outcome rows, the time from the
+fault to the run's final status, the rollback duration, and the dead
+tuples left by the rolled-back batch (A-M7). The result is compared with
+decision 66, 10.3, PG-G6, PG-G7, PG-S5 and PG-S6; any difference is
+reported as a design finding, not adjusted in the harness.
+
+#### 10.8.5 Batch strategies compared [Proposal; no strategy chosen]
+
+Strategies A–D below correspond to options A–D of 10.7.6. "Max
+transaction duration" in strategy C is read as a **hard** budget that
+aborts the transaction (O-32f, option 1); a **soft** limit that closes
+the batch early and commits is strategy B with a row cap.
+
+| | A. Fixed batch size `N` | B. Time-based batches with row cap | C. Fixed `N` plus maximum transaction duration (hard) | D. One storage transaction |
+| --- | --- | --- | --- | --- |
+| Advantages | simplest; deterministic batch boundaries; partial results reproducible between runs | bounds the transaction time directly; adapts to scenario, cache state and load | hard bound from the budget, `N` only tunes commit frequency; deterministic boundaries while the database is healthy | fewest commits and heartbeat transactions; observations all or nothing |
+| Disadvantages | not a time bound; one `N` may be too large for A and needlessly small for B (A-M5) | boundaries differ between runs; one clock check per row; the cap still needs a value; harder to compare runs | a slow but healthy database fails the run (`transaction_budget_exceeded`), a **new failure cause**; needs the budget mechanism | conflicts with the bounded gap unless the whole storage phase fits `W`; longest hold of the run-row lock; largest unit of work and row-version chain on the run row (F-M5) |
+| Heartbeat and stale detection | gap of one batch = `N` × per-row time + commit: bounded only if per-row time is bounded; batch commits carry the heartbeat after WP1 | gap ≈ time limit + one row + commit: closest to a bound, still conditional on the last row and the commit | gap ≤ `W` + overshoot (conditional, 6.11.4); exceeding it ends the run instead of stretching the gap | whole storage phase in one gap; while the transaction is open `fail-stale` skips the run (F-M8), but the committed heartbeat ages and the gap monitor (6.10) reports it |
+| Total processing time | `71,702 / N` commits and heartbeat transactions; falls with `N` until per-row effects (A-M1) dominate | depends on the limit; similar to A at the same mean batch size | as A; failed runs waste their whole work | shortest if A-M1 holds, otherwise possibly longest |
+| Database load | many small transactions: more commits, WAL flushes and run-row updates across transactions | as A | as A | one long transaction: long-lived snapshot (holds back vacuum horizon), long subtransaction list, long run-row version chain |
+| Rollback on a failure | at most one batch of `N` rows | at most one time slice | at most one batch | all stored rows of the run |
+| Implementation and recovery | trivial loop; recovery unchanged (`fail-stale`, new attempt on a later day) | monotonic clock check per row plus cap; recovery unchanged | depends on O-32f; recovery unchanged; distinguishing `57014` budget from other errors (6.11.2) | trivial; recovery unchanged, but a crash loses all storage work |
+
+Under every strategy the approved semantics hold: no heartbeat inside a
+batch, valid rows of a failed run stay observations, no baseline before
+the final transaction (10.7.6). A bulk path (10.7.6 option F) is outside
+this comparison and needs its own design decision (10.8.9, criterion 5).
+
+#### 10.8.6 Heartbeat bounds per component [Proposal; no bound calculated]
+
+Starting point: 6.11, in particular segment G5 (HB → data transaction →
+commit) and G8 (validation), and the classification of 6.11.4. The table
+says which part of one storage transaction can be bounded, by what, and
+what a measurement can and cannot contribute.
+
+| Component | Mechanism that could bound it | Status | Kind of bound |
+| --- | --- | --- | --- |
+| Lock waits in a storage transaction (run row: L-run held by `fail-stale` or another writer of the run; source row: KS-source versus L-source of a concurrent run creation, 10.8.1; unique-index waits for a concurrent insert of the same key) | `lock_timeout = L` per acquisition (O-32d), cancelled with `55P03` | no `lock_timeout` today (F-M13); the source-row pair is not in the lock inventory | **conditional**: bounded by `k · L` once configured and PG-G12 shows `k`; a measurement shows observed waits under the tested contention only |
+| SQL execution per statement | `statement_timeout` set from the remaining budget `W` (O-32f option 1) | no mechanism today | **conditional** on O-32f and PG-G9; measured statement durations give a distribution, not a bound |
+| Python work between statements: canonicalisation, SHA-256, `json.loads` (F-M4), ORM flush bookkeeping, result objects; the importer's own per-row code | none can interrupt it; a budget only notices it at the next statement | — | **no reliable bound**; per-row maxima can be measured (overshoot of 6.11.4) |
+| `COMMIT` | not shown to be covered by `statement_timeout`; depends on WAL flush, storage and the number of subtransaction ids | — | **no reliable bound**; conditional on the storage; measured per batch size |
+| Client–server round trips | no client-side timeout for result waits today; TCP keepalive or `tcp_user_timeout` would only end a dead connection | — | **no bound today**; measured as the difference between client-side and server-side statement time |
+| JSON decoding of the SATCAT body (S4) | none inside one decoding call; body size not limited | O-32h | **no reliable bound**; the duration for the 33.6 MB sample can be measured, it does not bound future, larger bodies |
+| Per-row validation (S5) | heartbeat between rows when the interval has passed | proposal 6.11.3 | **measured value per row**, not a guarantee; G8 = `I + P_row + W` stays conditional |
+| LL2: JSON decoding of a page body (G4) and `split_launch` per launch **inside** the page transaction (`importer.py:577-646`), with an unlimited number of payload flights per launch | none | — | **no reliable bound**; cannot be measured at full page size with local data (10.8.3) |
+
+**No guaranteed maximum heartbeat gap is calculated in this plan.** A
+measured maximum is an observation under the recorded conditions, never
+an upper bound. The formula of 6.11.4 stays the only place where a bound
+is computed, and only from components that are proven bounds.
+
+#### 10.8.7 PostgreSQL subtransactions and savepoints [Proposal; effects To measure]
+
+**How many savepoints a SATCAT import can create** (counted from the
+code; not measured):
+
+| Path | Service savepoints per row (F-M3) | With a per-row savepoint in the importer (as LL2 per launch) | Full sample |
+| --- | --- | --- | --- |
+| new record, new payload (scenario A) | 2 | 3 | 143,404 or 215,106 per first import |
+| existing record, changed content | 1 | 2 | per changed row |
+| existing record, unchanged | 0 | 1 | 0 or 71,702 per control import |
+| rejected row (`register_failed_record`) | 0 | 0 or 1 | per rejected row |
+
+Each savepoint costs two extra statements (`SAVEPOINT`, `RELEASE
+SAVEPOINT`). Whether the SATCAT importer wraps each row in a savepoint
+is itself not decided.
+
+**Relevant PostgreSQL mechanisms** (documented behaviour of PostgreSQL;
+how they show up in this code base is [To measure]):
+
+* A subtransaction gets its own transaction id when it first writes or
+  locks a row; its parent subtransactions then get one too. Released
+  savepoints keep their id until the top-level transaction ends. Every
+  such id consumes transaction-id space (relevant for freeze and
+  wraparound vacuum, not a limit for the import).
+* Each backend caches up to 64 subtransaction ids in shared memory
+  (`PGPROC_MAX_CACHED_SUBXIDS`). Beyond that the backend's cache is
+  marked as overflowed. This is **not a limit**: the transaction
+  continues normally. The consequence is that other sessions taking a
+  snapshot while that transaction is open get a "suboverflowed"
+  snapshot and, for visibility checks of transaction ids in the
+  affected range, look up `pg_subtrans` (an SLRU cache) instead of the
+  snapshot array. Under concurrent reads this can cause extra SLRU
+  reads and lightweight-lock waits; without concurrent snapshots it
+  has little effect. With hot-standby replicas the effects are known to
+  be larger; no replica is documented for this project.
+* At commit, the status of every subtransaction id is recorded in the
+  commit log and the commit record lists them, so commit work grows with
+  their number (A-M2).
+* Locking the same row (for example the source or run row through
+  foreign-key checks, or the run row through `_lock_import_run`) from
+  different subtransactions of one transaction can create MultiXacts;
+  whether and how often this happens here is unknown.
+
+**With the counts above**, a transaction of scenario A passes 64
+subtransaction ids after a few dozen rows; so any batch beyond a few
+dozen rows overflows the cache, as LL2 pages already can (10.7.4). Whether
+that matters is exactly what has to be measured; it is not assumed to
+be a problem.
+
+**Possible effects to investigate, and how** [Proposal]:
+
+| Effect | Measured through |
+| --- | --- |
+| suboverflowed snapshots in concurrent sessions | the observer and a deliberate concurrent read workload (several sessions running simple reads on the ingestion tables), each with and without an open storage transaction past 64 ids; their query latency compared |
+| `pg_subtrans` SLRU activity | `pg_stat_slru` (row for the subtransaction SLRU; name as shown by PostgreSQL 16) deltas per batch: blocks hit/read/written |
+| lightweight-lock waits | `pg_stat_activity.wait_event_type = 'LWLock'` sampled by the observer, wait events of the subtransaction SLRU |
+| commit cost versus ids per transaction | commit duration per batch against the number of subtransaction ids in it (batch size × savepoints per row) |
+| MultiXact creation | `pg_stat_slru` rows of the MultiXact SLRUs; `mxid_age(datminmxid)` before and after |
+| transaction-id consumption | transaction id before and after a run (read in separate transactions; their own consumption subtracted) |
+| per-row cost of the savepoint statements | statement timings of `SAVEPOINT`/`RELEASE` from the statement listener and `pg_stat_statements` |
+
+Only measurements can establish: whether overflow slows the importer or
+other sessions here; whether the commit cost grows noticeably with the
+id count; whether MultiXacts appear; and whether a per-row importer
+savepoint is affordable. A comparison of batch sizes on both sides of
+the overflow point, with and without the concurrent read workload, is
+part of the grid (10.8.8).
+
+#### 10.8.8 Measurement protocol [Proposal]
+
+**Variables per scenario**
+
+| Group | Variables |
+| --- | --- |
+| Per row | client-side duration of `register_payload` (monotonic clock, nanoseconds), outcome, position in its batch; split into Python time before the first statement (F-M4), time per statement (SQLAlchemy cursor-execute events), Python gaps between statements |
+| Per transaction | duration from the first statement to before `COMMIT`; `COMMIT` duration; rows; savepoints and subtransaction ids; WAL bytes (LSN difference); duration of the preceding heartbeat transaction; for strategy B the time at which the batch was closed |
+| Per run | total storage time; total run time including decoding and validation; JSON decoding time; validation time and per-row maximum; observed heartbeat gaps (observer polling the committed `heartbeat_at` at a fixed short interval) |
+| Database load | container CPU time; `pg_stat_database` deltas (commits, rollbacks, blocks read/hit, tuples inserted/updated, temp files); `pg_stat_wal`; `pg_stat_io`; `pg_stat_statements` per statement; `pg_stat_slru`; sampled lock waits (`pg_locks`, `pg_stat_activity`); size of tables and indexes before and after; `n_dead_tup` and HOT updates of `import_runs` (F-M5); checkpoints and autovacuum runs during the measurement (server log) |
+| Memory | peak RSS of the harness process; RSS after decoding, after validation and per batch; size of the session's identity map per batch; memory of the PostgreSQL backend (container) |
+
+**Grid** (test configurations, **not** candidate values): strategy A and
+C at batch sizes spaced geometrically over the whole range from one row
+to all rows (for example a factor of about 3 between neighbours), with
+extra points on both sides of the subtransaction-overflow point derived
+from 10.8.7; strategy B at a few time limits spaced geometrically, each
+with a row cap equal to the largest grid size; strategy D once per
+scenario with a stop after a recorded maximum duration. First a coarse
+pass with one repetition per point, then the full repetitions for every
+point; points are never dropped because of their result.
+
+**Repetitions.** Per configuration and scenario: one discarded warm-up
+run, then at least 5 measured warm runs; at least 3 cold runs for
+scenarios A and B. If the coefficient of variation of the total storage
+time exceeds 10 % or the per-repetition maximum transaction duration
+differs by more than 25 %, increase to 10. The order of configurations
+is randomised per round (seed recorded) to spread drift over the grid.
+
+**Cold and warm cache.** *Cold*: the container restarted (empty shared
+buffers) and, where the host allows it, the operating-system page cache
+dropped; recorded whether this was possible (in WSL2 the page cache
+belongs to the virtual machine). *Warm*: the same template restored and
+the same run repeated directly after the warm-up. Before each repetition:
+the template copied to a fresh database, `CHECKPOINT`, statistics
+counters reset, and a recorded wait for autovacuum to be idle.
+`VACUUM (ANALYZE)` after preparing a template is part of the template
+and recorded; one variant without it shows the effect of fresh
+statistics.
+
+**Reproducibility.** All parameters in one configuration file stored
+with the results; the sample's SHA-256 checked; the commit under test
+and the harness version recorded; deterministic data derivation
+(seeded); templates instead of re-preparing; raw per-row and
+per-transaction data kept (not only summaries), with a summary script
+that recomputes every reported number from the raw data.
+
+**Environment record.** Git commit and whether the export was clean;
+harness version; Python and package versions; PostgreSQL `version()`,
+image digest and every non-default setting plus `shared_buffers`,
+`work_mem`, `wal_level`, `synchronous_commit`, `fsync`,
+`full_page_writes`, `wal_buffers`, `max_wal_size`, `checkpoint_timeout`,
+autovacuum settings; host CPU model and cores, RAM, operating system,
+kernel, WSL2 and Docker versions, storage type and file system of the
+data volume; other load on the host; date and time; client–server
+round-trip time measured with a trivial query.
+
+**Outliers.** Nothing is deleted. A value above the third quartile plus
+three interquartile ranges is flagged and checked against the server
+log and the samples (checkpoint, autovacuum, host activity). A
+repetition with an identified external disturbance may be repeated, but
+both are kept and reported. Maxima are never discarded for the
+heartbeat analysis, because the gap concerns the worst case. Results
+from this environment hold for this environment: the production
+environment is not documented (F-M16), so conclusions are stated as
+measured here and repeated on production-like hardware when it becomes
+known.
+
+#### 10.8.9 Decision criteria [Proposal; thresholds To decide before measuring]
+
+The owner fixes the thresholds below **before** the measurements run, so
+that the result cannot shape the criterion: `W` (O-32f) or, while it is
+open, the admissible maximum of 6.11.4; a fraction `f` of `W` that one
+storage transaction may use under normal conditions; the acceptable
+total storage time `T_store` of a full import; and the acceptable
+database load (for example no lock wait above `L` for other sessions,
+no measurable slowdown of concurrent reads).
+
+1. **A fixed row limit is necessary** when strategy D (or a very large
+   `N`) exceeds `f · W` in any scenario or cache state, or when the
+   measurements show a cost that grows with the rows per transaction
+   (A-M1, run-row versions, commit cost per id count, rollback dead
+   tuples, session memory) independently of time.
+2. **A time limit is necessary** when no single `N` keeps the maximum
+   transaction duration of every scenario and cache state below `f · W`
+   while staying within `T_store`, or when the ratio of the maximum to
+   the median transaction duration at a fixed `N` is so large that a row
+   count cannot keep the margin.
+3. **Both are necessary** when criterion 2 holds and, in addition, a
+   row cap is needed for a reason of criterion 1 that time alone does
+   not cover (rollback size, subtransaction ids, run-row versions,
+   memory).
+4. **The existing storage service stays suitable** when, for at least
+   one configuration of strategies A–C: the per-row cost does not grow
+   with the position in the batch beyond a stated tolerance; the total
+   storage time of scenarios A, B and C is within `T_store`; the
+   database-load thresholds hold; the observed heartbeat gap during
+   storage stays below the gap allowance that 6.11.4 leaves for G5; and
+   scenario D behaves exactly as the approved rules say.
+5. **A separate bulk storage strategy should be considered** (10.7.6
+   option F; its own design decision) when criterion 4 fails for every
+   configuration, in particular when `T_store` cannot be met or round
+   trips dominate the per-row time. Such a strategy must keep the
+   approved semantics: per-row outcomes and counters, fingerprint
+   equivalence against the current payload, immutability, one
+   observation per record and run, partial results only as observations
+   of a failed run, and the baseline only in the final transaction.
+
+Constraints on every option [Approved]: the service does not commit (the
+caller owns transactions); observations committed before a later
+failure stay; a failed full import produces no baseline; only a fully
+validated import can replace the valid baseline; existing commit
+boundaries (LL2 pages, lookup phase B, the SATCAT final transaction) are
+not changed implicitly by any choice made for SATCAT storage.
+
+#### 10.8.10 Results needed before O-19 and O-32g can be closed
+
+1. The thresholds of 10.8.9 fixed by the owner before measuring.
+2. Scenarios A, B and C measured on a commit with WP1 in place and with
+   the real SATCAT adapter spec (or a marked measurement spec repeated
+   later), over the full grid, with the repetitions and environment
+   record of 10.8.8.
+3. Per configuration: the distribution of per-row duration per outcome,
+   its trend within a batch, the maximum transaction and commit
+   durations, total storage time, database load and peak memory.
+4. The savepoint and subtransaction measurements of 10.8.7, with and
+   without concurrent reads.
+5. Scenario D1–D4 results compared with the approved rules, and D5 once
+   WP2 exists; every deviation resolved as a design finding.
+6. The observed heartbeat gaps during storage compared with the
+   allowance of 6.11.4, together with the decision on O-32f (the budget
+   decides whether strategy C exists and what `W` is).
+7. An assessment against criteria 1–5 of 10.8.9, presented to the owner
+   with the raw data; then the owner's choice of strategy and value(s).
+
+Until all seven exist, O-19 and O-32g stay **To decide**, and no batch
+size or time limit appears in code, configuration or this document as a
+decided value.
+
+#### 10.8.11 Open questions arising from this plan [To decide]
+
+* Is the measuring machine (the WSL2 development host) acceptable, or
+  must the measurements wait for a production-like environment?
+* May the measurement harness register a measurement-only SATCAT
+  adapter spec before WP8, or must the measurements wait for WP8?
+* Does the SATCAT importer wrap each row in its own savepoint (as LL2
+  does per launch)? This changes the savepoint counts of 10.8.7.
+* Does the storage transaction ever wait for a concurrent run-creation
+  attempt through the source row (10.8.1)? If so, the lock inventory of
+  6.1 needs a KS-source entry for the ingestion inserts.
+* Thresholds of 10.8.9 (`f`, `T_store`, load criteria) and their owner.
 
 ---
 
@@ -3400,7 +3881,7 @@ the decision does not replace it.
 | O-16 | LL2 request types in reconciliation | **Decided**: types by HTTP operation; scope pass `launch_window_list`; no reconciliation type (9.3) | D22, decision 84 | — (LL2-18) | no |
 | O-17 | `records_received` for LL2 | Implementation detail: NULL (design doc 7.1: "when available") | D15 | — | no |
 | O-18 | LL2 account identities | Outside 3.5.3; provisional scopes stay | D17, decision 48 | — | not for 3.5.3 |
-| O-19 | SATCAT storage batch size | **To decide**: no approved value; the earlier "1,000 rows per commit" was never a decision and is withdrawn; same question as O-32g; findings and options in 10.7 | D1, decision 66 (partial storage), D25 (gap bound) | — (measurements, 10.7.8) | **yes** |
+| O-19 | SATCAT storage batch size | **To decide**: no approved value; the earlier "1,000 rows per commit" was never a decision and is withdrawn; same question as O-32g; findings and options in 10.7; measurement plan (proposal, not run) in 10.8; stays open until the results of 10.8.10 exist and the owner has assessed them | D1, decision 66 (partial storage), D25 (gap bound) | — (measurements, 10.8) | **yes** |
 | O-20 | `not_validated` outcome requires a failed run | **Covered**: outcome cases 1–3 end `failed` | decision 23, design doc 6.1 A.5 | PG-S3 | no |
 | O-21 | SQLSTATEs of trigger errors | Implementation detail | — | PG-T2, PG-R1 | no |
 | O-22 | Dedicated register session per run | **Covered** by separate register transactions; the second session is an implementation detail | D2, design doc 7.1 step 2 | PG-L3 | no |
@@ -3420,7 +3901,7 @@ the decision does not replace it.
 | O-32d | Lock timeout `L` and where it applies | **To decide**: proposal 10 s, per acquisition, in register, recovery, unblock and importer transactions (6.11.2) | D25, decision 94 | PG-G1, PG-G2, PG-G10, PG-G12 | **yes** |
 | O-32e | Effect of a lock timeout | **To decide** (new failure cause): run `database_error` with `account_scope_lock_timeout` / `import_run_lock_timeout`, no HTTP; alternative: retry the gate transaction for the same row (6.11.2) | D25, decision 94 | PG-G1, PG-G3, PG-G4 | **yes** |
 | O-32f | Time bound of database phases | **To decide** (new failure cause): client-side transaction budget `W` (≤ 162 s with the defaults); alternatives fixed `statement_timeout`, no hard bound; commit boundaries unchanged (6.11.3) | D25 | PG-G9, PG-G11 | **yes** |
-| O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7 | D25 | PG-G5, PG-G6 (independent of the value) | **yes** |
+| O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7; measurement plan (proposal, not run) in 10.8; stays open until the results of 10.8.10 exist and the owner has assessed them | D25 | PG-G5, PG-G6 (independent of the value); measurements of 10.8 | **yes** |
 | O-32h | Python work that cannot be interrupted (JSON decoding, per-row validation) | **To decide**: accept with declared allowance and monitor, or refuse until bounded (body-size limit, streaming parser) (6.11.4, 6.11.5) | D25, decision 93 | U-G1, PG-G11 | **yes** |
 | O-33 | Throttle request when the own run has ended | **Decided**: always `LL2ImportRunNotRunningError`, never D14 (9.5) | D24, decision 87 | — (LL2-15, LL2-15b) | no |
 | O-34 | Race between the active-administrator check and the unblock event | **Decided**: one transaction, scope lock then `FOR SHARE` on the user row (8.3) | D24, decision 88 | **PG-A13 … PG-A17** | no |
@@ -3509,3 +3990,4 @@ SQLAlchemy and Alembic are present).
 | 2026-12-22 | Corrections D24 (design document 17.14, decisions 87–91): `/api-throttle/` with an ended own run always raises `LL2ImportRunNotRunningError`, D14 only while the run is `running`, explicit decision table (9.5, 9.4, 9.6, LL2-15/15b); unblock check and event in one transaction with the scope lock and then `FOR SHARE` on the user row, lock inventory and order, tests PG-A13 … PG-A18 (8.3, 6.1, 6.2, 12.3); XID sentinel described as a conservative fail-closed guard, savepoint test PG-H13, PG-H8 extended (6.8, 6.9); new section 6.10: PostgreSQL 13 minimum with start-up check (O-30), heartbeat-margin start-up check with repository values and the conditional bound of 193 s, new open point O-32 (O-31); section 13: O-30, O-31 decided, O-32 … O-35 added; tests PG-H14, PG-H15. Corrected: the earlier heartbeat-gap estimate of about 130 s left out pool and write timeouts and backoff. |
 | 2026-12-22 | O-32 worked out after the approved direction D25 (design document 17.15, decisions 92–94): new section 6.11 with the HTTP timeouts and a total header deadline (mechanism, value, expiry classification without retry-rule change), the bounded account-scope-lock wait (holders, lock order, per-acquisition `lock_timeout`, `55P03` versus `57014` versus other database errors, fail-closed effects), the inventory of LL2 and SATCAT database phases with new heartbeat points at safe boundaries and unchanged commit semantics, the transaction budget, the recomputed gap (`B_bounded = 4W + 250 s` with the proposed values, `W ≤ 162 s`), the refined start-up acceptance and tests HT-1 … HT-5, PG-G1 … PG-G12, U-G1; 9.4 classification row for the deadline; section 13: O-32 direction decided, O-32a … O-32h open; section 14 and 15 updated. |
 | 2026-12-22 | SATCAT batch processing investigated (read-only): new section 10.7 with the existing storage path and its statements per row, the approved constraints, the open proposals, the unknowns, whether a fixed batch size is necessary, options A–F and risks; O-19 and O-32g marked undecided and recognised as one question; the earlier figures 1,000 rows per commit (O-19) and 100 rows per batch (O-32g) withdrawn as values; 6.11.3, 6.11.6, 10.2 steps 7 and 8 adjusted. No other design choice changed. |
+| 2026-12-22 | Measurement plan for SATCAT storage and batching (read-only investigation at HEAD `3444cce`, nothing measured): new section 10.8 with the existing storage route and its transactions (facts F-M1 … F-M16, approved rules, assumptions A-M1 … A-M8), a disposable PostgreSQL 16 measurement environment, availability of the 71,702-row sample (outside the repository, SHA-256 recorded) and what is missing (SATCAT adapter, WP1, WP2, budget mechanism), scenarios A–D, comparison of batch strategies A–D, which parts of a storage transaction can be bounded (no gap bound calculated), savepoints and subtransaction-cache overflow, measurement protocol, decision criteria and the results needed before O-19 and O-32g can be closed. All values and configurations are proposals; no batch size or time limit chosen; O-19 and O-32g stay open. References in 10.7, 6.11.3, 6.11.6 and section 13 updated. |
