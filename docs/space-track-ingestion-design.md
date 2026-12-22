@@ -1115,10 +1115,12 @@ configuration, decided in its own design.
 
 ### 7.3 Account scopes `external_api_account_scopes` (decision D12)
 
-**Status** [approved, D12 and decision 44, 17.8]: the table name, its
-role, the storage of the source–scope relation in a separate link
-table, the database invariant, the locking rule, the creation and
-migration rules and the interim LL2 configuration below are approved.
+**Status** [approved, D12, decision 44 and decision 45, 17.8]: the
+table name, its role, the storage of the source–scope relation in a
+separate link table, the database invariant and its enforcement with
+one deferred constraint trigger on `external_data_sources` (decision
+45), the locking rule, the creation and migration rules and the
+interim LL2 configuration below are approved.
 The concrete schema (final columns, types, constraints, indexes,
 trigger code, migration code) is **not** approved; it is reviewed with
 the complete schema. Everything marked "open" is still to be decided.
@@ -1210,10 +1212,20 @@ open]:
 * **Source and link in one transaction**: because the check is
   deferred, the application first inserts the `external_data_sources`
   row and then the link row (the link's foreign key needs the source),
-  in the same transaction. The check only runs at commit. If a session
-  switches the trigger to immediate (`SET CONSTRAINTS … IMMEDIATE`),
-  the check fires right after the source insert, before the link
-  exists, and fails; that fails closed.
+  in the same transaction. By default the check only runs at commit.
+  A session can switch the trigger to immediate (`SET CONSTRAINTS …
+  IMMEDIATE`); the check then runs earlier (at the end of the inserting
+  statement, or, for events already pending, at the moment of the `SET
+  CONSTRAINTS` command), and its outcome depends on the state at that
+  moment:
+  * if the link row does not exist yet when the check runs, the check
+    fails and the transaction is aborted;
+  * if the link row already exists when the check runs, the check can
+    pass.
+
+  Either way the core rule holds: the application inserts the source
+  and its link in the same transaction, and a source without a link
+  can never be committed.
 * **Staying true afterwards**: as long as no explicit, controlled move
   procedure exists, links can be neither deleted nor changed (a BEFORE
   UPDATE OR DELETE trigger on the link table, plus a TRUNCATE block, as
