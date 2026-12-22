@@ -13,7 +13,10 @@ from sqlalchemy import func, select
 
 from app.ingestion.registry import AdapterRegistry
 from app.ingestion.sources.launch_library_2.adapter import register_launch_library_2
-from app.ingestion.sources.launch_library_2.config import LL2Settings
+from app.ingestion.sources.launch_library_2.config import (
+    ACCOUNT_SCOPE_KEYS,
+    LL2Settings,
+)
 from app.ingestion.sources.launch_library_2.importer import (
     LL2Importer,
     LL2ImportError,
@@ -36,7 +39,7 @@ from app.services.ingestion_service import (
     ExternalRecordService,
     ImportRunService,
 )
-from ingestion_support import pg  # noqa: F401  (fixture)
+from ingestion_support import db_clock, pg  # noqa: F401  (fixture)
 from ll2_fake import HOST, NOW, FakeLL2, launch_id, make_launch
 
 KEY = "launch_library_2"
@@ -68,7 +71,8 @@ def source(pg, registry):  # noqa: F811
         ExternalDataSourceService(db, registry).create_data_source(
             ExternalDataSourceCreate(key=KEY, name="Launch Library 2",
                                      base_url=f"https://{HOST}",
-                                     configuration={"scope": {}}))
+                                     configuration={"scope": {}}),
+            account_scope_key=ACCOUNT_SCOPE_KEYS[KEY])
         db.commit()
     return pg
 
@@ -249,6 +253,28 @@ def test_clock_skew_fails_as_configuration(source, registry) -> None:
     report = imp.run("initial")
     assert (report.status, report.error_category) == ("failed", "configuration")
     assert records(source, "launch") == {}
+
+
+def test_run_timestamps_come_from_the_database_clock(source, registry) -> None:
+    """LL2-I11 (decision 78): every timestamp of a completed and of a
+    failed LL2 run comes from the database clock and is ordered
+    ``started_at <= heartbeat_at <= completed_at``; the importer's fake
+    clock (``NOW``) only drives business values."""
+    before = db_clock(source)
+    report = importer(source, registry, FakeLL2(spread(2)), Clock()).run("initial")
+    assert report.status == "completed"
+    fake = FakeLL2(spread(2))
+    imp = importer(source, registry, fake, Clock())
+    fake.server_time = NOW + timedelta(minutes=10)  # clock skew: run fails
+    report = imp.run("incremental")
+    assert report.status == "failed"
+    after = db_clock(source)
+
+    completed, failed = runs(source)
+    assert (completed.status, failed.status) == ("completed", "failed")
+    for run in (completed, failed):
+        assert before <= run.started_at <= run.heartbeat_at <= run.completed_at <= after
+        assert NOW not in (run.started_at, run.heartbeat_at, run.completed_at)
 
 
 # --- Incremental import, failures and retry -------------------------------------

@@ -5,6 +5,14 @@ from app.models.constellation import (
     OrbitalPlane,
     OrbitalShell,
 )
+from app.models.external_api import (
+    ExternalApiAccountScope,
+    ExternalApiAuthEvent,
+    ExternalApiRequest,
+    ExternalCatalogImportOutcome,
+    ExternalCatalogRejectedRecord,
+    ExternalDataSourceAccountScope,
+)
 from app.models.ingestion import (
     ExternalDataSource,
     ExternalRecord,
@@ -28,7 +36,13 @@ __all__ = [
     "ArchitectureVersion",
     "Constellation",
     "ConstellationCategory",
+    "ExternalApiAccountScope",
+    "ExternalApiAuthEvent",
+    "ExternalApiRequest",
+    "ExternalCatalogImportOutcome",
+    "ExternalCatalogRejectedRecord",
     "ExternalDataSource",
+    "ExternalDataSourceAccountScope",
     "ExternalRecord",
     "ExternalRecordObservation",
     "ExternalRecordPayload",

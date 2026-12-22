@@ -44,6 +44,17 @@ DEVELOPMENT_SOURCE_KEYS = frozenset(
     key for key, host in SOURCE_HOSTS.items() if host == DEVELOPMENT_HOST
 )
 SOURCE_KEYS = tuple(SOURCE_HOSTS)
+# The external API account scope of each data source (phase 3.5.3,
+# decision 48, section 4.6): production and development use separate
+# LL2 accounts; both development sources share one.
+ACCOUNT_SCOPE_KEYS: dict[str, str] = {
+    PRODUCTION_SOURCE_KEY: "launch_library_2_production",
+    DEVELOPMENT_SOURCE_KEY: "launch_library_2_development",
+    DEVELOPMENT_HISTORICAL_SOURCE_KEY: "launch_library_2_development",
+}
+assert set(ACCOUNT_SCOPE_KEYS) == set(SOURCE_KEYS), (
+    "ACCOUNT_SCOPE_KEYS must cover exactly the LL2 SOURCE_KEYS"
+)
 API_VERSION = "2.3.0"
 LAUNCHES_PATH = f"/{API_VERSION}/launches/"
 THROTTLE_PATH = f"/{API_VERSION}/api-throttle/"

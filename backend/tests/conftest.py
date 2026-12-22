@@ -48,6 +48,14 @@ def test_database() -> Iterator[sessionmaker[Session]]:
     excluded_tables = {
         "satellite_constellation_memberships",
         "satellite_assignments",
+        # External API register (phase 3.5.3): PostgreSQL-only CHECK
+        # expressions; present in PostgreSQL, absent here (SQ-1).
+        "external_api_account_scopes",
+        "external_data_source_account_scopes",
+        "external_api_requests",
+        "external_api_auth_events",
+        "external_catalog_import_outcomes",
+        "external_catalog_rejected_records",
     }
     sqlite_tables = [
         table

@@ -13,6 +13,7 @@ from sqlalchemy import delete, func, inspect, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError, InvalidRequestError
 
 from app.ingestion.registry import AdapterRegistry, SourceAdapterSpec
+from app.ingestion.requests.recovery import StaleRunRecovery
 from app.models.ingestion import (
     ExternalDataSource,
     ExternalRecord,
@@ -41,7 +42,7 @@ from app.services.ingestion_service import (
     RecordOutcome,
     compute_payload_hash,
 )
-from ingestion_support import pg  # noqa: F401  (fixture)
+from ingestion_support import db_clock, insert_running_run, pg  # noqa: F401  (fixture)
 
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
@@ -89,7 +90,8 @@ def _create_source(pg, key: str = "source_a", *, is_active: bool = True) -> int:
                 name=key.replace("_", " ").title(),
                 base_url="https://example.org/api",
                 is_active=is_active,
-            )
+            ),
+            account_scope_key="test_scope",
         ).id
 
 
@@ -208,7 +210,8 @@ def test_data_source_key_is_unique(pg) -> None:
     with pg() as db, db.begin():
         with pytest.raises(ServiceConflictError):
             ExternalDataSourceService(db).create_data_source(
-                ExternalDataSourceCreate(key="source_a", name="Other")
+                ExternalDataSourceCreate(key="source_a", name="Other"),
+                account_scope_key="test_scope",
             )
     with pg() as db:
         db.add(ExternalDataSource(key="source_a", name="Duplicate"))
@@ -249,14 +252,16 @@ def test_configuration_requires_a_typed_adapter_model(pg) -> None:
             ExternalDataSourceService(db, REGISTRY).create_data_source(
                 ExternalDataSourceCreate(
                     key="no_adapter", name="N", configuration={"page_size": 5}
-                )
+                ),
+                account_scope_key="test_scope",
             )
 
     with pg() as db, db.begin():
         source = ExternalDataSourceService(db, REGISTRY).create_data_source(
             ExternalDataSourceCreate(
                 key="spacetrack", name="Space-Track", configuration={"page_size": 5}
-            )
+            ),
+            account_scope_key="spacetrack",
         )
         source_id = source.id
     with pg() as db:
@@ -276,7 +281,8 @@ def test_invalid_typed_configuration_does_not_echo_input(pg, configuration) -> N
             ExternalDataSourceService(db, REGISTRY).create_data_source(
                 ExternalDataSourceCreate(
                     key="spacetrack", name="N", configuration=configuration
-                )
+                ),
+                account_scope_key="spacetrack",
             )
     assert "S3cr3tValue42" not in str(exc_info.value)
     assert "configuration" in str(exc_info.value)
@@ -292,17 +298,23 @@ def test_create_start_and_complete(pg) -> None:
     assert (run.status, run.attempt, run.retry_of_import_run_id) == ("pending", 1, None)
     assert run.started_at is None and run.heartbeat_at is None
 
+    before = db_clock(pg)
     with pg() as db, db.begin():
         ImportRunService(db).start_import_run(run_id, now=T0)
+    after = db_clock(pg)
     run = _run(pg, run_id)
     assert run.status == "running"
-    assert run.started_at == T0 and run.heartbeat_at == T0
+    # Database clock, one value for both; the injected now is ignored.
+    assert before <= run.started_at <= after
+    assert run.heartbeat_at == run.started_at
 
     _register(pg, run_id, {"v": 1}, now=at(1))
+    before = db_clock(pg)
     _complete(pg, run_id, at(2))
+    after = db_clock(pg)
     run = _run(pg, run_id)
     assert run.status == "completed"
-    assert run.completed_at == at(2)
+    assert before <= run.completed_at <= after
     assert (run.records_received, run.records_created) == (1, 1)
     _assert_counts_balanced(run)
 
@@ -310,7 +322,8 @@ def test_create_start_and_complete(pg) -> None:
 def test_typed_parameters(pg) -> None:
     with pg() as db, db.begin():
         ExternalDataSourceService(db, REGISTRY).create_data_source(
-            ExternalDataSourceCreate(key="spacetrack", name="Space-Track")
+            ExternalDataSourceCreate(key="spacetrack", name="Space-Track"),
+            account_scope_key="spacetrack",
         )
     with pg() as db, db.begin():
         run = ImportRunService(db, REGISTRY).create_import_run(
@@ -347,7 +360,8 @@ def test_completion_with_warnings_and_failed_records(pg) -> None:
     run = _run(pg, run_id)
     assert run.status == "completed_with_warnings"
     assert (run.records_received, run.records_failed) == (2, 1)
-    assert run.heartbeat_at == at(2)
+    # The failed record moved the heartbeat forward on the database clock.
+    assert run.started_at <= run.heartbeat_at <= run.completed_at
     _assert_counts_balanced(run)
 
 
@@ -357,6 +371,7 @@ def test_failed_import_stays_visible_and_redacted(pg, caplog) -> None:
     _register(pg, run_id, {"v": 1}, now=at(1))
 
     caplog.set_level(logging.INFO, logger="app.ingestion")
+    before = db_clock(pg)
     with pg() as db, db.begin():
         ImportRunService(db).fail_import_run(
             run_id,
@@ -369,10 +384,11 @@ def test_failed_import_stays_visible_and_redacted(pg, caplog) -> None:
             ),
             now=at(2),
         )
+    after = db_clock(pg)
 
     run = _run(pg, run_id)
     assert run.status == "failed"
-    assert run.completed_at == at(2)
+    assert before <= run.completed_at <= after
     for secret in ("hunter2", "alice", "abcdef123456"):
         assert secret not in run.error_summary
         assert secret not in caplog.text
@@ -436,15 +452,18 @@ def test_payloads_only_accepted_while_running(pg) -> None:
 
 
 def test_retrieved_at_is_set_by_the_service(pg) -> None:
+    """PG-K7 (D27, decision 96): ``retrieved_at`` is the caller's
+    provenance time and is not compared with ``started_at`` (database
+    clock), so a registration whose ``now`` lies before the run start is
+    accepted and stored as given."""
     _create_source(pg)
-    run_id = _create_run(pg, started_at=at(10))
+    run_id = _create_run(pg)
+    started_at = _run(pg, run_id).started_at
+    assert at(5) < started_at  # the fixed test clock lies before the start
 
-    with pytest.raises(ServiceValidationError):
-        _register(pg, run_id, {"v": 1}, now=at(5))  # before the run started
-
-    _, _, _, observation_id, _ = _register(pg, run_id, {"v": 1}, now=at(11))
+    _, _, _, observation_id, _ = _register(pg, run_id, {"v": 1}, now=at(5))
     with pg() as db:
-        assert db.get(ExternalRecordObservation, observation_id).retrieved_at == at(11)
+        assert db.get(ExternalRecordObservation, observation_id).retrieved_at == at(5)
 
     # Without an explicit clock the service uses the current time.
     before = datetime.now(timezone.utc)
@@ -454,6 +473,11 @@ def test_retrieved_at_is_set_by_the_service(pg) -> None:
             PayloadRegistration(entity_type="launch", external_id="x", payload={}),
         )
         assert before <= result.observation.retrieved_at <= datetime.now(timezone.utc)
+
+    # The other checks are unchanged: a run that is not running is refused.
+    _complete(pg, run_id, at(6))
+    with pytest.raises(ServiceConflictError):
+        _register(pg, run_id, {"v": 2}, now=at(5))
 
 
 # --- Database guards on import runs -----------------------------------------
@@ -623,10 +647,12 @@ def test_resume_a_running_run_does_not_double_count(pg) -> None:
         assert resumed.id == run_id
         service.resume_import_run(run_id, now=at(30))
 
+    before = db_clock(pg)
     outcomes = [
         _register(pg, run_id, payload, now=at(31), external_id=external_id)[0]
         for payload, external_id in items
     ]
+    after = db_clock(pg)
     assert outcomes == [
         RecordOutcome.DUPLICATE,
         RecordOutcome.DUPLICATE,
@@ -634,7 +660,7 @@ def test_resume_a_running_run_does_not_double_count(pg) -> None:
     ]
     run = _run(pg, run_id)
     assert (run.records_received, run.records_created) == (3, 3)
-    assert run.heartbeat_at == at(31)
+    assert before <= run.heartbeat_at <= after
     assert _count(pg, ExternalRecordObservation) == 3
 
 
@@ -643,37 +669,63 @@ def test_heartbeat_never_goes_back(pg) -> None:
     run_id = _create_run(pg)
     with pg() as db, db.begin():
         ImportRunService(db).heartbeat_import_run(run_id, now=at(10))
+    first = _run(pg, run_id).heartbeat_at
     with pg() as db, db.begin():
         ImportRunService(db).heartbeat_import_run(run_id, now=at(5))
-    assert _run(pg, run_id).heartbeat_at == at(10)
+    second = _run(pg, run_id).heartbeat_at
+    assert second >= first  # database clock, only forward
+    # A heartbeat ahead of the database clock (moved forward with an
+    # UPDATE) is never moved back by a later heartbeat.
+    with pg() as db, db.begin():
+        ahead = db.execute(
+            text(
+                "UPDATE import_runs SET heartbeat_at = clock_timestamp() "
+                "+ interval '1 hour' WHERE id = :id RETURNING heartbeat_at"
+            ),
+            {"id": run_id},
+        ).scalar_one()
+    with pg() as db, db.begin():
+        ImportRunService(db).heartbeat_import_run(run_id)
+    assert _run(pg, run_id).heartbeat_at == ahead
 
 
 def test_stale_running_runs_are_detected_and_failed(pg) -> None:
-    _create_source(pg)
-    stale = _create_run(pg, run_key="crashed")
-    _register(pg, stale, {"v": 1}, now=at(1))  # last sign of life
+    source_id = _create_source(pg)
+    # Last sign of life two hours ago on the database clock; one record
+    # registered before (raw INSERT: inserts are not guarded).
+    with pg() as db, db.begin():
+        stale = insert_running_run(
+            db, source_id, timedelta(hours=2), run_key="crashed",
+            records_received=1, records_created=1,
+        )
     fresh = _create_run(pg)
     with pg() as db, db.begin():
         ImportRunService(db).heartbeat_import_run(fresh, now=at(50))
     pending = _create_run(pg, start=False)
 
     with pg() as db:
-        found = ImportRunService(db).find_stale_import_runs(
-            timedelta(minutes=30), now=at(60)
-        )
+        found = ImportRunService(db).find_stale_import_runs(timedelta(minutes=30))
         assert [run.id for run in found] == [stale]
     assert _run(pg, stale).status == "running"  # finding is read-only
 
-    with pg() as db, db.begin():
-        failed = ImportRunService(db).fail_stale_import_runs(
-            timedelta(minutes=30), now=at(60)
-        )
-        assert [run.id for run in failed] == [stale]
+    # WP5 (D32, decision 122): recovery one run per transaction, with the
+    # same stale query as the diagnostic above.
+    before = db_clock(pg)
+    with pg() as db:
+        report = StaleRunRecovery(
+            db, stale_after=timedelta(minutes=30), lock_timeout=timedelta(seconds=10),
+        ).run()
+    assert [run.run_id for run in report.recovered] == [stale]
+    assert report.stop is None and not report.incomplete
+    after = db_clock(pg)
+    assert before <= _run(pg, stale).completed_at <= after
 
     run = _run(pg, stale)
     assert run.status == "failed"
     assert run.error_category == "interrupted"
-    assert "No heartbeat since" in run.error_summary
+    assert run.error_summary.startswith("No heartbeat since ")
+    assert run.error_summary.endswith(
+        "(stale after 1800 s); the process was presumably interrupted")
     assert run.records_created == 1
     assert _run(pg, fresh).status == "running"
     assert _run(pg, pending).status == "pending"
@@ -685,7 +737,7 @@ def test_stale_running_runs_are_detected_and_failed(pg) -> None:
 
     with pg() as db:
         with pytest.raises(ServiceValidationError):
-            ImportRunService(db).find_stale_import_runs(timedelta(0), now=at(60))
+            ImportRunService(db).find_stale_import_runs(timedelta(0))
 
 
 # --- Records, payloads and observations -------------------------------------
@@ -876,7 +928,8 @@ def test_missing_source_times(pg) -> None:
 def test_gp_element_sets_one_record_per_gp_id(pg) -> None:
     with pg() as db, db.begin():
         ExternalDataSourceService(db, REGISTRY).create_data_source(
-            ExternalDataSourceCreate(key="spacetrack", name="Space-Track")
+            ExternalDataSourceCreate(key="spacetrack", name="Space-Track"),
+            account_scope_key="spacetrack",
         )
         source_id = db.scalar(select(ExternalDataSource.id))
     with pg() as db, db.begin():

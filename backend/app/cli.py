@@ -12,7 +12,13 @@ Launch Library 2 ingestion (design: docs/ll2-ingestion-design.md):
     python -m app.cli ll2-import initial|incremental|reconcile --source launch_library_2
     python -m app.cli ll2-import retry --source launch_library_2 --run-id 12
     python -m app.cli ll2-import status --source launch_library_2
-    python -m app.cli ingestion fail-stale --stale-after-minutes 30
+    python -m app.cli ingestion fail-stale   # threshold: INGESTION_STALE_AFTER_MINUTES
+
+``ingestion fail-stale`` recovers stale running runs (one run per
+transaction) and their open request rows, then runs the request backstop
+(D32). Exit codes: 0 completed, 4 incomplete (account-scope lock
+timeout; run it again later), 1 stopped or an integrity finding (the
+report then goes to standard error).
 
 Passwords are read interactively with ``getpass`` (or from standard
 input when it is not a terminal) and never accepted as command-line
@@ -24,7 +30,7 @@ import getpass
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -171,10 +177,9 @@ def build_parser() -> argparse.ArgumentParser:
     ingestion = commands.add_parser(
         "ingestion", help="Generic ingestion maintenance"
     )
+    # No threshold option: the stale threshold is the central setting
+    # INGESTION_STALE_AFTER_MINUTES (decision 67).
     ingestion.add_argument("action", choices=("fail-stale",))
-    ingestion.add_argument(
-        "--stale-after-minutes", type=_positive_int, default=30
-    )
 
     return parser
 
@@ -187,13 +192,6 @@ def _ll2_source_keys() -> tuple[str, ...]:
 
 LL2_SOURCES = _ll2_source_keys()
 INGESTION_COMMANDS = ("ll2-register-source", "ll2-import", "ingestion")
-
-
-def _positive_int(value: str) -> int:
-    number = int(value)
-    if number < 1:
-        raise argparse.ArgumentTypeError("must be a positive integer")
-    return number
 
 
 def run_ingestion_command(
@@ -216,9 +214,7 @@ def run_ingestion_command(
             )
         if args.command == "ll2-import":
             return commands.status_command(db, args.source, environ=environ)
-        return commands.fail_stale_command(
-            db, timedelta(minutes=args.stale_after_minutes)
-        )
+        return commands.fail_stale_command(db)
 
 
 def main(

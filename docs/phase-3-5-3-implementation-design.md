@@ -1,6 +1,14 @@
 # Phase 3.5.3: implementation design and technical build plan
 
-Status: **implementation design for review, not implemented.** Nothing in
+Status: **implementation design. WP1–WP4 (WP4 including D31)
+implemented and formally accepted by the owner (status update D32
+below); the WP5 design is approved and documented as decision group
+D32 (decisions 122–129; section 7, design document 17.27); the WP5
+implementation is not started and not accepted; WP6–WP8 not started.**
+*Earlier status line (kept as history):* WP1–WP3 implemented and accepted
+(according to the owner, D28 status update); WP4 including D31 implemented and tested
+in the working tree (not committed; formal acceptance by the owner pending); WP5–WP8 not started. *Original status, kept as
+history:* implementation design for review, not implemented. Nothing in
 this document has been built. No code, test, model, migration,
 configuration or database has been changed for it. Implementation
 starts only after this design is approved (design document
@@ -23,8 +31,112 @@ test and measurement approach C with the existing PostgreSQL test
 infrastructure as basis, recorded as D26, decision 95 (section 10.8.14;
 design document 17.20; the separate pilot
 environment of 10.8.13 is parked, not executed; no implementation
-approval); see the change history in section 16. **No PostgreSQL test
+approval), and after a documentation round that fixes the scope and
+acceptance of WP1 (section 1.1) and the two-part decision route for
+the transaction budget `W` (6.11.5, 13.1.2 B2), and after a final
+documentation correction of WP1 that processes the findings B1–B7 of
+the independent WP1 final review (the owner's decision to remove the
+`retrieved_at < run.started_at` validation, 6.7, formalised as D27,
+decision 96; the lock-compatibility proof PG-L15/PG-L15n; stricter
+completion criteria; sections 1.1, 6.5, 6.7, 6.8); WP1 is neither
+approved nor started; see the change history
+in section 16. **No PostgreSQL test
 mentioned in this document has been run.**
+
+*Status update (2026-12-22, D28).* According to the owner, WP1, WP2 and
+WP3 have since been implemented and accepted; their test reports are
+not part of this document, so the two sentences above describe the
+state in which the design was written and are kept as history. WP4 is
+**not started**. Decision group **D28** (decisions 97–111, design
+document 17.23) records the owner's decisions after the two read-only
+WP4 design reviews: the request-governance lock timeout (O-32d, and
+O-32e in part), `DEFER` versus retries, the own-run check in the gate
+only, no second finish attempt, a separate importer lock timeout, the
+HTTP deadline of 190 s, the initial transaction budget `W` = 150 s, the
+connect and read timeouts, the acceptance of heartbeat gaps as a
+monitored risk (O-32h), and the WP4 boundaries BL-2 … BL-6. They are
+worked into sections 1, 1.1, 5, 6.5, 6.11, 8.3, 13, 13.1, 14, 15 and 16.
+Points that D28 leaves open are listed in section 13 (O-32i, O-36 …
+O-41); no value or mechanism beyond D28 is chosen.
+
+*Status update (2026-12-22, D29).* After a further read-only WP4 design
+review the owner decided decision group **D29** (decisions 112–116,
+design document 17.24): the order of the hard refusals and the policy
+hook contract (O-36), zero-row updates and `RequestRegisterInvariantError`
+(O-37), the parameter error classes and `RequestRegisterConfigurationError`
+(O-38), the safe stop of an unreliable register, and the in-code registry
+of `ScopeRequestPolicy`. With it the documentation corrections of that
+review are made (lock-timeout statement and validation, WP8 dependency,
+windows in `ScopeRequestPolicy`, `DEFER` wait on the database clock,
+error semantics, test specifications). WP4 is still **not started** and
+needs separate, explicit permission. Points left open: section 13
+(O-32i, O-32c classification, O-39 … O-43).
+
+*Status update (2026-12-22, D30).* Decision group **D30** (decisions
+117–120, design document 17.25) closes the remaining WP4 design points:
+`RequestRegisterInvariantError` ends a run with `internal_error` and
+stays a subclass of `RequestRegisterUnavailable` (O-43); the parameter
+errors derive from `Exception`, not `ValueError`;
+`RequestRegisterConfigurationError` stays outside the
+`RequestRegisterUnavailable` hierarchy; a failed redaction of an error
+summary is replaced by the fixed text `error_summary_redaction_failed`.
+WP4 remains a design only and is **not started**; it needs separate,
+explicit permission. Points still open: O-32i, O-32c classification,
+O-39 … O-42 and the reading of `r`.
+
+*Status update (2026-12-22, D31).* WP4 was implemented afterwards in the
+working tree with separate permission (not committed; full backend
+suite 2700 passed against an isolated PostgreSQL test container). That
+implementation left the retry rules of 3.4 to the database insert guard
+only, which departs from decision 83 ("the register validates this
+table before it inserts"). Decision group **D31** (decisions 121, 121a
+and 121b, design document 17.26) closes that gap: the six retry rules
+R1–R6 are validated in `RequestRegister.plan` before the insert and a
+violation raises the existing `RequestParameterInvalid` (no new error
+class); R6 is protected against concurrent retries by an explicit
+`FOR NO KEY UPDATE` on the previous request row inside the planning
+transaction, with the check for an existing follow-up **after** that
+lock; a unique violation of `uq_external_api_requests_retry_of` becomes
+`RequestRegisterInvariantError`. No new constraint and no migration
+(5.4.1). D31 was first recorded as documentation and test specification
+only; the retry validation was implemented afterwards with the owner's
+explicit permission (next status update). D29 (112–116) and D30
+(117–120) are unchanged.
+
+*Status update (2026-12-22, WP4 and D31 implemented and tested).* WP4
+(released by the owner) and the D31 retry validation (implemented with
+the owner's explicit permission for that assignment) are implemented in
+the working tree of branch `feature/ingestion-foundation`; nothing is
+committed. Tests: the WP4 tests of 1.1 (D-1 … D-12, RG-1 … RG-15, the
+WP4 rows of 6.6 and 6.11.7, PG-U1 … PG-U8, PG-R12 … PG-R14, RT-1 …
+RT-12, PG-L16 … PG-L19) are written and pass. Full backend suite
+against an isolated, disposable PostgreSQL test container: **2756
+passed, 0 failed, 0 errors, 0 skipped**. Still pending: the owner's
+formal acceptance of WP4; WP5–WP8 are not started and each needs
+separate permission; the open points of section 13 stay open, plus the
+new open point O-45 (final LL2 allowlist mapping, before the WP6
+importer integration; 9.3). No decision is changed by this update.
+
+*Status update (2026-12-22, D32: WP5 design approved).* According to
+the owner, WP1–WP4 are formally accepted (WP4 including the D31 retry
+validation). After two read-only WP5 design reviews the owner approved
+decision group **D32** (decisions 122–129, design document 17.27): the
+recovery flow of `ingestion fail-stale` with one shared stale query
+builder (122), error handling and exit codes 0/4/1 (123), the lock
+timeout per account scope, also for the backstop (124), reporting
+(125), fixed recovery summaries (126), the backstop as part of
+`ingestion fail-stale` only (127), a missing account-scope link as an
+integrity finding (128) and the category `interrupted` reserved for
+recovery and the backstop (129, a limited hardening of the WP4 register
+inside WP5). They are worked into sections 1, 1.1, 5.1, 5.1.2, 5.2,
+5.2.1, 6.4, 6.6, 6.11.2, 6.11.7, 7, 12.3, 12.6, 13, 14 and 16. **The
+WP5 implementation is not started and not accepted**; it needs separate,
+explicit permission. Every WP5 test in this document is **planned**,
+none is written or run. WP5 adds no production caller of the
+`RequestRegister` gate (decision 108 unchanged). Outside WP5 stay: the
+importer integration, the heartbeat hooks in importers, O-40, the
+transaction budget `W` and the WP6 classification of register errors.
+D29 (112–116), D30 (117–120) and D31 (121, 121a, 121b) are unchanged.
 
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
 (below "the design document"; section numbers such as "§7.1" and
@@ -55,20 +167,179 @@ SATCAT import. In build order:
 
 | # | Work package | Main content | Depends on |
 | --- | --- | --- | --- |
-| WP1 | Run lock and run clock | `_lock_import_run` → `FOR NO KEY UPDATE` (D16, decision 59); all run timestamps from `clock_timestamp()` (decisions 69, 78); central stale threshold (decision 67); committed heartbeats at safe boundaries (decision 79); proof tests (sections 6.6 and 6.9, PG-L1/L1n/L2, PG-K1…K6, PG-H1…H12) | — |
+| WP1 | Run lock and run clock | `_lock_import_run` → `FOR NO KEY UPDATE` (D16, decision 59); all run lifecycle timestamps from `clock_timestamp()` (decisions 69, 78); central stale threshold (decision 67); `commit_heartbeat` with the XID sentinel (decisions 79, 89), not yet called by an importer; the proof and regression tests of section 1.1 | — |
 | WP2 | Schema | six new tables, functions and triggers in models (DDL events) and one migration (sections 3, 4, 11) | WP1 |
 | WP3 | Source registration | `create_data_source(..., account_scope_key=...)`, LL2 scope assignment, test fixtures with scopes (section 4.6) | WP2 |
-| WP4 | Request register | planning, gate, finalisation, decision function, policies (section 5) | WP2 |
-| WP5 | Recovery | `fail-stale` with scope → run order and request recovery, backstop (section 7) | WP4 |
-| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, heartbeat before every attempt and during body reads, restructured lookup batch (sections 6.8, 9) | WP4, WP5 |
-| WP7 | Authentication | `external_api_auth_events`, block derivation, `spacetrack-auth-unblock` (section 8) | WP4 |
-| WP8 | Space-Track client and SATCAT | client, policy, parser, validation, full/control/delta import, outcomes and rejected rows (section 10) | WP4, WP7 |
+| WP4 | Request register | planning, gate, finalisation, pure decision function, the generic `RequestPolicy` contract with `LL2RequestPolicy`, the scope-wide `ScopeRequestPolicy`, the shared stale-run predicate used by the gate only, the request-governance lock timeout (D28, decisions 97, 107–111; section 5), the policy hook contract and the order of the hard refusals, zero-row handling, the error classes and the safe stop, the `ScopeRequestPolicy` registry (D29, decisions 112–116; sections 5.1.1, 5.1.2, 5.2.1), the error hierarchy and the redaction fallback (D30, decisions 117–120; 5.1.2) | WP2 (with the scope fixtures of WP3) |
+| WP5 | Recovery | `fail-stale` with scope → run order and request recovery, backstop (section 7); per D32 (decisions 122–129, 2026-12-22): one shared stale query builder for the candidate query and `find_stale_import_runs` (no `coalesce`), the stale re-check in SQL with `stale_run_predicate`, error handling and exit codes 0/4/1, the lock timeout per account scope (also for the backstop), reporting, fixed recovery summaries, the missing-link integrity finding, and the limited register hardening that reserves `interrupted` for recovery (decision 129; part of WP5, no separate work package). One work package with three internal parts: record the design (D32), implement, validate (1.1, 12.3, 12.6); no production caller of the gate (decision 108) | WP4 |
+| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9) | WP4, WP5 |
+| WP7 | Authentication | `external_api_auth_events`, block derivation, the content of the `extra_refusal` hook for Space-Track (authentication block, one login per run), `spacetrack-auth-unblock` with the request-governance lock timeout (decision 97) (section 8) | WP4 |
+| WP8 | Space-Track client and SATCAT | client, the concrete `SpaceTrackRequestPolicy` (classes, schedule, class slots) and the `ScopeRequestPolicy` of the `spacetrack` scope (account windows), parser, validation, full/control/delta import, outcomes and rejected rows (section 10) | WP4, **WP5** (decision 108: no production caller of the gate before WP5 is accepted), WP6, WP7 — see the note below the table |
 | WP9 | Tests and documentation | matrix of section 12; update of `docs/data-model.md` and the LL2 design | all |
 
 WP1 is deliberately first: it is a precondition for every register
 write from a separate session (section 6), it changes the clock of
 existing run writes (section 6.7), and it can be proven in isolation.
-The PostgreSQL proofs of WP1 must pass before WP4–WP6 are accepted.
+Its exact scope, acceptance tests and completion criteria are in
+section 1.1. The PostgreSQL proofs of the later work packages are
+assigned there to the work package that introduces the functionality
+they need; all of them must pass before WP4–WP6 are accepted
+(section 13).
+
+**No production caller before WP5** [Approved, D28, decision 108]. The
+register and gate of WP4 are not called from any production code path
+(importer, CLI command) until WP5 has been completed and accepted.
+Reason: until WP5, `ingestion fail-stale` takes no account-scope lock,
+locks its candidate runs with `FOR UPDATE SKIP LOCKED` and recovers no
+request rows (section 6.5, "Guarantees before and after WP5"), so the
+serialisation between the gate and recovery that section 6.3 relies on
+does not exist yet. WP6 already depends on WP5. The Space-Track importer
+of WP8 is also a production caller of the gate, so **WP8 depends on WP5**
+as well (a consequence of decision 108, recorded 2026-12-22 with D29; no
+new decision).
+
+**WP8 and the generic parts of WP6** [Existing placement; choice open,
+O-42]. The transaction-budget mechanism (6.11.3), the HTTP deadline and
+its watchdog (6.11.1), the start-up checks (6.10, 6.11.5) and the calls
+of `commit_heartbeat` at safe boundaries (6.8) are placed in WP6 today
+(table above; 6.11.7 lists their SATCAT variants under WP8). The SATCAT
+import needs the same mechanisms, so with the present placement WP8
+also depends on WP6. Whether those generic parts are later moved out of
+WP6 into a separate work package is **not decided** (O-42); this
+document does not split them.
+
+### 1.1 WP1: scope, acceptance and completion [Proposal, 2026-12-22; clarifies sections 1, 13 and 14]
+
+**Status.** WP1 is **neither approved nor started**. It may start only
+after the approval of this implementation design and the separate,
+explicit permission to start it (design document 17.3, blockers 2 and
+3). This subsection only makes its scope unambiguous. Where sections 1,
+6, 12, 13 or 14 differed, this subsection applies; they were aligned
+with it on 2026-12-22.
+
+**Changes in WP1** (all in existing code; no table, column, constraint,
+trigger or migration changes):
+
+| # | Change | Approved basis | Design |
+| --- | --- | --- | --- |
+| W1 | `_lock_import_run` takes `FOR NO KEY UPDATE` instead of `FOR UPDATE` (`with_for_update(key_share=True)`, `populate_existing` kept) | D16, decision 59 | 6.1–6.3 |
+| W2 | `_db_now` (`SELECT clock_timestamp()` after the run lock); the run lifecycle timestamps of the table in 6.7 (`started_at`, `heartbeat_at`, `completed_at`) from the database clock with the monotone rules, **including `_mark_failed`** (its `completed_at` and its `_assert_not_before_start` use the database time, also when called by `fail-stale`); the stale cutoff of the existing `find_stale_import_runs` / `fail_stale_import_runs` computed in SQL (`clock_timestamp() - :stale_after`), and the re-check of `fail_stale_import_runs` after its run locks compares against the **same** database-clock cutoff, never against a caller's `now`. The existing fallback `coalesce(heartbeat_at, started_at)` in both methods **stays unchanged** in WP1; it is removed only in WP5 (decision 68, 6.5). The validation `retrieved_at < run.started_at` in `ExternalRecordService.register_payload` is **removed** (D27, decision 96, 6.7); no other validation changes | decisions 69, 78; D27, decision 96 (6.7) | 6.7 |
+| W3 | central stale threshold: the setting `ingestion_stale_after_minutes` (`INGESTION_STALE_AFTER_MINUTES`, default 30); `ingestion fail-stale` reads it through `get_settings()` and logs it; the CLI option `--stale-after-minutes` is removed (argparse error, exit code 2) | decision 67 | 6.5 |
+| W4 | `commit_heartbeat` with the XID sentinel (`pg_current_xact_id_if_assigned()`) and `HeartbeatBoundaryError`, as in 6.8; it is provided and proven, but **no importer calls it yet** | decisions 79, 89 | 6.8 |
+| W5 | the tests below, and the rewrite of the existing tests whose timestamp and stale assertions rely on an injected application clock, or whose expectation relies on the removed `retrieved_at` validation (table "Consequences for the existing tests" in 6.7) | decision 69; D27, decision 96 | 6.7, 12 |
+
+**Not in WP1** (each in the work package that introduces it):
+
+* the shared `stale_run_predicate` (a pure SQLAlchemy expression, introduced in WP4 and used there by the gate only; D28, decision 108); the use of that predicate in `fail-stale`, i.e. the missing-heartbeat rule without `coalesce` (decision 68), the per-run `fail-stale` with scope lock and request recovery: WP5. Until then the existing `coalesce(heartbeat_at, started_at)` fallback stays as it is (W2); WP1 does not remove it early;
+* any `lock_timeout`, transaction budget or `statement_timeout` (6.11.2, 6.11.3): the request-governance lock timeout in WP4 (register and gate), WP5 (recovery, backstop) and WP7 (unblock) (D28, decision 97); the importer lock timeout and the transaction budget in WP6 (decisions 101, 103, 107). WP1 sets no timeout, so lock waits behave as today;
+* the start-up checks of 6.10 and 6.11.5 (decisions 90, 91, 93): WP6. WP1 therefore needs **no** value for `D_h`, `L` or `W`;
+* the call sites of `commit_heartbeat` (`before_attempt`, `on_body_progress`, the existing `on_wait`) and the restructured lookup batch (decision 80): WP6. Reason [Existing, 6.8]: today `on_wait` can commit inside a lookup batch with uncommitted writes; with the sentinel such a commit raises `HeartbeatBoundaryError` and fails the run, so wiring the sentinel in before the restructuring of decision 80 would change LL2 behaviour. Until WP6 the existing `on_wait` heartbeat commit stays as it is (its timestamp now from the database clock, W2);
+* every schema change: WP2.
+
+**Tests of WP1.** Each test below is executable with the existing
+tables, triggers and services plus W1–W4; none needs a request row, an
+account scope, the gate, the restructured `fail-stale` or the LL2
+hooks.
+
+*(1) Direct proofs of the WP1 changes:*
+
+| Test | Proves | Why executable in WP1 |
+| --- | --- | --- |
+| PG-L15, PG-L15n | W1: the lock mode itself. While session A holds the run lock taken by `_lock_import_run`, a `FOR KEY SHARE` of the same row from session B succeeds and a `FOR SHARE` fails with 55P03; negative control PG-L15n: with A holding raw `FOR UPDATE`, the same `FOR KEY SHARE` fails with 55P03 (details in 6.6) | existing `import_runs` row, `_lock_import_run` and raw SQL; no request row, scope or WP3 fixture |
+| PG-L2 | W1: two writers of one run stay serialised (`pg_stat_activity` proof) | two sessions calling `_lock_import_run`; existing tables |
+| PG-H12 | W1: a heartbeat waits for another session holding the run row `FOR NO KEY UPDATE` (raw SQL) | heartbeat service and raw SQL on `import_runs` |
+| PG-K1 | W2: `heartbeat_at` comes from `clock_timestamp()` | `heartbeat_import_run` on a running run |
+| PG-K5 | W2: the never-backwards guard after a simulated clock step back | raw `INSERT` of a running run with a future heartbeat (inserts are not guarded, 6.7) |
+| PG-K6 | W2: `ck_import_runs_heartbeat` and `ck_import_runs_period` hold without an injected clock | `start_import_run`, `complete_import_run`, `fail_import_run` |
+| PG-K7 | W2, removed validation (D27, decision 96): `register_payload` with a caller `now` earlier than the run's `started_at` (database clock) is accepted and stores `retrieved_at` exactly as given; a run that is not `running` is still refused, and the other checks of `register_payload` stay covered by their existing tests | rewrite of `test_ingestion_postgres.py::test_retrieved_at_is_set_by_the_service` (6.7); existing services |
+| LL2-I11 | W2 in the existing LL2 flow: `started_at <= heartbeat_at <= completed_at`, all from the database clock | the existing LL2 importer with the existing fake (`tests/ll2_fake.py`, fixed `NOW` earlier than the database clock, which only works because of the removed validation); repeated with the register in WP6 |
+| CLI-1 | W3: `--stale-after-minutes` is refused (exit code 2) | CLI argument parsing |
+| CLI-2 | W3: `ingestion fail-stale` uses and prints `INGESTION_STALE_AFTER_MINUTES` | existing `fail-stale` command |
+| PG-H7 | W4: refusal after a data write and after `_lock_import_run` without a write; a read-only transaction passes | writes through the existing services (`register_payload`, `register_failed_record`) |
+| PG-H8 | W4: the PostgreSQL property the sentinel relies on | plain SQL on existing tables |
+| PG-H13 | W4: conservative refusal after a rolled-back savepoint write | `SAVEPOINT`, a write through an existing service, `ROLLBACK TO SAVEPOINT` |
+
+*(2) Regression tests that must pass:* the complete existing backend
+suite, SQLite and PostgreSQL (`TEST_DATABASE_URL`), with **only** the
+assertion and setup rewrites listed in 6.7; expected business results
+stay identical. The one intended change of behaviour is the removed
+`retrieved_at` validation (D27, decision 96, 6.7): a
+registration that it used to refuse is now accepted, and only the
+existing test that expected the refusal is rewritten (PG-K7). Without
+that removal every test that starts a run and then registers a payload
+with a fixed fake clock (`NOW` = 2026-12-21 in `tests/ll2_fake.py`,
+`T0` = 2026-12-01 in the ingestion tests) would fail, because
+`started_at` now comes from the database clock. In particular:
+
+* `test_ingestion_concurrency.py` (serialisation of writers of one run,
+  identity-map refresh, status races, `fail-stale` skipping a run with
+  an open registration): the lock-mode change must not break any of
+  them;
+* `test_ingestion_postgres.py`, `test_ingestion_fingerprint.py`,
+  `test_ingestion_migration.py`;
+* `test_ll2_importer.py` (LL2-I1: identical reports, counts, findings,
+  warnings, checkpoints and outcomes), `test_ll2_client.py` (LL2-1,
+  unchanged), `test_ll2_cli.py` (with `test_fail_stale` rewritten as in
+  6.7);
+* PG-T10 (existing flush-only tests) and `test_postgres_test_database.py`.
+
+*(3) Tests that are only executable later* (assigned to the work
+package that introduces what they need):
+
+| Tests | Need | Work package |
+| --- | --- | --- |
+| PG-L1, PG-L1n | a request row for the run (`external_api_requests`) and a source with its account-scope link | WP3 (tables of WP2, fixtures with scopes of WP3); must pass before WP4 is accepted |
+| PG-L3, PG-L3n, PG-L4, PG-L4n, PG-L5 … PG-L9 (PG-L9r optional), PG-U1 … PG-U8, PG-R12, PG-R13, PG-R14, RG-1 … RG-15, D-1 … D-12 | the register, the generic gate and the pure decision function (PG-R12 … PG-R14, RG-1 … RG-15 and D-1 … D-12 need no Space-Track policy; they use a test policy where a hook or window is needed; D28, decision 109; D29, decisions 112–116; sections 6.6, 12.2, 12.2.1, 12.2.2) | WP4 |
+| RT-1 … RT-12, PG-L16, PG-L16r, PG-L16t, PG-L17, PG-L18, PG-L19 | retry validation R1–R6 in `plan`, the lock on the previous request row and the mapping of a retry unique violation (D31, decisions 121, 121a, 121b; sections 5.4.1, 6.6, 12.2.3); implemented with the owner's explicit permission, tests written and passed (status update WP4 and D31, section 1) | WP4 (follow-up to the implemented WP4) |
+| PG-K2, PG-K3, PG-K4, PG-L10, PG-L11, PG-L12 | the missing-heartbeat predicate shared by the gate and the restructured `fail-stale`, and request recovery (PG-K2/PG-K3 compare the gate with `fail-stale` and are meaningful only once `fail-stale` uses the shared predicate; D28, decision 108) | WP5 |
+| PG-K8, PG-K9, PG-L20, PG-L21a, PG-L21b, PG-L21c, PG-G13, PG-C1 … PG-C5, FS-1, CLI-4, CLI-5, CLI-6a, CLI-6b, CLI-7, RG-16 (all mandatory); PG-C6 (optional) | the restructured `fail-stale` and backstop of D32 (decisions 122–129): heartbeat races, lock compatibility with `plan`, serialisation with the gate, the lock timeout per scope, crash recovery and backstop, the shared stale query builder of `find_stale_import_runs`, reporting and exit codes, the missing-link finding, and the reserved category `interrupted` in the register (sections 6.6, 6.11.7, 7, 12.3, 12.6); **planned, none written or run** | WP5 |
+| PG-H1 … PG-H6, PG-H9 … PG-H11, LL2-I3 | the LL2 hooks, the restructured lookup batch, the gate and request recovery | WP6 |
+| PG-H14, PG-H15, U-G1 | the start-up checks | WP6 |
+| PG-G1a, PG-G2, PG-G3a, PG-G4a, PG-G12 | the request-governance lock timeout in the register: register behaviour, exceptions, request status, error mapping (D28, decision 97; split 2026-12-22, 6.11.7) | WP4 |
+| PG-G1b, PG-G4b | backstop and recovery of the rows left by a lock timeout | WP5 |
+| IC-1 … IC-4 | the importer's run classification of the register errors (D30, decisions 117–119; 12.2.2) | WP6 |
+| PG-G1c, PG-G3c, PG-G4c, PG-G9 | transport behaviour (spy transport, HTTP outcomes), run classification and the transaction budget (`57014`) (D28, decisions 103, 107) | WP6 (register and importer) |
+| PG-R10, PG-R11 | the concrete Space-Track policy (SATCAT slot per UTC day, 17:00 UTC) | WP8 |
+| PG-G10, PG-G5 … PG-G8, PG-G11, HT-1 … HT-5 | importer lock timeout, data-transaction heartbeats, the header deadline | WP6 (LL2), WP8 (SATCAT variants) |
+| PG-I4, PG-T2, PG-T7, PG-R7b … PG-R7d, MIG-* | the new schema, triggers and migration | WP2 (with fixtures of WP3 where a source is created) |
+| PG-A13 … PG-A17 | authentication events and unblock | WP7 |
+| PG-S*, PG-L13, PG-L14 (if accepted) | SATCAT import | WP8 |
+
+O-10 (`FOR NO KEY UPDATE` against foreign-key checks) therefore stays
+open after WP1: its decisive proofs PG-L1, PG-L1n, PG-L3 and PG-L4 need
+the request register. WP1 proves the part that matters before any
+register exists: writers of one run stay serialised (PG-L2, PG-H12 and
+the existing concurrency tests), and the run lock is compatible with
+the `FOR KEY SHARE` lock that a foreign-key check of a future request
+insert takes (PG-L15, PG-L15n). Whether the foreign-key path of
+`external_api_requests` really takes only that lock in this code base
+is proven by PG-L1 and PG-L1n in WP3.
+
+**Completion.** WP1 may be considered complete only when all of the
+following hold:
+
+1. only W1–W5 are implemented, with no schema change and no call of
+   `commit_heartbeat` from an importer;
+2. every direct proof of (1) has **run and passed** against PostgreSQL
+   16 through `TEST_DATABASE_URL`;
+3. the complete required backend regression suite of (2) has run and
+   passed, SQLite and PostgreSQL, with no change to expected business
+   results beyond the rewrites and the one intended change listed in
+   6.7;
+4. **zero PostgreSQL tests are skipped.** The PostgreSQL tests are
+   skipped silently when `TEST_DATABASE_URL` is not set
+   (`tests/postgres_test_database.py`); a skipped or otherwise not
+   executed test is no evidence and does not count as passed. If any
+   PostgreSQL test is skipped, WP1 is **not accepted**, whatever the
+   other results;
+5. the test report states the numbers of passed, failed and skipped
+   tests (and of errors), for the SQLite and the PostgreSQL run, and
+   the PostgreSQL server version used; zero failed, zero errors and
+   zero skipped PostgreSQL tests are required;
+6. if a proof fails, the affected design part is revised and presented
+   again (section 13); no decision replaces that evidence;
+7. the owner accepts WP1 explicitly. Acceptance of WP1 is no
+   permission to start WP2.
 
 ---
 
@@ -299,6 +570,7 @@ the `down_revision` chain of all migrations, `backend/alembic/env.py`
 | F8 | — | `ck_import_runs_heartbeat` (`heartbeat_at >= started_at`), `ck_import_runs_period` (`completed_at >= started_at`) and `_assert_not_before_start` compare run timestamps; `started_at`/`completed_at` come from the caller's clock (LL2: a fake clock in tests) | **Decided** (decision 78): all run timestamps from the database clock, monotone rules keep the checks valid (section 6.7) |
 | F9 | — | Finished runs are immutable (`import_runs_guard_update`); `fail_import_run` on a finished run raises `ServiceConflictError` (`_assert_transition`) | **Decided** (decision 81): run row unchanged, `internal_error` reported, non-zero exit (section 9.6) |
 | F10 | — | The importer commits heartbeats only at its commit points; `_lookup_batch` keeps one transaction across up to 50 lookups | **Decided** (decisions 79, 80): heartbeats committed before every HTTP attempt; lookup batch restructured (section 6.8) |
+| F11 | — | `ExternalRecordService.register_payload` refuses `retrieved_at < run.started_at` (`ingestion_service.py:874`); `retrieved_at` is the caller's clock, `started_at` becomes the database clock with decision 78 | **Decided** (D27, decision 96, 2026-12-22; WP1): the validation is removed, no other comparison replaces it (section 6.7) |
 
 ---
 
@@ -663,7 +935,11 @@ Notes:
   by an `administrator` attempt, so unknown requests are never retried
   automatically. The register validates this table before it inserts
   (clear error), and the **database enforces it as well** [Approved,
-  decision 83] in the insert guard:
+  decision 83] in the insert guard. *D31 (decisions 121, 121a, 121b):*
+  the register's validation covers the rules R1–R6 of 5.4.1, raises
+  `RequestParameterInvalid` on a violation, and runs in the planning
+  transaction with an explicit `FOR NO KEY UPDATE` on the previous
+  request row; the guard below stays as the database backstop:
 
   ```sql
   -- added to external_api_requests_guard_insert(), after the status check;
@@ -693,8 +969,10 @@ Notes:
 
   The referenced row is final and therefore immutable (update guard),
   so reading it without a lock has no race; the FK check already holds
-  `FOR KEY SHARE` on it. Branches are excluded by the UNIQUE
-  constraint, not by the trigger: two concurrent follow-ups both pass
+  `FOR KEY SHARE` on it (D31 adds an explicit `FOR NO KEY UPDATE`
+  in the register, 5.4.1; it serialises concurrent retries of the same
+  attempt and does not change this argument). Branches are excluded by
+  the UNIQUE constraint, not by the trigger: two concurrent follow-ups both pass
   the trigger, and the second fails at the unique index (23505). The
   FK makes the order of insertion explicit (the previous row must
   exist), so the trigger cannot be bypassed by inserting out of order.
@@ -1218,13 +1496,13 @@ New package `backend/app/ingestion/requests/`:
 
 | Module | Content |
 | --- | --- |
-| `vocabulary.py` | statuses, counting statuses, error categories, retry reasons, `COUNTING_PREDICATE_SQL` |
-| `policy.py` | `RequestPolicy` protocol: `request_class_for(type)`, `validate_parameters(type, params)`, `account_windows`, `non_counting_classes`, `class_slot(class, now)`, `schedule_allows(class, now)`, `extra_refusal(db, request, now)` (authentication block, one login per run); `LL2RequestPolicy`, `SpaceTrackRequestPolicy` |
+| `vocabulary.py` | statuses, counting statuses, error categories, retry reasons, `COUNTING_PREDICATE_SQL` (reuses the existing `COUNTING_PREDICATE` of `backend/app/models/external_api.py`, WP2 [Existing], instead of a second definition) |
+| `policy.py` | [Approved scope, D28, decision 109; contract D29, decisions 112 and 116] the generic, source-specific `RequestPolicy` contract and the scope-wide `ScopeRequestPolicy` with its in-code registry, both specified in **5.1.1** (the one place for the hooks, their result and their order); the concrete `LL2RequestPolicy` and the `ScopeRequestPolicy` entries of the two LL2 scopes (WP4). Not in WP4: the concrete `SpaceTrackRequestPolicy` (WP8, section 10.1), the `ScopeRequestPolicy` entry of `spacetrack` (WP8) and the authentication content of `extra_refusal` (authentication block, one login per run; WP7, section 8.3) |
 | `decision.py` | pure function `decide(now, request, policy, facts) -> GateDecision` (no database access; facts are the rows read by the gate) |
-| `register.py` | `RequestRegister`: `plan`, `gate`, `finish_completed`, `finish_transport_error`, `finish_unknown`, `mark_not_sent`; owns one dedicated session |
-| `recovery.py` | stale-run request recovery and backstop (section 7) |
-| `errors.py` | `RequestGateRefused` (with a reason code), `RequestRegisterUnavailable` |
-| `liveness.py` | `stale_run_predicate(now, stale_after)`: the one SQL expression for "run is stale" shared by the gate and `fail-stale` (section 6.5) |
+| `register.py` | `RequestRegister`: `plan`, `gate`, `finish_completed`, `finish_transport_error`, `finish_unknown`, `mark_not_sent`; owns one dedicated session. [Approved, D32, decision 129; WP5] `mark_not_sent`, `finish_completed` and `finish_transport_error` refuse a caller-supplied category `interrupted` before any database access with `RequestParameterInvalid`; the register stays reliable |
+| `recovery.py` | stale-run request recovery and backstop (section 7; WP5). [Approved, D32, decisions 122–129] the **only** authorised writer of `error_category = 'interrupted'` on request rows (decision 129): the account-scope lock and the request updates of the per-run recovery transaction (7.1), the per-scope backstop (7.2), the set `timed_out_scopes` of one invocation (decision 124) and the test step hooks `recovery:after_candidates`, `recovery:after_scope_lock`, `recovery:after_run_lock`, `recovery:before_commit`, `backstop:after_scope_lock`, `backstop:before_commit` [Proposal: hook names; `backstop:after_scope_lock` added in the WP5 implementation; default `None`, no effect outside tests]; writes with Core statements, never through `RequestRegister` methods |
+| `errors.py` | the error classes of **5.1.2**: `RequestGateRefused` (with a reason code), `RequestRegisterUnavailable` with its subclasses `RequestRegisterLockTimeout` (SQLSTATE `55P03`) [Approved, D28, decision 97] and `RequestRegisterInvariantError` [Approved, D29, decision 113], `RequestRegisterConfigurationError` [Approved, D29, decision 114], and `RequestParameterError` with `RequestParameterNotAllowed`, `RequestParameterInvalid` and `SensitiveRequestParameter` [Approved, D29, decision 114] |
+| `liveness.py` | `stale_run_predicate(now, stale_after)`: the one SQL expression for "run is stale" (section 6.5). [Approved, D28, decision 108] introduced in WP4 as a pure SQLAlchemy helper and used there by the gate only; `fail-stale` reuses it in WP5. [Approved, D32, decision 122] in WP5 it is used by the gate, by the stale re-check of recovery (evaluated in SQL against the locked run row, with the `now` read after both locks) and, through one shared query builder, by the recovery candidate query and `find_stale_import_runs` |
 
 The register is bound to one run: `RequestRegister(session_factory,
 source_id, import_run_id, policy)`. It resolves the account scope once
@@ -1234,52 +1512,401 @@ from the session factory, separate from the importer's session
 its own short transaction (`with session.begin():`). A run therefore
 uses two database connections. The register receives the stale
 threshold from the central setting (section 6.5); it has no default of
-its own.
+its own. Every register transaction first sets the transaction-local
+lock timeout from the setting `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`
+[Approved, D28, decision 97; statement and validation: 6.11.2]:
+
+```sql
+SELECT set_config('lock_timeout', :lock_timeout_ms, true);  -- true: local to this transaction
+```
+
+`:lock_timeout_ms` is the setting converted to whole milliseconds and
+passed as text (for example `'10000'`). PostgreSQL does not accept a
+bind parameter in `SET` / `SET LOCAL`, and psycopg 3 binds parameters on
+the server, so the form `SET LOCAL lock_timeout = :param` is not usable;
+`set_config(..., true)` has the same effect as `SET LOCAL` [documented
+PostgreSQL behaviour; proven by RG-5, 12.2.2].
+
+When the register is created it resolves the account scope and looks up
+the scope's `ScopeRequestPolicy` in the registry of 5.1.1; an unknown
+scope or a scope without an entry raises
+`RequestRegisterConfigurationError` before anything is written
+[Approved, D29, decision 116].
+
+#### 5.1.1 Policy contract, hook results and order [Approved, D29, decisions 112 and 116; D28, decisions 109 and 111; signatures Proposal]
+
+This subsection is the one place where the hooks, their result and their
+order are specified; 5.3, 8.3, 10.1 and the design document refer to it.
+
+**Source policy `RequestPolicy`** (one per source kind; LL2 in WP4,
+Space-Track in WP8):
+
+| Member | Purpose | Neutral behaviour (source does not use it) |
+| --- | --- | --- |
+| `request_class_for(type)` | the request class of a request type | — (required) |
+| `validate_parameters(type, params)` | allowlist of keys and value formats per type (5.5); raises the parameter errors of 5.1.2 | — (required) |
+| `extra_refusal(db, request, now)` | source-specific refusals that need to read the register (Space-Track: authentication block, one login per run; WP7) | allowed |
+| `schedule_allows(class, now)` | schedule windows (Space-Track SATCAT: not before 17:00 UTC; WP8) | allowed |
+| `class_slot(class, now)` | the slot key of a class with a "once per slot" rule (Space-Track SATCAT: the UTC day; WP8), or none | no slot |
+
+**Hook result** [Approved, decision 112]. Each of the three checks is
+delivered to the decision function as a structured result with at least:
+`outcome` (`allowed` or `refused`), a stable `reason` code, and an
+`error_category` from the request error categories
+(`EXTERNAL_API_REQUEST_ERROR_CATEGORIES`, `backend/app/models/external_api.py`
+[Existing]); for an allowed result `reason` and `error_category` are
+empty. Categories [Approved, decision 112]:
+
+| Refusal | `reason` | `error_category` |
+| --- | --- | --- |
+| authentication block (WP7) | `auth_blocked` | `authentication` |
+| second login of a run (WP7) | `login_already_attempted` | `authentication` |
+| outside the schedule window | `schedule` | `rate_limit` |
+| class slot already taken | `class_slot` | `rate_limit` |
+| configuration problem found by a hook (for example a request class the policy does not know) | `configuration` | `configuration` |
+
+**Hook `configuration` refusal versus a missing policy** [Approved, D30,
+decision 119]. Two different situations:
+
+1. an **existing** policy hook deliberately returns `refused /
+   configuration / configuration`: an ordinary gate refusal; the request
+   row becomes `not_sent` with `error_category = 'configuration'`, the
+   gate commits and raises `RequestGateRefused("configuration")`;
+2. **no** policy exists for the scope, or the account scope is unknown:
+   `RequestRegisterConfigurationError` (5.1.2), raised when the register
+   is created, before any gate transaction and before anything is
+   written; it is **not** a gate refusal and writes no `not_sent`.
+
+Neither situation can lead to HTTP: (1) commits `not_sent`, (2) never
+reaches a gate.
+
+**Who runs the hooks** [Approved, decision 112]. The register runs the
+hooks inside the gate transaction, after the scope lock and after
+reading `now`. The hooks **only read**: they make no database change (no
+`INSERT`, `UPDATE`, `DELETE`, no explicit lock); a hook that writes is a
+programming error. The database does not enforce this [Proposal:
+read-only is checked by code review; RG-13 (12.2.2) tests when and with
+which arguments the register calls the hooks]. For
+`class_slot` the policy returns only the slot key; the register reads
+under the scope lock whether a counting row with the same `(scope,
+class, slot)` exists and forms the result `refused / class_slot /
+rate_limit` or `allowed` (with the slot key to store). The pure function
+`decide()` receives all results as data and performs no database action.
+
+**Order** [Approved, decisions 111 and 112]: the first applicable check
+decides, a refusal always takes precedence over a deferral:
+
+1. own request still `planned`;
+2. own `ImportRun` `running`, else `import_run_not_running`;
+3. no unresolved request in the scope, else `unresolved_request` (D13);
+4. hard refusals of the source policy, in this order:
+   (a) `extra_refusal`, (b) `schedule_allows`, (c) `class_slot`;
+5. account-wide windows of the scope's `ScopeRequestPolicy`: `DEFER`.
+
+**Run classification** [Existing, checked 2026-12-22]: `authentication`,
+`rate_limit` and `configuration` are categories of both the request rows
+and `import_runs` (`IMPORT_RUN_ERROR_CATEGORIES`,
+`backend/app/models/ingestion.py`), so the refusal categories do not
+introduce a category that a run could not carry. How a refused request
+becomes a run outcome stays per source: LL2 9.6 (D13 → `rate_limit`;
+own run → `internal_error`); Space-Track WP7/WP8.
+
+**Scope-wide `ScopeRequestPolicy`** [Approved, D28, decision 111; D29,
+decision 116]: the account windows `(w, N)` and the request classes that
+do not count towards them, defined **once per account scope** in an
+explicit **in-code registry** keyed by the scope key (not in the database:
+3.2; not in a source policy). Configuration conditions: every window has
+`N ≥ 1` and `w > 0`; a scope may have no windows. An unknown scope or a
+scope without a registry entry fails closed with
+`RequestRegisterConfigurationError` (category `configuration`). Entries:
+the two LL2 scopes (no windows; `ll2_throttle_status` does not count;
+decision 58) in WP4; `spacetrack` (20 per 60 s, 200 per 3,600 s over
+all its classes) in WP8.
+
+#### 5.1.2 Error classes and run classification [Approved, D29, decisions 113–115; D30, decisions 117–120; D28, decision 97]
+
+| Class | Derives from | Raised when | Run category (importer, WP6/WP8) |
+| --- | --- | --- | --- |
+| `RequestGateRefused(reason)` | — | the gate refused and committed `not_sent` | per source (9.6) |
+| `RequestRegisterUnavailable` | `Exception` | a register transaction failed or its commit outcome is uncertain; the register is unreliable afterwards (5.2.1, rule 5) | `database_error` (9.6, `LL2RequestRegisterError`) |
+| `RequestRegisterLockTimeout` | `RequestRegisterUnavailable` | `55P03` (decision 97) | `database_error`, summary `account_scope_lock_timeout` (6.11.2) |
+| `RequestRegisterInvariantError` | `RequestRegisterUnavailable` (kept, so the register stops fail-closed, 5.2.1 rule 5) | a state the design says cannot occur: an invalid programmatic status transition (5.2.1, rule 7); a unique violation (23505) of `uq_external_api_requests_retry_of` in `plan`, which the lock protocol of 5.4.1 excludes [Approved, D31, decision 121b] | **`internal_error`** [Approved, D30, decision 117], summary `register_invariant_violation`; classified **before** the general mapping of `RequestRegisterUnavailable` |
+| `RequestRegisterConfigurationError` | `Exception`, **outside** the `RequestRegisterUnavailable` hierarchy [Approved, D30, decision 119]: a missing policy or unknown scope is a configuration error, not a failed database operation | unknown account scope, no `ScopeRequestPolicy` entry, a window with `N < 1` or `w ≤ 0` | `configuration` (decisions 114, 119) |
+| `RequestParameterError` | `Exception`, **not** `ValueError` [Approved, D30, decision 118] | common base of the three below | `internal_error` (decision 114) |
+| `RequestParameterNotAllowed` | `RequestParameterError` | unknown request type, or a key outside the allowlist | `internal_error` |
+| `RequestParameterInvalid` | `RequestParameterError` | a value outside the allowed format; a retry that violates one of the rules R1–R6 (5.4.1) [Approved, D31, decision 121]; a caller-supplied `error_category = 'interrupted'` in `mark_not_sent`, `finish_completed` or `finish_transport_error`, checked before any database access [Approved, D32, decision 129; WP5] | `internal_error` |
+| `SensitiveRequestParameter` | `RequestParameterError` | `find_sensitive_keys` or `find_sensitive_values` returns a path | `internal_error` |
+
+* **Not `ServiceValidationError`** [Approved, decision 114]. None of these
+  classes derives from `ServiceValidationError`. Reason [Existing]: that
+  class is a `ValueError` mapped to HTTP 422 (`backend/app/services/errors.py`),
+  and the LL2 importer catches it as a **record** failure
+  (`importer.py`, `_register_launch`). A parameter error must end the run
+  with `internal_error` and is never counted as a record failure. The
+  base `Exception` instead of `ValueError` [Approved, D30, decision 118]
+  keeps the existing broad `except ValueError` blocks of the importer
+  from catching it as a record failure (tested by RG-12).
+* **Safe messages** [Approved, decision 114]: messages and logs of the
+  parameter errors name the request type and the **paths** of the
+  offending keys or values only, never a value (as
+  `validate_non_sensitive_mapping` in `backend/app/schemas/ingestion.py`
+  does today [Existing]); every summary written to a row or a run passes
+  `redact_sensitive_text`.
+* **Redaction failure** [Approved, D30, decision 120]: when the
+  redaction of an error summary fails (for a request row, a run row, a
+  report or a log line), the original error text is **never** stored or
+  logged. Only the fixed, safe fallback **`error_summary_redaction_failed`**
+  is used: no exception message, no exception arguments, no field values,
+  no traceback, and no second attempt to store the original text in
+  another form. The log line for it contains only that fixed text and
+  the non-sensitive identifiers (request id, run id); it is written
+  without exception information (no `logger.exception`, no `exc_info`).
+  If even the record with the fallback cannot be written, the write
+  failure is handled like any other register or run write failure: for
+  a register write `RequestRegisterUnavailable` with the uncertain
+  outcome of 5.2.1 (no second attempt; the row stays `planned` or
+  `sending` and is recovered by WP5); for a run write the run stays
+  `running` and `fail-stale` fails it later (6.11.3, L7). In no case is
+  anything unredacted written as a way out.
+* **Where the run category is set**: by the importer (LL2: WP6; SATCAT:
+  WP8). The existing `_classify_failure` of the LL2 importer maps an
+  unknown exception to `internal_error` and re-raises [Existing]; WP6
+  adds the mappings for the register classes above, in this order
+  [Approved, D30, decision 117]: `RequestRegisterInvariantError` →
+  `internal_error` **before** the general `RequestRegisterUnavailable`
+  (including `RequestRegisterLockTimeout`) → `database_error`;
+  `RequestRegisterConfigurationError` → `configuration`;
+  `RequestParameterError` → `internal_error`. WP4 only raises the
+  classes.
+* **Run classification and register safety are separate** [Approved,
+  D30, decision 117]: the class hierarchy decides the register's safety
+  behaviour (every `RequestRegisterUnavailable`, including the invariant
+  error, makes the register unreliable, 5.2.1 rule 5); the importer's
+  mapping decides the run category. An invariant error therefore stops
+  the register like any `RequestRegisterUnavailable` and still ends the
+  run with `internal_error`.
+* A parameter or configuration error is raised **before anything is
+  written** and does not make the register unreliable; the run ends
+  anyway with the category above. A retry violation (R1, R2, R4, R5,
+  R6 of 5.4.1) is found inside the planning transaction after reading
+  the previous row; the transaction is rolled back before the insert
+  (an ordinary, known rollback, 5.2.1), so nothing is written and the
+  register stays usable [Approved, D31, decision 121].
+* **Reserved category `interrupted`** [Approved, D32, decision 129;
+  implemented in WP5]: `error_category = 'interrupted'` on a request row
+  is written only by stale-run recovery and the backstop
+  (`requests/recovery.py`, 7.1, 7.2). `mark_not_sent`, `finish_completed`
+  and `finish_transport_error` refuse it as a caller value **before any
+  database access** with `RequestParameterInvalid` (message: the
+  operation and the refused category only); nothing is written and the
+  register stays usable (decisions 114, 115). `finish_unknown` is not
+  changed (fixed category `unknown_error`). This makes the proven
+  recovery of rule 7 (5.2.1; D29, decision 113) unambiguous; decision
+  113 itself is unchanged. No general validation of the other categories
+  is added by this decision.
+* **No translation of database errors into parameter errors** [Approved,
+  D31, decision 121b]: only the checks of 5.4.1 raise
+  `RequestParameterInvalid`. A database error during planning keeps the
+  fail-closed mapping: 23505 on `uq_external_api_requests_retry_of` →
+  `RequestRegisterInvariantError`; any other `IntegrityError`, including
+  an unexpected 23503 (retry foreign key) or 23514 (insert guard), and
+  every other database error → `RequestRegisterUnavailable` (`55P03` →
+  `RequestRegisterLockTimeout`). In all these cases the register is
+  unreliable afterwards (5.2.1, rule 5). The run classification of WP6
+  is unchanged (decisions 114, 117).
 
 ### 5.2 Transitions
 
 | Transition | Transaction | Locks taken | Timestamps set | Immutable afterwards | Counts for limits | On exception / crash |
 | --- | --- | --- | --- | --- | --- | --- |
-| (insert) → `planned` | `plan`: one `INSERT`, commit | `FOR KEY SHARE` on the run row, the link row and (retry) the previous request row, from the FK checks; no explicit lock | `planned_at = clock_timestamp()` (insert trigger) | identity columns (source, run, scope, class, type, parameters, `planned_at`, retry pair) | no | insert fails → nothing registered → the client sends nothing (`RequestRegisterUnavailable`). Crash after commit → row stays `planned`, recovered to `not_sent` (section 7) |
-| `planned` → `sending` | `gate` (5.3), commit | scope row `FOR UPDATE`; own request row (`UPDATE`, no-key) | `sending_started_at = now` read with `clock_timestamp()` after the scope lock; `class_slot` where the class has slots | `sending_started_at`, `class_slot` | **yes** from now on | error before commit → rollback, row stays `planned`, nothing sent. Crash after commit before or during HTTP → row stays `sending` → unresolved once the run is stale or ended → recovered to `unknown` |
-| `planned` → `not_sent` | the refusing `gate` transaction, or `mark_not_sent`, or recovery | scope row `FOR UPDATE`; request row | `finished_at = clock_timestamp()`; `error_category`: `rate_limit` for a refusal because of an unresolved request or a window (D13), `authentication` for an auth block or a second login, `internal_error` with summary prefix `import_run_not_running` when the own run is no longer `running` [Approved, decision 74], `interrupted` for recovery | everything (final) | no | rollback → stays `planned` |
-| `sending` → `completed` | `finish_completed`, commit, as soon as response headers were received (decision 82) | scope row `FOR UPDATE` (Proposal O-25); request row | `finished_at = clock_timestamp()`; `http_status`; `response_body_status` (`complete`, `read_error`, `decode_error`); optional `error_category` (`network` for `read_error`, `parse_error` for `decode_error`), `error_summary` (redacted, exception type), `records_received` (only with a complete body) | everything (final) | yes | failure to write → row stays `sending` → unresolved after the run ends/stalls → backstop makes it `unknown`; the client raises `RequestRegisterUnavailable` (run fails `database_error`) |
+| (insert) → `planned` | `plan`: one `INSERT`, commit; for a retry the validation of 5.4.1 in the same transaction before the insert | `FOR KEY SHARE` on the run row, the link row and (retry) the previous request row, from the FK checks; no explicit lock for a first attempt; for a retry additionally an explicit `FOR NO KEY UPDATE` on the previous request row (L-prev), taken after the first, unlocked read and before the follow-up check [Approved, D31, decision 121a] | `planned_at = clock_timestamp()` (insert trigger) | identity columns (source, run, scope, class, type, parameters, `planned_at`, retry pair) | no | insert fails → nothing registered → the client sends nothing (`RequestRegisterUnavailable`). Commit fails or its outcome is unknown → the row may or may not exist; nothing is sent; a row that does exist stays `planned` and is recovered to `not_sent` (5.2.1). Crash after commit → row stays `planned`, recovered to `not_sent` (section 7). `plan` does not check the run status (D28, decision 99) |
+| `planned` → `sending` | `gate` (5.3), commit | scope row `FOR UPDATE`; own request row (`UPDATE`, no-key) | `sending_started_at = now` read with `clock_timestamp()` after the scope lock; `class_slot` where the class has slots | `sending_started_at`, `class_slot` | **yes** from now on | error before commit → rollback, row stays `planned`, nothing sent. Commit fails or its outcome is unknown → nothing is sent (D28, decision 110); the row may be `planned` or `sending`; a `sending` row counts conservatively and is recovered to `unknown` once the run has ended or is stale (5.2.1). Crash after commit before or during HTTP → row stays `sending` → unresolved once the run is stale or ended → recovered to `unknown` |
+| `planned` → `not_sent` | the refusing `gate` transaction, or `mark_not_sent`, or recovery | scope row `FOR UPDATE`; request row | `finished_at = clock_timestamp()`; `error_category`: `rate_limit` for a refusal because of an unresolved request or a window (D13), `authentication` for an auth block or a second login, `internal_error` with summary prefix `import_run_not_running` when the own run is no longer `running` [Approved, decision 74], `interrupted` for recovery only (reserved, D32 decision 129; `mark_not_sent` refuses it as a caller value); recovery summary `Recovered by fail-stale: import run {id} was stale` (stale path) or `Recovered by the backstop: import run {id} had already ended` (backstop) [Approved, D32, decision 126] | everything (final) | no | rollback → stays `planned` |
+| `sending` → `completed` | `finish_completed`, commit, as soon as response headers were received (decision 82) | scope row `FOR UPDATE` (Proposal O-25); request row | `finished_at = clock_timestamp()`; `http_status`; `response_body_status` (`complete`, `read_error`, `decode_error`); optional `error_category` (`network` for `read_error`, `parse_error` for `decode_error`), `error_summary` (redacted, exception type), `records_received` (only with a complete body) | everything (final) | yes | failure to write or to commit → the outcome is **uncertain**: the row is either still `sending` or already final (a failed commit does not prove that the change was not stored); no second finish attempt (D28, decision 100); a row left in `sending` is unresolved after the run ends or stalls and the backstop of WP5 makes it `unknown`; the client raises `RequestRegisterUnavailable` after the HTTP result is known (section 9.4) |
 | `sending` → `transport_error` | `finish_transport_error`, commit, only when no response headers were received | as above | `finished_at`; `possibly_delivered` (true unless non-delivery is proven for that exception type, decision 72); `error_category = 'network'`; redacted summary | everything (final) | only if `possibly_delivered` | as above |
-| `sending` → `unknown` | `finish_unknown` by the client for an error it cannot classify [Approved, decision 71], or recovery (section 7) | client: scope row `FOR UPDATE`, request row; recovery: scope row, then the run (stale path) | `finished_at`; client: `error_category = 'unknown_error'`, summary with the exception type only; recovery: `error_category = 'interrupted'`, summary naming the recovery path | everything (final) | yes | rollback → unchanged; a client row left in `sending` is recovered |
+| `sending` → `unknown` | `finish_unknown` by the client for an error it cannot classify [Approved, decision 71], or recovery (section 7) | client: scope row `FOR UPDATE`, request row; recovery: scope row, then the run (stale path) | `finished_at`; client: `error_category = 'unknown_error'`, summary with the exception type only; recovery: `error_category = 'interrupted'` (reserved for recovery, D32 decision 129), summary naming the recovery path: `Recovered by fail-stale: import run {id} was stale` or `Recovered by the backstop: import run {id} had already ended` [Approved, D32, decision 126] | everything (final) | yes | rollback → unchanged; a client row left in `sending` is recovered |
 
 Every update statement names its expected old status
 (`UPDATE ... WHERE id = :id AND status = :expected`) and checks the row
-count. Zero rows means another path (recovery) has already finalised the
-row: the register logs a warning and does not raise again for a
-finalisation (the outcome already counts conservatively), but does
-raise for a gate (nothing may be sent) [Proposal].
+count. A zero-row update is handled by re-reading the row in the same
+transaction and classifying it as an expected interruption (a proven
+recovery) or an invariant violation [Approved, D29, decision 113; rule 7
+of 5.2.1]. A gate that changes no row never permits HTTP (decision
+110). *History:* the earlier proposal ("log a warning for a
+finalisation, raise for a gate") is replaced by rule 7; O-37 is
+closed.
 
-### 5.3 The gate [Approved order, §7.1; Proposal: SQL]
+#### 5.2.1 Failure semantics: fail closed, no automatic retries [Approved, D28, decisions 97–100 and 110; D29, decisions 113–115; mechanisms Proposal where marked]
+
+**Principle.** HTTP is sent only after a gate call that returned
+`ALLOW` without an exception **and** whose commit of `planned →
+sending` is confirmed. Whenever it is not established with certainty
+that a registration (`plan`) or the gate transaction was completed and
+committed successfully, no HTTP request is sent (decisions 94, 110).
+
+**Categories** (decision 110 requires them to be kept apart):
+
+| Category | Examples | Outcome |
+| --- | --- | --- |
+| parameter error (a programming error of the caller, 5.5) | unknown request type or key, invalid value, sensitive key or value found | raised before anything is written; nothing sent; `RequestParameterNotAllowed`, `RequestParameterInvalid`, `SensitiveRequestParameter` (5.1.2, decision 114); run `internal_error`; never a record failure; the register stays reliable |
+| configuration error | unknown account scope, no `ScopeRequestPolicy` entry, invalid window | raised before anything is written; `RequestRegisterConfigurationError` (outside the `RequestRegisterUnavailable` hierarchy), run `configuration` (decisions 114, 116, 119); not a gate refusal. A hook that returns `configuration` is a gate refusal instead (5.1.1) |
+| explicit gate outcome | `REFUSE(reason)` (row `not_sent`, committed), `DEFER(until)` (no write) | not an error of the register; `RequestGateRefused` or a returned `DEFER` |
+| known concurrency conflict | a row already finalised by recovery; the class-slot unique violation of 5.3; a second follow-up of the same attempt (23505) | handled as specified (5.3, 3.4); zero-row updates by rule 7 |
+| invariant violation | a state the design says cannot occur (rule 7) | `RequestRegisterInvariantError`, a subclass of `RequestRegisterUnavailable` (decision 113); register unreliable; run `internal_error` (decision 117) |
+| lock timeout | `55P03` on any lock of a register transaction | `RequestRegisterLockTimeout` (decision 97) |
+| unexpected database error | any other `DBAPIError`, an unexpected `IntegrityError` | `RequestRegisterUnavailable` |
+| uncertain commit outcome | the `COMMIT` itself fails, for example because the connection breaks | `RequestRegisterUnavailable`; treated as "may have been stored" |
+
+An **invariant violation** (a state that the design says cannot occur,
+for example a gate update that changes no row although the gate read
+its own row as `planned` under the scope lock) is distinguished from an
+**expected interruption** (lock timeout, lost connection, a row already
+recovered by `fail-stale`). Both fail closed; the distinction is made in
+the exception class (`RequestRegisterInvariantError`) and the summary,
+so that an invariant violation is reported as a defect. The mapping per
+case is rule 7 (decision 113).
+
+**Rules:**
+
+1. **Lock timeout** (decision 97). `SET LOCAL lock_timeout` applies per
+   lock acquisition, not as a deadline of the whole transaction
+   (6.11.2). A timeout raises `RequestRegisterLockTimeout`, a subclass of
+   `RequestRegisterUnavailable`. There is no automatic retry of the
+   gate or of any other register transaction. How the importer handles
+   it (run outcome, summary) is decided in WP6; the proposal is in
+   6.11.2.
+2. **`DEFER` is not a retry** (decision 98). `DEFER(until)` is a regular
+   gate outcome: the caller waits until `until`, then calls the gate
+   again for the **same** `planned` row, which re-evaluates the current
+   state; no new row is planned and no `retry_of_request_id` is set. An
+   automatic retry after a database error, a lock timeout or any other
+   failure is not allowed.
+3. **Own run** (decision 99). Only the gate checks that the own
+   `ImportRun` is `running` (5.3; reason `import_run_not_running`,
+   decision 74). `plan` does not check it; a `planned` row of a run that
+   has already ended is refused at its gate or recovered to `not_sent`.
+4. **No second finish attempt** (decision 100). If `finish_completed`,
+   `finish_transport_error` or `finish_unknown` fails, the register
+   does not try again. The outcome is uncertain: a failed
+   commit does not prove that the change was not stored. A row that is
+   still `sending` counts conservatively, is unresolved once its run
+   has ended or become stale, and is recovered to `unknown` by the
+   backstop or stale-run recovery of WP5 (sections 7.1, 7.2). Decision
+   100 names the finish operations only; a failed `mark_not_sent`
+   (a row that never reached `sending`) falls under rule 5.
+5. **Safe stop after `RequestRegisterUnavailable`** (decisions 110,
+   115). After `RequestRegisterUnavailable` (including its subclasses
+   `RequestRegisterLockTimeout` and `RequestRegisterInvariantError`) the
+   register is treated as **unreliable and is not used again**: no
+   further request of that run is planned, gated, finalised or sent;
+   the importer ends the run (section 9.6). Mechanism [Approved,
+   decision 115]: the register marks itself unreliable, closes its
+   session and refuses every further `plan`, `gate`, `finish_*` and
+   `mark_not_sent` call with `RequestRegisterUnavailable`, without a
+   database access. A parameter or configuration error (5.1.2) does not
+   make the register unreliable, because nothing was attempted against
+   the database. *Note:* a gate with a committed `sending` is always
+   followed by exactly one finish attempt (rule 4), and a failure of that
+   finish is the last register action of the run.
+6. **Session state.** These rules do not depend on the session becoming
+   unusable. In SQLAlchemy, leaving `with session.begin():` with an
+   exception rolls the transaction back, after which the session can
+   in principle be used again; when the DBAPI connection was lost,
+   SQLAlchemy invalidates that connection and a later use of the session
+   obtains a new one from the pool. A rollback restores usability, not
+   certainty: it does not tell whether an earlier `COMMIT` reached the
+   database. Rule 5 therefore forbids further register actions of the
+   run regardless of whether the session itself could still be used.
+   An ordinary, known rollback does not make a session unusable
+   (decision 115).
+7. **Zero-row updates** (decision 113). Every status update checks its
+   row count. Before the update the gate reads its own row under the
+   scope lock (check 1 of 5.3). Every writer of a request status (gate,
+   `finish_*`, `mark_not_sent`, stale-run recovery, backstop) holds the
+   scope lock, so after that read only an invariant violation can change
+   the row. On zero rows, and when check 1 finds the own row not
+   `planned`, the register re-reads the row in the same transaction. A
+   **proven recovery** is a row that stale-run recovery or the backstop
+   finalised: status `not_sent` (from `planned`) or `unknown` (from
+   `sending`) with `error_category = 'interrupted'` (7.1, 7.2).
+   *Addition (D32, decision 129, WP5):* `interrupted` is reserved for
+   stale-run recovery and the backstop; the register's own methods refuse
+   it as a caller value (5.1.2), so only those two paths can produce a
+   proven recovery. The definition of decision 113 is unchanged.
+
+   | Operation | Row found | Kind | Result |
+   | --- | --- | --- | --- |
+   | gate (check 1, before any update) | `not_sent` or `unknown` with `interrupted` | expected interruption | no write, no HTTP; `RequestRegisterUnavailable`, summary `request_already_recovered`; safe stop (rule 5) |
+   | gate (check 1) | `sending`, `completed`, `transport_error`, `not_sent` or `unknown` without `interrupted`; row missing | invariant violation | `RequestRegisterInvariantError`; no HTTP |
+   | gate `UPDATE` (to `sending` or `not_sent`) changes 0 rows after check 1 read `planned` | any | invariant violation (cannot occur under the scope lock) | `RequestRegisterInvariantError`; no HTTP |
+   | `finish_*` changes 0 rows | `unknown` with `interrupted` | expected interruption (recovery overtook the finish) | log a warning and return normally; no second finish attempt (rule 4); the row keeps counting conservatively |
+   | `finish_*` changes 0 rows | `planned` (finish without a committed gate); `completed`, `transport_error`, `not_sent` or `unknown` without `interrupted` (double finish or a writer outside the design); row missing | invariant violation | `RequestRegisterInvariantError` |
+   | `mark_not_sent` changes 0 rows | `not_sent` with `interrupted` | expected interruption (same outcome already recorded) | log a warning and return normally (the principle of decision 113 applied to `mark_not_sent`) |
+   | `mark_not_sent` changes 0 rows | any other status; row missing | invariant violation | `RequestRegisterInvariantError` |
+
+   An **uncertain commit** is not a zero-row case: it stays
+   `RequestRegisterUnavailable` and is never treated as a successful gate
+   (decisions 110, 113).
+
+**Four situations kept apart** (decisions 110, 113, 115):
+
+| Situation | How it arises | Database state | Session | Register |
+| --- | --- | --- | --- | --- |
+| ordinary, known rollback | an error before `COMMIT` (lock timeout, refused statement, exception in the transaction) | known: unchanged | usable again after the rollback | unreliable when the error is `RequestRegisterUnavailable` or a subclass (rule 5); not after `RequestGateRefused`, `DEFER`, a parameter or a configuration error |
+| uncertain commit | `COMMIT` fails or its outcome is unknown | unknown: may have been stored | may need a new connection | `RequestRegisterUnavailable`; unreliable; never `ALLOW` |
+| invariant violation | rule 7 | known, but impossible by design | usable | `RequestRegisterInvariantError`; unreliable; reported as a defect |
+| unreliable register | after an uncertain commit, an invariant violation or any other `RequestRegisterUnavailable` (including a lock timeout) | — | closed by the register | every further call refused without database access (rule 5) |
+
+**Rows left open and how they are resolved:**
+
+| Left behind | When | Resolved by |
+| --- | --- | --- |
+| `planned` | crash or uncertain commit after `plan`; gate lock timeout; gate failure | refused at a later gate of the same run, or recovered to `not_sent` (stale-run recovery or backstop, WP5) |
+| `sending` | uncertain gate commit; crash after the gate; failed or uncertain finalisation | counts in the windows; unresolved once the run has ended or is stale (blocks the scope, D13); recovered to `unknown` by WP5; never resent (decision 61) |
+
+Until WP5 is accepted there is no recovery of request rows (section
+6.5); this is why the register gets no production caller before then
+(decision 108, section 1).
+
+### 5.3 The gate [Approved order, §7.1, D28 (decision 111) and D29 (decision 112); Proposal: SQL]
+
+The SQL below is a design sketch, not existing code. "Step" refers to
+the gate steps of design document §7.1 (transaction, lock, clock, …,
+commit, send); "check" refers to the precedence of 5.1.1 and below.
 
 ```sql
-BEGIN;
--- step 2: the account-scope lock
+BEGIN;                                                   -- §7.1 step 1
+SELECT set_config('lock_timeout', :lock_timeout_ms, true);
+  -- transaction-local; INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS in ms (decision 97, 5.1, 6.11.2)
+-- §7.1 step 2: the account-scope lock
 SELECT id FROM external_api_account_scopes WHERE id = :scope_id FOR UPDATE;
--- step 3: the database clock, after the lock
+-- §7.1 step 3: the database clock, after the lock
 SELECT clock_timestamp() AS now;
--- own request and run (no extra lock: the scope lock serialises every writer of request status)
-SELECT r.status, r.request_class, r.request_type, ir.status AS run_status
+-- checks 1 and 2: own request and run (no extra lock: the scope lock serialises every writer of request status)
+SELECT r.status, r.request_class, r.request_type, r.error_category, ir.status AS run_status
   FROM external_api_requests r JOIN import_runs ir ON ir.id = r.import_run_id
  WHERE r.id = :request_id;
--- step 5a: unresolved requests in the scope (definition, section 6.5)
+-- check 3: unresolved requests in the scope (definition, section 6.5)
 SELECT r.id FROM external_api_requests r JOIN import_runs ir ON ir.id = r.import_run_id
  WHERE r.account_scope_id = :scope_id AND r.status = 'sending'
    AND (ir.status <> 'running' OR ir.heartbeat_at IS NULL
         OR ir.heartbeat_at < :now - :stale_after)
  LIMIT 1;
--- step 5b: one count per configured account window (none for LL2 in 3.5.3)
-SELECT count(*), min(sending_started_at) FROM external_api_requests
+-- check 4: hard refusals; the register runs the read-only hooks in the order
+--          (a) extra_refusal, (b) schedule_allows, (c) class_slot (5.1.1; neutral for LL2);
+--          for (c) it reads whether a counting row holds (scope, class, slot)
+-- check 5: per account window (w, N) of the scope's ScopeRequestPolicy (none for the LL2 scopes in 3.5.3)
+SELECT count(*) FROM external_api_requests
  WHERE account_scope_id = :scope_id
    AND (<counting predicate>)
    AND request_class <> ALL(:non_counting_classes)
-   AND sending_started_at > :now - :window;
--- step 4: source/class rules (Space-Track only): slot used? schedule? auth block? login already?
--- step 6 (allowed):
+   AND sending_started_at > :now - :window;          -- strict lower bound (decision 111)
+-- only when count >= N: the (count - N + 1)-th oldest start of sending in that window
+SELECT sending_started_at FROM external_api_requests
+ WHERE <the same conditions>
+ ORDER BY sending_started_at, id
+ OFFSET :count - :limit LIMIT 1;                       -- until = this value + window
+-- §7.1 step 6 (allowed):
 UPDATE external_api_requests
    SET status = 'sending', sending_started_at = :now, class_slot = :slot
  WHERE id = :request_id AND status = 'planned';
@@ -1288,25 +1915,94 @@ UPDATE external_api_requests
    SET status = 'not_sent', finished_at = clock_timestamp(),
        error_category = :category, error_summary = :summary
  WHERE id = :request_id AND status = 'planned';
-COMMIT;   -- step 7; step 8 (HTTP) only after a successful commit of 'sending'
+-- both updates check their row count (rule 7 of 5.2.1)
+COMMIT;   -- §7.1 step 7; §7.1 step 8 (HTTP) only after a confirmed commit of 'sending'
 ```
 
-The order of checks inside the transaction is: own request still
-`planned`; own run still `running` (else refuse with reason
-`import_run_not_running`, category `internal_error` [Approved, decision
-74]); unresolved requests (refuse, D13 reason, category `rate_limit`);
-source and class rules (refuse or, for windows, defer); account windows
-(defer). Because the own-run check comes first, a process whose run was
-recovered by `fail-stale` gets `import_run_not_running`, never the D13
-refusal caused by its own leftover rows.
+The order of checks inside the transaction is fixed [Approved, D28,
+decision 111; D29, decision 112; also in 5.1.1]; the first check that
+applies decides, and a refusal always takes precedence over a deferral:
+
+1. **own request status**: the own row is still `planned`; otherwise
+   rule 7 of 5.2.1 (a proven recovery is an expected interruption, any
+   other status an invariant violation);
+2. **own `ImportRun` status**: still `running`, else refuse with reason
+   `import_run_not_running`, category `internal_error` [Approved,
+   decision 74]; this check is made by the gate only, not by `plan`
+   (decision 99);
+3. **unresolved requests** in the scope (section 6.5): refuse, D13
+   reason `unresolved_request`, category `rate_limit`;
+4. **hard refusals** of the source policy, in this order [Approved,
+   decision 112]: (a) `extra_refusal`, (b) `schedule_allows`,
+   (c) `class_slot`; each delivers the structured result of 5.1.1
+   (`outcome`, `reason`, `error_category`); the first refusal decides.
+   None of them applies to LL2 in 3.5.3;
+5. **account-wide windows** of the scope's `ScopeRequestPolicy`: `DEFER`.
+
+Because the own-run check comes before the unresolved check, a process
+whose run was recovered by `fail-stale` gets `import_run_not_running`,
+never the D13 refusal caused by its own leftover rows. The step numbers
+of the design document §7.1 (limits as step 4, unresolved requests as
+step 5) list the steps of the gate; they are not a precedence rule (its
+own-run check, D19, is also listed within step 5). The precedence is the
+one above (design document 17.23, 17.24).
+
+**Account windows** [Approved, D28, decision 111]. For each window `w`
+with limit `N` of the scope (configuration conditions `N ≥ 1` and
+`w > 0`, checked when the registry entry is used; a violation raises
+`RequestRegisterConfigurationError`, 5.1.1):
+
+* the count `c` covers the rows of all sources of the scope that satisfy
+  the counting predicate (section 3.1), whose class is not one of the
+  scope's non-counting classes, and whose `sending_started_at > now −
+  w`; the lower bound is **strict**, so a row with `sending_started_at =
+  now − w` is outside the window;
+* `c ≥ N` means `DEFER`; `c < N` allows the window;
+* with the counted rows ordered by `(sending_started_at, id)` as
+  `t_1 ≤ … ≤ t_c`, the next permitted time is `until = t_(c−N+1) + w`;
+  this also holds when `c > N` (several rows must expire); `min(...)`
+  would only be correct for `c = N`;
+* at `now = until` the row `t_(c−N+1)` is outside the window (strict
+  bound), the count is `N − 1`, and the gate may return `ALLOW`;
+* with several windows `until` is the maximum over the windows that
+  defer;
+* `now` is always `clock_timestamp()` read after the scope lock
+  (decision 69); `until` is a database time, and the re-evaluation at
+  the next gate call uses a fresh database time;
+* **wait time on the database clock** [correction 2026-12-22, follows
+  from decision 69]: the gate returns `DEFER` with `until` and the `now`
+  of the same gate transaction; the caller waits the duration
+  `until − now`, both database times, measured with its monotonic
+  clock. The caller never compares `until` with the application clock
+  (`datetime.now()` or an injected clock) to decide how long to wait. A
+  wait that ends slightly early only leads to another `DEFER`.
+
+*Example* [illustration]: `N = 2`, `w = 60 s`, counted rows at 10:00:05,
+10:00:20, 10:00:30 and 10:00:50 (`c = 4`), `now` = 10:00:55. `c ≥ N` →
+`DEFER`; `c − N + 1 = 3`, `t_3` = 10:00:30, so `until` = 10:01:30. At
+10:01:30 only the row of 10:00:50 lies after 10:00:30: count 1 < 2 →
+`ALLOW`.
+
+**Scope-wide configuration** [Approved, D28, decision 111; D29,
+decision 116]. The windows and the non-counting classes are part of a
+`ScopeRequestPolicy`, one per account scope, held in an explicit in-code
+registry keyed by the scope key (5.1.1), so that two sources of one
+scope can never use different values for the same account-wide limit
+(D12). They are not stored in the database (section 3.2: no window
+values in `external_api_account_scopes`) and not part of a source
+policy. For the two LL2 scopes: no windows; `ll2_throttle_status` does
+not count (decision 58; design document 7.2 item 3). The `spacetrack`
+values (20 per 60 s, 200 per 3,600 s) belong to WP8 (section 10.1). An
+unknown scope or a scope without an entry fails closed with
+`RequestRegisterConfigurationError` (category `configuration`).
 The rows read are passed to `decision.decide(now, ...)`, which returns
 one of:
 
 | Decision | Effect in the gate transaction | Client behaviour |
 | --- | --- | --- |
 | `ALLOW` | `planned → sending`, commit | send |
-| `REFUSE(reason)` | `planned → not_sent` with category and summary, commit | raise `RequestGateRefused(reason)`; reasons: `unresolved_request` (D13), `import_run_not_running` (decision 74), `class_slot`, `schedule`, `auth_blocked`, `login_already_attempted` |
-| `DEFER(until)` | no change, commit | wait (heartbeats) and call `gate` again for the same row, within the run's time budget; deferral is not a retry and creates no new row [Approved, §6.6] |
+| `REFUSE(reason)` | `planned → not_sent` with category and summary, commit | raise `RequestGateRefused(reason)`; reasons: `unresolved_request` (D13), `import_run_not_running` (decision 74), and the hook reasons of 5.1.1 (`auth_blocked`, `login_already_attempted`, `schedule`, `class_slot`, `configuration`) with their categories |
+| `DEFER(until)` | no change, commit | wait (heartbeats) for `until − now`, both from the gate's database clock, and call `gate` again for the same `planned` row, which re-evaluates the current state; deferral is not a retry, creates no new row and sets no retry reference [Approved, §6.6; D28, decision 98]. Not to be confused with an automatic retry after a failure, which is not allowed (5.2.1) |
 
 `DEFER` never occurs for LL2 in 3.5.3 (no windows, decision 58).
 
@@ -1314,7 +2010,11 @@ If the class-slot backstop index raises a unique violation on the
 `UPDATE` (only possible if the gate logic were wrong), the transaction
 is rolled back, the row is moved to `not_sent` in a new gate
 transaction with category `rate_limit`, and the client raises
-`RequestGateRefused("class_slot")` [Proposal].
+`RequestGateRefused("class_slot")` [Proposal]. The class-slot mechanism
+(assigning `class_slot`, checking whether the slot is taken under the
+scope lock, this unique-violation path) is generic and belongs to WP4;
+the concrete slots (SATCAT per UTC day) belong to WP8 [Approved, D28,
+decision 109].
 
 ### 5.4 Retries
 
@@ -1342,15 +2042,154 @@ transaction with category `rate_limit`, and the client raises
   in-client retries stay as they are and are each registered [Approved,
   decision 58].
 
+#### 5.4.1 Retry validation in `plan` and protection of R6 [Approved, D31, decisions 121, 121a and 121b, 2026-12-22; implemented and tested in WP4, not committed]
+
+`RequestRegister.plan(request_type, parameters, retry_of=previous,
+retry_reason=reason)` validates a retry before it inserts. The previous
+attempt is identified by `retry_of.id` only; every other fact is read
+from the database, never taken from the handle. The rules restate the
+approved table of 3.4 (decisions 73, 83):
+
+| Rule | Content | Where checked |
+| --- | --- | --- |
+| R1 — source | the previous request exists and belongs to the same external data source as the register | step 3 (first read) |
+| R2 — final | the previous request is final: `completed`, `transport_error`, `unknown` or `not_sent` | step 3 |
+| R3 — complete pair | `retry_of` and `retry_reason` are both given or both absent; the reason is one of `RETRY_REASONS` | step 1 (local, no database access) |
+| R4 — run | without the reason `administrator`, the previous request belongs to the same `ImportRun` | step 3 |
+| R5 — reason and status | `network_error` after `transport_error`, or after `completed` with `response_body_status = 'read_error'`; `http_5xx` after `completed` with `http_status` 500–599; `after_rate_limit_wait` after `completed` with `http_status` 429; `administrator` after any final status, also in another run (3.4) | step 3 |
+| R6 — one follow-up | the previous request has no direct follow-up yet | step 5, **after** the lock of step 4 |
+
+Every violation raises **`RequestParameterInvalid`** [Approved,
+decision 121]; there is no new error class. These are input validation
+errors of the caller: not gate refusals and not database availability
+errors. The message names the request type, the id of the previous
+request, the rule (R1 … R6) and the retry reason code only, never a
+parameter value (decision 114). WP6 classifies the run `internal_error`
+without counting a record failure (decisions 114, 117; unchanged by
+D31).
+
+**Order and transaction boundaries** [Approved, decision 121a]:
+
+1. Before the transaction: R3 and the other purely local parameter
+   checks of 5.5 (allowlist, value formats, sensitive keys and values).
+   A violation raises before any database access.
+2. Start the planning transaction and set the transaction-local lock
+   timeout (`SELECT set_config('lock_timeout', :ms, true)`, 5.1).
+3. Read the previous request **without a lock**:
+   `SELECT external_data_source_id, import_run_id, status, http_status,
+   response_body_status FROM external_api_requests WHERE id = :prev`.
+   Check R1, R2, R4 and R5. On a violation: rollback,
+   `RequestParameterInvalid`. A row that is not final is therefore never
+   locked by `plan`.
+4. Lock the previous request row: `SELECT id FROM external_api_requests
+   WHERE id = :prev FOR NO KEY UPDATE`. In SQLAlchemy this is
+   `with_for_update(key_share=True)` (without `read=True`); the plain
+   `with_for_update()` would render `FOR UPDATE` and must not be used.
+   RT-8 asserts the rendered SQL. The row is final and therefore
+   immutable (update guard), so the facts read in step 3 stay valid. If
+   the lock returns no row, `RequestRegisterInvariantError`.
+5. **After** the lock, check R6:
+   `SELECT EXISTS (SELECT 1 FROM external_api_requests WHERE
+   retry_of_request_id = :prev)`. On a hit: rollback,
+   `RequestParameterInvalid`.
+6. Only when no follow-up exists: the `INSERT` of the new row.
+7. `COMMIT`. A failing or uncertain commit stays
+   `RequestRegisterUnavailable` (5.2.1).
+
+Steps 3–6 run in **one** transaction. The first read and the lock are in
+the same transaction, and the R6 check is a separate statement that runs
+only after the lock is held. Under READ COMMITTED each statement takes a
+new snapshot, so a transaction B that waited in step 4 for transaction A
+sees in step 5 the follow-up that A committed. A check before the lock
+would miss it. The register's step hook points `plan:after_lock` and
+`plan:after_insert` let the tests pause a transaction at these places.
+
+**Lock mode** [Approved, decision 121a]. `FOR NO KEY UPDATE` conflicts
+with itself, so two retries of the same attempt are serialised. It does
+not conflict with `FOR KEY SHARE`, so the FK checks of other inserts
+that reference the previous row (rejected rows, outcomes, auth events,
+another register's insert) do not wait. `FOR KEY SHARE` and `FOR SHARE`
+would not serialise two retries (each is compatible with itself);
+`FOR UPDATE` would block those FK checks (PG-L4n). The new lock is
+called **L-prev** (6.1).
+
+**Behaviour of two transactions A and B retrying the same attempt**:
+
+| Situation | A | B |
+| --- | --- | --- |
+| A commits | inserts its follow-up and commits | waits in step 4 (bounded by the lock timeout); then step 5 finds A's row → `RequestParameterInvalid`, nothing written, B's register stays usable |
+| A rolls back | — | waits in step 4; then step 5 finds nothing → inserts and commits; B's retry succeeds |
+| A holds L-prev longer than the lock timeout | — | `RequestRegisterLockTimeout` (`55P03`) after about `L`; B's register is unreliable (5.2.1, rule 5) |
+
+Retries of **different** previous requests lock different rows and
+insert different keys of the unique index; they take `FOR KEY SHARE` on
+the same run row, which is compatible: no wait.
+
+**Database backstop and error mapping** [Approved, decision 121b]. The
+existing `uq_external_api_requests_retry_of` stays the backstop; no new
+constraint and no migration are needed. Under the lock protocol a
+23505 on that constraint cannot occur; if it does, a writer bypassed the
+register protocol or an invariant is broken, and the register raises
+**`RequestRegisterInvariantError`** (fail closed, register unreliable),
+not `RequestParameterInvalid`. The constraint is recognised by its name
+(`diag.constraint_name`). Any other database error keeps the mapping of
+5.1.2: an unexpected 23503 or 23514 (the Python validation and the
+insert guard drifted apart) and every other `IntegrityError` →
+`RequestRegisterUnavailable`; `55P03` → `RequestRegisterLockTimeout`.
+
+**Deadlock argument** (to be proven by PG-L16 … PG-L19). Order in a
+retrying `plan`: L-prev, then KS-run, KS-link, KS-req (the row already
+held stronger by the same transaction) and the unique-index entry from
+the insert. `plan` never takes L-scope, L-source or L-run.
+
+* Importer data transactions hold L-run (`FOR NO KEY UPDATE`) and take
+  KS-req on request rows: both pairs are compatible with what `plan`
+  holds or requests, so neither waits for the other.
+* Gate, finalisation, stale-run recovery and the backstop take L-scope
+  and then L-req on rows that are `planned` or `sending`. L-prev is
+  taken only on a final row (step 3), which none of them locks, so they
+  never wait for `plan`, and `plan` never waits for L-scope.
+* Two retries of the same attempt take the same first lock (L-prev) and
+  queue on it; two retries of different attempts share no conflicting
+  lock.
+* A raw `FOR UPDATE` on the run row (the existing `fail-stale` before
+  WP5) makes the insert of `plan` wait for KS-run while it holds L-prev;
+  no holder of that run lock waits for L-prev, so this is a bounded wait
+  (lock timeout), not a cycle (as PG-L3n).
+
+**Not in D31**: the HTTP client and importer integration (WP6), the
+Space-Track administrator flow (WP8), the run classification (WP6),
+recovery (WP5). D31 changes no HTTP code.
+
 ### 5.5 Parameters and secrets
 
 * Every source policy validates parameters against a per-type
   allowlist of keys and value formats before `plan` (LL2: section 9.3;
-  Space-Track: section 10.3). An unknown key or an invalid value is a
-  programming error and raises before anything is written.
+  Space-Track: section 10.3). Parameters are built by code from already
+  validated run parameters, so an unknown request type or key, or an
+  invalid value, is a **programming error** of the caller; it raises
+  before anything is written [Approved, D29, decision 114]:
+  `RequestParameterNotAllowed` (unknown type or key) or
+  `RequestParameterInvalid` (value format), both subclasses of
+  `RequestParameterError` and **not** of `ServiceValidationError`
+  (5.1.2). The run ends with `internal_error`; it is never counted as a
+  record failure.
 * Defence in depth: `find_sensitive_keys` and `find_sensitive_values`
   from `app.ingestion.redaction` must return nothing for the
-  parameters; otherwise `plan` refuses.
+  parameters; otherwise `plan` raises `SensitiveRequestParameter`
+  (decision 114) before anything is written.
+* Safe messages [Approved, decision 114]: the messages and logs of these
+  errors name the request type and the paths of the offending keys or
+  values only, never a value; credential-like data never reaches an
+  exception message, a log line, a row or a run summary.
+* A failure of `redact_sensitive_text` itself is not a parameter error.
+  The summary it was redacting is replaced by the fixed fallback
+  `error_summary_redaction_failed`; the original text, its exception
+  message and arguments, field values and tracebacks are never stored or
+  logged, and no second attempt stores the original text [Approved, D30,
+  decision 120; details in 5.1.2]. The outcome being recorded (request
+  status, run status and category) is not changed by the redaction
+  failure.
 * Never stored [Approved]: credentials, API keys, cookies, CSRF or
   session tokens, `Authorization`/`Set-Cookie` headers, base URLs,
   hosts, complete URLs, raw query strings, request or response bodies,
@@ -1373,6 +2212,7 @@ transaction with category `rate_limit`, and the client raises
 | KS-scope | `FOR KEY SHARE` on the scope row | FK check of link inserts (source registration) | registration transaction |
 | L-req | row lock on a request row, implicit `FOR NO KEY UPDATE` from `UPDATE` | gate, finalisation, recovery | one register transaction |
 | KS-req | `FOR KEY SHARE` on a request row | FK checks of outcome, rejected-row, auth-event and retry inserts | the inserting transaction |
+| L-prev | row lock on the **previous** (final) request row of a retry, explicit `FOR NO KEY UPDATE` [Approved, D31, decision 121a] | `plan` of a retry, after the unlocked first read and before the R6 check (5.4.1) | the planning transaction |
 | KS-source | `FOR KEY SHARE` on the source row | FK checks of auth-event inserts and link inserts; also [Existing, added 2026-12-22, 10.8.12.1] FK checks of the inserts into `external_records`, `external_record_payloads`, `external_record_observations` and `import_runs` (importer data transactions and run creation) | the inserting transaction (for a storage batch: until its commit) |
 | KS-record, KS-payload | `FOR KEY SHARE` on a record or payload row [Existing, added 2026-12-22] | FK checks of payload and observation inserts | the inserting transaction |
 | S-user | row lock on the actor's `users` row, `FOR SHARE` [Approved, decision 88] | `spacetrack-auth-unblock` only | the unblock transaction |
@@ -1414,7 +2254,10 @@ ImportRun** [Approved, decision 61]. Applied:
   inserts also take KS-source, KS-record and KS-payload, so the order of
   a storage transaction is run → source (KS) → record → payload, the
   reverse of run creation on the pair run/source (10.8.12.1).
-* Planning: only KS-run, KS-link, KS-req (inserts); no explicit lock.
+* Planning: only KS-run, KS-link, KS-req (inserts); no explicit lock
+  for a first attempt. A retry first takes L-prev on the final previous
+  row, then the same KS locks from its insert [Approved, D31, decision
+  121a; argument in 5.4.1].
 
 No transaction acquires L-scope after L-source or L-run, and no
 transaction acquires a second scope lock while holding one. "Source (if
@@ -1486,6 +2329,14 @@ would detect a conflict.
 | Two `fail-stale` workers | both iterate candidates; per run each takes L-scope (blocking) then L-run `SKIP LOCKED`; the second finds the run already failed or locked and skips; idempotent |
 | Gate while recovery holds L-scope | waits; afterwards sees the recovered rows |
 | Source registration while a gate holds L-scope of the target scope | the link insert waits for KS-scope until the gate commits |
+| *Added with D32 (decisions 122–129, WP5; planned, tests not written):* | |
+| Gate of a stale but still `running` run commits `sending` first, recovery waits for L-scope | recovery then makes that row `unknown` (`interrupted`) and fails the run; the client's later `finish_*` updates 0 rows, logs a warning and returns normally (rule 7); no HTTP beyond the one already allowed (PG-L21a) |
+| Recovery commits first, the gate of the same run's `planned` row waits for L-scope | the gate finds its row `not_sent` with `interrupted`: `RequestRegisterUnavailable` (`request_already_recovered`), safe stop, no HTTP (PG-L21b); a row planned after the recovery is refused with `import_run_not_running` (PG-L21c) |
+| A heartbeat is committed between the recovery candidate query and the locks | the re-check under the locks with a fresh `clock_timestamp()` finds the run no longer stale; nothing changes (PG-K8) |
+| A heartbeat starts while recovery holds L-run | the heartbeat waits for L-run; after the recovery commit it finds the run `failed` and raises `ServiceConflictError` (PG-K9) |
+| `plan` (first attempt or retry) while recovery holds L-run | no wait: `FOR KEY SHARE` (FK check) is compatible with `FOR NO KEY UPDATE` (PG-L20) |
+| Recovery or backstop meets a lock timeout on scope S | that transaction is rolled back; S enters `timed_out_scopes`; the remaining stale-run candidates of S and the backstop of S are skipped for the rest of the invocation and reported; other scopes are processed; exit code 4 unless code 1 applies (decisions 123, 124; PG-G13) |
+| A stale-run candidate has no account-scope link | integrity finding `missing_account_scope_link`; the run is not changed and the link is not repaired; the other candidates are processed; exit code 1 (decision 128; CLI-7) |
 
 ### 6.5 Definition of an unresolved request [Approved, decisions 60, 67–69; Proposal: SQL]
 
@@ -1522,7 +2373,9 @@ Decided points [Approved, D18]:
   visible by the logged value.
 * **Missing heartbeat (decision 68).** The predicate above is the only
   definition. `fail-stale` drops `coalesce(heartbeat_at, started_at)`
-  and uses the same predicate. Recovery of such a run: it is a
+  and uses the same predicate. This removal belongs to **WP5**, together
+  with the restructured `fail-stale` (section 7.1); WP1 keeps the
+  existing fallback unchanged (section 1.1, W2). Recovery of such a run: it is a
   candidate as soon as it is `running` without heartbeat, it is locked
   and re-checked like any stale run (section 7.1), failed with
   `interrupted` and its request rows are recovered. Through the service
@@ -1542,6 +2395,35 @@ def stale_run_predicate(now, stale_after: timedelta):
                ImportRun.heartbeat_at < now - stale_after)
 ```
 
+(Design sketch, not existing code.) The comparison is strict: a
+heartbeat exactly at `now − stale_after` is not stale, as in the
+existing `fail-stale` cutoff (`< cutoff`).
+
+**Division between WP4 and WP5** [Approved, D28, decision 108]:
+
+* WP4 introduces `stale_run_predicate` in `liveness.py` as a pure
+  SQLAlchemy helper and uses it **only in the gate**, with the central
+  threshold `ingestion_stale_after_minutes` passed to the register and
+  `now` = `clock_timestamp()` after the scope lock;
+* the existing `fail-stale` (`fail_stale_import_runs` with
+  `coalesce(heartbeat_at, started_at)`, as left by WP1) is **not**
+  changed in WP4; WP5 reuses or refactors the predicate for
+  `fail-stale` and adds recovery and its serialisation with the gate
+  (section 7);
+* PG-K2 and PG-K3 (gate and `fail-stale` agree) belong to WP5; the gate
+  alone is tested in WP4 (PG-U1 … PG-U6);
+* no production caller of the gate before WP5 is accepted (section 1).
+
+**Guarantees before and after WP5** [Existing code and analysis; no
+guarantee is claimed beyond this table]:
+
+| Interaction | WP4 with the existing `fail-stale` | After WP5 |
+| --- | --- | --- |
+| gate versus `fail-stale` | no shared lock: the gate may read its run as `running`, after which `fail-stale` commits `failed` before the gate commits; `sending` can then be committed for a failed run | `fail-stale` takes the scope lock first (7.1): either the gate sees `failed` and refuses (`import_run_not_running`), or recovery sees `sending` and makes it `unknown` |
+| `plan` versus `fail-stale` | the existing `fail-stale` locks its candidates `FOR UPDATE SKIP LOCKED`, which conflicts with the `FOR KEY SHARE` of the request insert: `plan` waits, bounded by the register lock timeout (decision 97) | `FOR NO KEY UPDATE SKIP LOCKED`: no wait (6.3, point 1) |
+| open rows of a run failed by `fail-stale` | stay `planned`/`sending`; a `sending` row blocks the scope (D13) | recovered in the same transaction; backstop for ended runs |
+| heartbeat `NULL` | gate: stale; existing `fail-stale`: falls back to `started_at` | both stale (decision 68) |
+
 ### 6.6 PostgreSQL concurrency test matrix
 
 All tests use `TEST_DATABASE_URL` (never the development database),
@@ -1560,27 +2442,192 @@ tested property.
 | PG-L1n | as PG-L1 | A: `SELECT ... FOR UPDATE` on the run (raw SQL); B: same insert | negative control | B fails with 55P03 | a test that cannot detect the conflict |
 | PG-L2 | running run | A and B both call `_lock_import_run` | L-run vs L-run | B waits (proven via `pg_stat_activity`) until A commits; counters correct afterwards | loss of serialisation between writers of one run |
 | PG-L3 | LL2-like flow | A: importer session registers a failed record (holds L-run); B: register plans, gates, finalises a request | all register transactions vs L-run | B completes all three transactions without waiting | the hang in `_lookup_batch` |
-| PG-L4 | request `completed` | A: register holds L-scope in an open gate tx; B: insert an outcome row referencing the request | KS-req vs L-req; no scope reference from outcomes | B does not wait | outcome writes blocked by gates |
-| PG-L5 | two sources in one scope, each with a running run | A and B gate at the same time (threads) | L-scope `FOR UPDATE` | the second waits for the first (proven); its `now` is later than the first's commit; counts include the first request | lost updates in window counts |
-| PG-L6 | two sources in two scopes | A and B gate at the same time | separate scope rows | no wait | cross-scope coupling |
-| PG-L7 | A holds L-scope in an open tx | B: `SELECT clock_timestamp()` order | clock after lock | B's `sending_started_at` ≥ A's commit time | `now()`-based window bugs |
+| PG-L3n | running run; a second request already `sending` (committed before A starts) | A: raw `SELECT ... FOR UPDATE` on the run row (open tx; the lock the existing `fail-stale` takes before WP5); B: the register with a small test `L`: (1) `plan` of a new request, (2) `gate` of an existing `planned` row, (3) `finish_completed` of the `sending` row | register error mapping on `55P03`; KS-run vs `FOR UPDATE` | (1) fails after about `L` with `RequestRegisterLockTimeout` (cause SQLSTATE `55P03`), nothing inserted; (2) and (3) succeed without waiting (they take no run lock and change no foreign-key column); WP4 | a register that does not map `55P03`, and a PG-L3 that cannot detect a run-lock conflict |
+| PG-L4 | revised 2026-12-22; details below the table | A: real register `finish_completed` held open before its commit; B: real FK path (rejected-row insert) | KS-req vs L-req (`FOR NO KEY UPDATE` of the register's `UPDATE`) | B's insert succeeds while A is open; B's `FOR SHARE` fails with `55P03` | importer FK inserts blocked by register updates |
+| PG-L4n | as PG-L4 | A: raw `SELECT ... FOR UPDATE` on the request row; B: the same rejected-row insert | negative control | B fails with `55P03` | a PG-L4 that cannot detect a stronger request lock |
+| PG-L5 | two sources in one scope, each with a running run | A and B gate at the same time (threads) | L-scope `FOR UPDATE` | the second waits for the first (proven via `pg_stat_activity`); its `now` is later than the first's commit; counts include the first request. Serves as the negative control of PG-L6 (same harness, same scope instead of two): the former L6n is merged here and into the timeout variant of PG-G2 | lost updates in window counts |
+| PG-L6 | two sources in two scopes | A and B gate at the same time | separate scope rows | no wait; its negative control is PG-L5 (same harness) | cross-scope coupling |
+| PG-L7 | A holds L-scope in an open tx and reads `clock_timestamp()` just before its commit | B: gate of the same scope, started (first statement executed) **before** A commits | clock after lock | **precondition** (the former L7n): B's transaction start time (`now()` of B) is earlier than A's last `clock_timestamp()`, so a `now()`-based gate would fail this test; then B's `sending_started_at` ≥ A's last `clock_timestamp()` | `now()`-based window bugs |
 | PG-L8 | scope with configured window 2/min (test policy) | three gates concurrently | window count under lock | exactly two `sending`, one `DEFER` | exceeding account windows |
 | PG-L9 | source being created | A: gate holds L-scope; B: `create_data_source` for that scope | KS-scope vs L-scope | B waits until A commits, then succeeds | — (documents the bounded wait) |
+| PG-L9r (optional) | source being created | A: `create_data_source` for the scope with its link insert held open longer than `L` (KS-scope); B: gate of that scope with a small test `L` | gate lock timeout against a real KS-scope holder | B fails after about `L` with `RequestRegisterLockTimeout`; the request row stays `planned` (no `not_sent`, no `sending`); WP4 | an unbounded gate wait behind a source registration |
 | PG-L10 | stale run with `sending` row | A: importer-like session holds L-run on it; B: `fail-stale` | `SKIP LOCKED` | run skipped, request untouched | recovering a live run |
 | PG-L11 | stale run | A and B run `fail-stale` concurrently | L-scope then `SKIP LOCKED` | the run is failed exactly once; requests recovered once; no deadlock | double recovery |
 | PG-L12 | two stale runs in two scopes | A and B run `fail-stale` with opposite candidate orders | one scope per transaction | both finish, no deadlock (`deadlock_timeout` not hit) | cross-scope deadlock |
+| PG-L15 | running run (WP1; details below the table) | A: `_lock_import_run` in an open tx; B, each step in its own tx with `SET LOCAL lock_timeout = '2s'`: (1) `SELECT id FROM import_runs WHERE id = :id FOR KEY SHARE`, (2) the same `FOR SHARE` | L-run is `FOR NO KEY UPDATE` | (1) returns the row while A still holds its lock; (2) fails with 55P03 | an unproven lock mode (W1) |
+| PG-L15n | as PG-L15 | A: raw `SELECT ... FOR UPDATE` on the run; B: step (1) of PG-L15 | negative control | B fails with 55P03 | a test that cannot detect `FOR UPDATE` |
 | PG-U1 | scope with a `sending` row of a running run with fresh heartbeat | gate of another source in the scope | unresolved definition | `ALLOW` | spurious D13 refusals |
 | PG-U2 | as PG-U1, heartbeat older than the threshold | gate | stale heartbeat | `REFUSE(unresolved)` | sending into an unreliable count |
 | PG-U3 | as PG-U1, run `failed` | gate | run not running | `REFUSE(unresolved)` | — |
 | PG-U4 | as PG-U1, run `completed` (backstop case) | gate | run not running | `REFUSE(unresolved)` | — |
 | PG-U5 | running run with `heartbeat_at = NULL` (inserted with raw SQL) and a `sending` row | gate | missing heartbeat | `REFUSE(unresolved)` | — |
 | PG-U6 | `planned` row of a dead run | gate | planned never blocks | `ALLOW` | — |
+| PG-U7 | as PG-U1, heartbeat at `clock_timestamp() - (threshold - 1 min)` and, in a second case, `- (threshold + 1 min)` | gate only (WP4; the comparison with `fail-stale` is PG-K2/PG-K3, WP5) | threshold boundary of `stale_run_predicate` | first case `ALLOW`, second case `REFUSE(unresolved_request)` | an off-by-one or wrong threshold in the gate |
+| PG-U8 | two scopes; a `sending` row of a failed run in scope X | gate of a request in scope Y | unresolved rows are per scope | `ALLOW` in Y; a gate in X refuses (`unresolved_request`) | an unresolved row blocking another account scope |
+| PG-L16 | a final previous request P (for example `transport_error`) of a running run (D31) | A: `plan` retrying P, paused with L-prev held and not committed, in two variants: (a) at `plan:after_lock`, before its R6 check and its insert; (b) at `plan:after_insert`, after its insert and before its commit; B: `plan` retrying P with the same reason | L-prev vs L-prev; R6 after the lock | in both variants: B waits (`pg_stat_activity`, `wait_event_type = 'Lock'`, B's query is the `FOR NO KEY UPDATE` of P, not the insert); after A commits, B raises `RequestParameterInvalid` (R6); exactly one follow-up of P (A's); B's register stays usable | two follow-ups of one attempt; a R6 check before the lock |
+| PG-L16r | as PG-L16 | as PG-L16 variant (b) (`plan:after_insert`), but A **rolls back**: after its release the test hook raises an exception, so A's transaction is rolled back (an ordinary, known rollback) and A's register stays usable | rollback of the first retry | B waits, then **succeeds**: B's follow-up is the only follow-up of P, with B's `retry_reason`; B's register stays usable | a retry lost after a failed concurrent attempt |
+| PG-L16t | as PG-L16 | A, paused at `plan:after_lock`, holds L-prev longer than B's small test `L` | lock timeout on L-prev | B raises `RequestRegisterLockTimeout` after about `L`; B inserted nothing; B's register is unreliable | an unbounded wait behind a retry |
+| PG-L17 | two final previous requests P1, P2 of the same run | A retries P1 and is paused after its insert; B retries P2 with a small test `L` | different L-prev rows; shared KS-run | B completes without waiting; both follow-ups exist | retries of different attempts coupled by a lock |
+| PG-L18 | a final previous request P | a raw session inserts a follow-up of P (no L-prev) and keeps it uncommitted; the register retries P (it takes L-prev, compatible with the raw session's KS-req, finds no committed follow-up, its insert waits on the unique index); the raw session commits | backstop and mapping (decision 121b) | the register raises `RequestRegisterInvariantError` (cause 23505, constraint `uq_external_api_requests_retry_of`), **not** `RequestParameterInvalid`; the register is unreliable; exactly one follow-up (the raw one) | a bypassing writer hidden as an input error |
+| PG-L19 | as PG-L16 with A paused after its insert | while A holds L-prev: (1) a rejected-row insert referencing P (KS-req) and (2) `_lock_import_run` on the run, each with `SET LOCAL lock_timeout = '2s'` | L-prev vs KS-req; KS-run vs L-run | both succeed while A is open | L-prev blocking importer FK inserts or the run lock |
 | PG-K1 | running run | `heartbeat_import_run` | heartbeat source | `heartbeat_at` equals a `clock_timestamp()` read in the same transaction (between a value read before and after the call), not the value passed by the caller | application clock in heartbeats |
 | PG-K2 | running run, heartbeat set to `clock_timestamp() - (threshold + 1 min)` | `fail-stale` and gate | one threshold, one clock | both treat the run as stale | gate and recovery disagreeing |
 | PG-K3 | as PG-K2 with `threshold - 1 min` | `fail-stale` and gate | — | neither treats the run as stale | — |
 | PG-K4 | `running` run with `heartbeat_at = NULL` (raw SQL) | `fail-stale` | missing heartbeat | run failed `interrupted`, requests recovered, even when `started_at` is recent | `started_at` fallback |
 | PG-K5 | running run with a heartbeat later than `clock_timestamp()` (raw SQL, simulating a clock step back) | `heartbeat_import_run` | `heartbeat never goes back` guard | no error; heartbeat unchanged (the service only advances it) | guard violation after a clock step |
 | PG-K6 | run started through the service (O-26 resolved as proposed) | `start_import_run`, `complete_import_run`, `fail_import_run` | run timestamps on one clock | `ck_import_runs_heartbeat` and `ck_import_runs_period` hold without an injected clock | constraint violations from mixed clocks |
+| PG-K7 | running run started through the service (`started_at` from the database clock) | `register_payload` with a fixed caller `now` earlier than `started_at`, then without `now` | no comparison of `retrieved_at` with `started_at` (D27, decision 96, 6.7) | both registrations succeed; `retrieved_at` equals the given `now`, and lies between two `datetime.now(timezone.utc)` reads without `now`; a run that is not `running` is still refused (`ServiceConflictError`) | valid registrations refused by a clock difference |
+| PG-K8 (WP5, D32) | stale running run R (heartbeat `clock_timestamp() - (threshold + 1 min)`, raw insert) with one `sending` row | `fail-stale` paused at `recovery:after_candidates` (R selected, no lock yet); session B commits `heartbeat_import_run(R)`; `fail-stale` resumes | re-check under the locks with a fresh `clock_timestamp()` and the locked, refreshed run row (decision 122) | R stays `running` with B's heartbeat; the row stays `sending`; report counts R as "no longer stale"; exit code 0 | failing a run whose heartbeat arrived after the candidate query |
+| PG-K9 (WP5, D32) | stale running run R | `fail-stale` paused at `recovery:before_commit` (holds L-scope and L-run); session B calls `heartbeat_import_run(R)` | heartbeat vs L-run of recovery | B waits (`pg_stat_activity`, `wait_event_type = 'Lock'`); after the recovery commit B raises `ServiceConflictError` ("not running"); R `failed`/`interrupted`, `heartbeat_at` unchanged | a heartbeat that revives or corrupts a recovered run |
+| PG-L20 (WP5, D32) | stale running run R with one final request P (`transport_error`) | `fail-stale` paused at `recovery:after_run_lock` (holds L-run `FOR NO KEY UPDATE`); session B, with `lock_timeout = '2s'`, (1) `plan` of a first attempt for R, (2) `plan` retrying P with `administrator` (takes L-prev) | KS-run (FK check) vs L-run of recovery | both `plan` calls commit without waiting while recovery holds L-run; while recovery is paused the new rows are committed `planned`; after the pause recovery's request update (READ COMMITTED) also covers them, so they end `not_sent` with `interrupted` and the stale-path summary (report `not_sent=2`), and P stays `transport_error`; negative control: PG-L3n (raw `FOR UPDATE` blocks `plan`) | the pre-WP5 `FOR UPDATE` wait of `plan` behind `fail-stale` |
+| PG-L21a (WP5, D32) | details below the table | gate first, recovery waits | L-scope serialises gate and recovery | details below | `sending` committed for a failed run without recovery |
+| PG-L21b (WP5, D32) | details below the table | recovery first, gate waits | as PG-L21a | details below | HTTP after recovery |
+| PG-L21c (WP5, D32) | details below the table | `plan` and gate after the recovery commit | own-run check (decision 74) | details below | a new request of a recovered run being sent |
+
+**PG-K2, PG-K3 and PG-L21 in detail** [Approved scope, D32, decisions
+122–129; Proposal: setup details; WP5; **planned, not written or run**].
+Common setup (committed before the sessions start): one test account
+scope S (no windows, test policy), sources A and B both linked to S; the
+stale threshold `T` is passed explicitly to the register and to
+recovery; heartbeats are set relative to `clock_timestamp()`. "Holds S"
+means: holds the account-scope row `FOR UPDATE` (L-scope). The gate
+always handles **its own** request; recovery handles the requests of the
+**stale run** it fails.
+
+*PG-K2 (stale: gate and recovery agree).* Run RA of source A, inserted
+with raw SQL as `running` with `heartbeat_at = clock_timestamp() - (T +
+1 min)`; request QA of RA planned and gated through a register of RA
+(the gate allows: own run `running`, no `sending` row in S yet), so QA
+is `sending`. Run RB of source B started through the service (fresh
+heartbeat); request QB of RB `planned`.
+
+| Step | Transaction (holds S) | Processes | QA before → after | QB before → after | RA / RB after | Application outcome |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | gate of RB's register (holds S during its transaction) | its own QB | `sending` → `sending` | `planned` → `not_sent` (`rate_limit`, `unresolved_request`) | `running` / `running` | `RequestGateRefused("unresolved_request")` |
+| 2 | `fail-stale` (holds S, then L-run of RA) | the requests of stale RA | `sending` → `unknown` (`interrupted`, `Recovered by fail-stale: import run {RA} was stale`) | unchanged | `failed` (`interrupted`) / `running` | report: recovered RA, requests `not_sent=0 unknown=1`; RB not a candidate; exit code 0 |
+| 3 | gate of RB's register (holds S) | its own new request QB2 (`planned`) | unchanged (`unknown` does not block) | QB2 `planned` → `sending` | unchanged | `allow`: the recovered row no longer blocks the scope |
+
+*PG-K3 (fresh: neither treats the run as stale).* As PG-K2, but RA's
+heartbeat is `clock_timestamp() - (T - 1 min)`. Step 1: the gate of RB
+for QB returns `allow` (QB `planned` → `sending`; QA stays `sending`, in
+flight, not unresolved). Step 2: `fail-stale` selects no candidate; QA,
+QB stay `sending`, RA and RB stay `running`; report "recovered 0";
+exit code 0.
+
+*PG-L21a (gate first).* Run RA of source A, raw `running`,
+`heartbeat_at = clock_timestamp() - (T + 1 min)`; request QA of RA
+`planned` (committed).
+
+| Step | Transaction | Holds S | QA | RA | Application outcome |
+| --- | --- | --- | --- | --- | --- |
+| 1 | G: gate of RA's register for its own QA, paused at `gate:after_update` | G | `planned` → `sending` (uncommitted) | `running` | — |
+| 2 | R: `fail-stale` started in a second thread | G (R waits; `pg_stat_activity` shows R on the scope `FOR UPDATE`) | committed: `planned` | `running` | — |
+| 3 | G commits | — then R | committed `sending` | `running` | gate returns `allow` (the own run is `running`; the gate does not judge its own run's staleness, 5.3) |
+| 4 | R: L-run of RA (`SKIP LOCKED`), fresh clock, re-check, request updates, run failed, commit | R | `sending` → `unknown` (`interrupted`) | `failed` (`interrupted`) | report: recovered RA, `unknown=1` |
+| 5 | client: `finish_completed(QA)` | its own transaction | unchanged (`unknown`, `interrupted`) | `failed` | zero rows, re-read finds a proven recovery: warning logged, normal return (rule 7); no second finish attempt |
+
+*PG-L21b (recovery first).* Same setup as PG-L21a.
+
+| Step | Transaction | Holds S | QA | RA | Application outcome |
+| --- | --- | --- | --- | --- | --- |
+| 1 | R: `fail-stale`, paused at `recovery:before_commit` | R (and L-run of RA) | `planned` → `not_sent` (`interrupted`, uncommitted) | `failed` (uncommitted) | — |
+| 2 | G: gate of RA's register for its own QA, second thread | R (G waits on the scope `FOR UPDATE`, proven) | committed: `planned` | committed: `running` | — |
+| 3 | R commits | — then G | committed `not_sent` (`interrupted`) | committed `failed` | report: recovered RA, `not_sent=1` |
+| 4 | G: check 1 reads QA | G | unchanged | unchanged | `RequestRegisterUnavailable` (`request_already_recovered`); no write by G; register unreliable (rule 5); no HTTP |
+
+*PG-L21c (planned after the recovery).* Continues from PG-L21b with a
+new register of RA (the first is unreliable). `plan` of QA2 for RA
+commits `planned` (decision 99: `plan` does not check the run status).
+The gate of QA2 (holds S) finds RA `failed`: QA2 `planned` → `not_sent`
+with `internal_error` and the summary prefix `import_run_not_running`;
+`RequestGateRefused("import_run_not_running")`. QA and RA unchanged.
+
+**PG-L15 and PG-L15n in detail** [Proposal, WP1; not written or run].
+They give W1 a direct proof without any table, fixture or service of a
+later work package.
+
+* *Table and fixtures.* Only the existing `import_runs` table. The
+  existing `pg` fixture of `tests/ingestion_support.py`
+  (`TEST_DATABASE_URL`, one temporary schema per test through
+  `temporary_postgres_schema`) and the existing helpers create a data
+  source with the existing `create_data_source` signature (no account
+  scope) and start a run through `start_import_run`; the setup is
+  committed before the sessions start.
+* *Independent sessions.* A and B are two `Session` objects on two
+  separate connections from the test engine, as in the existing
+  `test_ingestion_concurrency.py`. A runs in the test thread and keeps
+  its transaction open; B runs its steps one by one, each in a new
+  transaction that starts with `SET LOCAL lock_timeout = '2s'` and is
+  rolled back afterwards (a 55P03 aborts it).
+* *PG-L15.* A calls `_lock_import_run(db, run_id)` and does not commit.
+  B step (1), `FOR KEY SHARE`, must return the run row within the lock
+  timeout while A's transaction is still open (asserted before A
+  rolls back). B step (2), `FOR SHARE`, must fail with
+  `LockNotAvailable` (SQLSTATE 55P03). A then rolls back.
+* *PG-L15n (negative control).* A takes the row with raw
+  `SELECT id FROM import_runs WHERE id = :id FOR UPDATE` and does not
+  commit; B step (1) must fail with 55P03. Without this control a
+  passing PG-L15 could not be distinguished from a test that cannot
+  see the conflict.
+* *Why this proves the lock mode* [PostgreSQL row-lock conflict table,
+  to be confirmed by the test]: `FOR KEY SHARE` conflicts only with
+  `FOR UPDATE`; `FOR SHARE` conflicts with `FOR NO KEY UPDATE` and
+  `FOR UPDATE`. Step (1) succeeding excludes `FOR UPDATE`; step (2)
+  failing shows that A holds a lock at least as strong as
+  `FOR NO KEY UPDATE` (it excludes no lock, `FOR KEY SHARE` and
+  `FOR SHARE`). Together they identify `FOR NO KEY UPDATE`, the mode of
+  W1. PG-L15n shows that the same steps detect the old `FOR UPDATE`.
+  PG-L2 and PG-H12 prove serialisation, which `FOR UPDATE` also gives;
+  they cannot tell the two modes apart.
+* *Why no request registration or scope table is needed.* A foreign-key
+  check of an insert into a referencing table takes `FOR KEY SHARE` on
+  the referenced row; that is the lock a future request insert would
+  take on the run row (KS-run, 6.1). PG-L15 takes that lock mode
+  explicitly with raw SQL instead of through a real foreign key, so it
+  needs neither `external_api_requests` nor the scope tables of WP2/WP3.
+  It does not prove that the real foreign-key path behaves the same in
+  this code base; that stays for PG-L1 and PG-L1n (WP3, O-10).
+
+**PG-L4 in detail** [revised 2026-12-22; Proposal, WP4; written and
+passed in WP4, including the gate variant]. *The original version gave insufficient proof:* A held L-scope in
+a gate of **another** row, so nobody locked the referenced `completed`
+row and B could never wait, whatever the lock modes; and a real outcome
+insert cannot be used while a finish is open, because the outcome
+trigger needs a committed `completed` request and, at commit, a final
+run (`external_catalog_import_outcomes_check_run`,
+`backend/app/models/external_api.py`).
+
+* *Setup* (committed before the sessions start): a source with its
+  scope link and a running run; one request planned and gated through
+  the register, so it is `sending`.
+* *A* calls the real register `finish_completed` for that row; a test
+  hook in the register pauses it after its `UPDATE ... SET status =
+  'completed' ... WHERE id = :id AND status = 'sending'` and before its
+  commit (no hand-written copy of the statement, which could drift from
+  the code). The test asserts that A is open: `pg_stat_activity` shows
+  A's backend `idle in transaction` with a transaction id.
+* *B (1), the real foreign-key path*: in its own transaction with `SET
+  LOCAL lock_timeout = '2s'`, B inserts a row into
+  `external_catalog_rejected_records` referencing `(request_id,
+  import_run_id)` of that request (foreign key
+  `fk_external_catalog_rejected_records_request_run`, which takes `FOR
+  KEY SHARE` on the request row; the table has no status trigger). It
+  must succeed while A is still open; B rolls back.
+* *B (2), proof that A really locks the row*: `SELECT id FROM
+  external_api_requests WHERE id = :id FOR SHARE` in a new transaction
+  with the same lock timeout must fail with `55P03`. Without this step a
+  passing (1) could mean that A held no lock at all.
+* *Variant for the gate*: the same three steps with A paused in the
+  gate's `UPDATE` `planned → sending` of a row whose test policy assigns
+  a non-empty `class_slot`; it shows that the partial unique index
+  `ux_external_api_requests_class_slot` does not turn the update into a
+  `FOR UPDATE` lock (PostgreSQL counts only non-partial unique indexes as
+  key columns; to be confirmed by the test).
+* *End*: A rolls back (or commits) after B's assertions; afterwards the
+  request row is unchanged (rollback) or `completed` (commit), and no
+  rejected row from B remains (B rolled back).
+* *Negative control PG-L4n*: A takes raw `SELECT ... FOR UPDATE` on the
+  request row; B (1) must fail with `55P03`.
 
 Heartbeats in PG-U tests are set relative to the database clock
 (`clock_timestamp() - interval ...`), never with a fake application clock (F7, decision 69).
@@ -1616,8 +2663,57 @@ Heartbeats in PG-U tests are set relative to the database clock
   importer the windows, checkpoints and the clock-skew check against
   the server's `Date`. No `now` parameter is used for a run timestamp,
   a heartbeat or a stale decision.
-* `find_stale_import_runs`/`fail_stale_import_run` compute the cutoff in
-  SQL (`clock_timestamp() - :stale_after`), not in Python.
+* **No comparison of `retrieved_at` with `started_at`** [Approved, D27,
+  decision 96, 2026-12-22; finding B1 of the WP1 final review; design
+  document 17.1, 17.22]. Today `register_payload` refuses
+  `retrieved_at < run.started_at` with `ServiceValidationError`
+  (`ingestion_service.py:874`). Decision text (identical in design
+  document 17.22):
+
+  > **D27 (decision 96): no comparison of `retrieved_at` with
+  > `run.started_at`.** After WP1 `started_at` comes from the PostgreSQL
+  > database clock (decision 78), while `retrieved_at` stays a time
+  > supplied by the caller. These clocks can legitimately differ, and
+  > the comparison must not refuse a valid registration. Therefore:
+  >
+  > 1. the validation in `ExternalRecordService.register_payload` that
+  >    refuses `retrieved_at < run.started_at` is removed;
+  > 2. `retrieved_at` is kept as the provenance time of the
+  >    observation;
+  > 3. no alternative comparison between the application clock and the
+  >    database clock is introduced;
+  > 4. all other validations and the registration behaviour stay
+  >    unchanged;
+  > 5. the affected tests are adapted so that they prove this
+  >    semantics; the corresponding test expectation is proven by PG-K7;
+  > 6. the test consequences are recorded in the regression table of
+  >    the implementation design 6.7 and in the WP1 acceptance criteria
+  >    of its 1.1.
+  >
+  > No other validation rule changes.
+
+  Elaboration [Proposal]: `retrieved_at` stays the caller's clock, or
+  the service's application clock when no `now` is passed, as today;
+  the alternative comparison is introduced neither in `register_payload`
+  nor elsewhere; the unchanged validations and behaviour are the run
+  lock, the `running` check, the entity-type check, hashing, record and
+  payload reuse, observations, counters and `_touch`. PG-K7 and the
+  table below give the test consequences.
+* `find_stale_import_runs`/`fail_stale_import_runs` compute the cutoff
+  in SQL (`clock_timestamp() - :stale_after`), not in Python (WP1). The
+  re-check of `fail_stale_import_runs` after its run locks uses the
+  **same** database-clock cutoff, not a caller's `now`, and the runs it
+  fails go through `_mark_failed`, whose `completed_at` (and its
+  `_assert_not_before_start`) use `_db_now` as in the table above. The
+  existing fallback `coalesce(heartbeat_at, started_at)` stays in both
+  methods until WP5 (decision 68, 6.5); it is not removed in WP1. The
+  per-run `fail_stale_import_run` with the shared `stale_run_predicate`
+  replaces them in WP5 (section 7.1). *D32 (decision 122):* the
+  per-run method replaces `fail_stale_import_runs`;
+  `find_stale_import_runs` is kept as a read-only diagnostic and uses
+  the same shared query builder, without `coalesce`. In WP5 the stale
+  re-check reads a fresh `clock_timestamp()` after the scope and run
+  locks instead of the WP1 cutoff.
 * The ingestion services are only used against PostgreSQL (the SQLite
   tests in `test_ingestion_units.py` do not call them), so
   `clock_timestamp()` needs no SQLite variant.
@@ -1627,11 +2723,13 @@ no decision combines a fake application clock with the database clock]:
 
 | Test file | Today | Consequence |
 | --- | --- | --- |
-| `test_ll2_importer.py` (20) | passes `now=self.clock()` (fixed `NOW` = 2026-12-21 12:00 UTC) to start, heartbeat, complete and fail; asserts reports, counts, findings, warnings, checkpoints, not run timestamps (no `started_at`/`completed_at`/`heartbeat_at` assertion in any `test_ll2_*.py`) | expected results unchanged; the fake clock keeps driving windows, checkpoints and `retrieved_at`; run timestamps become real database times. Setup changes only: the register fake and the heartbeat hook of section 6.8. The order of HTTP calls in a lookup batch is unchanged, so `FakeLL2` response sequences stay valid |
+| `test_ll2_importer.py` (20) | passes `now=self.clock()` (fixed `NOW` = 2026-12-21 12:00 UTC) to start, heartbeat, complete and fail; asserts reports, counts, findings, warnings, checkpoints, not run timestamps (no `started_at`/`completed_at`/`heartbeat_at` assertion in any `test_ll2_*.py`) | expected results unchanged; the fake clock keeps driving windows, checkpoints and `retrieved_at`; run timestamps become real database times. This holds **only because the `retrieved_at` validation is removed**: `NOW` lies before the database time of `started_at`, so with the validation every `register_payload` of these tests would raise `ServiceValidationError` (also LL2-I1 and LL2-I11). WP1: no setup change. WP6: the register fake and the heartbeat hook of section 6.8. The order of HTTP calls in a lookup batch is unchanged, so `FakeLL2` response sequences stay valid |
 | `test_ll2_cli.py::test_fail_stale` | backdates a run with `start_import_run(now=NOW - 2 h)` and calls `fail_stale_command(db, timedelta(minutes=30), now=NOW)` | rewritten: a stale `running` run is prepared with a raw `INSERT` (`started_at = heartbeat_at = clock_timestamp() - interval '2 hours'`; inserts are not guarded, while an `UPDATE` may not move a heartbeat back); `fail_stale_command(db)` without threshold or `now`, threshold from test settings; the asserted texts stay |
 | `test_ll2_cli.py` status tests | `status_command(..., now=NOW)` for checkpoint ages | unchanged (business clock) |
-| `test_ll2_client.py` (17) | no database | unchanged apart from the heartbeat hook fake |
+| `test_ll2_client.py` (17) | no database | unchanged in WP1; the heartbeat hook fake comes with WP6 |
 | `test_ingestion_postgres.py`, `test_ingestion_concurrency.py`, `test_ingestion_fingerprint.py` | 23 lines assert `started_at`, `heartbeat_at` or `completed_at` against injected times (for example `test_ingestion_postgres.py:299, 350, 637, 648`; `test_ingestion_concurrency.py:182, 212, 216, 219, 241`); `fail_stale_import_runs(..., now=...)` at `test_ingestion_postgres.py:668` and `test_ingestion_concurrency.py:338` | rewritten: values are asserted against `clock_timestamp()` read in the test before and after the call (and ordering), stale runs are prepared by raw `INSERT` relative to `clock_timestamp()` |
+| `test_ingestion_postgres.py::test_retrieved_at_is_set_by_the_service` | creates a run with `started_at = at(10)` and expects `ServiceValidationError` for `register_payload(..., now=at(5))` ("before the run started"); then checks `retrieved_at == at(11)` and the default clock | rewritten as **PG-K7**: the run is started through the service (database clock); `register_payload(..., now=...)` with a fixed time earlier than `started_at` must **succeed** and store exactly that `retrieved_at`; the default-clock part stays. This is the only existing expectation that changes from a refusal to an acceptance |
+| tests in `test_ingestion_postgres.py`, `test_ingestion_concurrency.py`, `test_ingestion_fingerprint.py` that start a run and register payloads with `T0`-based times (`T0` = 2026-12-01) | `retrieved_at` later than an injected `started_at` | no rewrite for the registration itself: with the validation removed the registrations pass although `started_at` is now a later database time; their assertions on `retrieved_at`, observations, counters and payload reuse stay as they are. Only their run-timestamp assertions are rewritten (row above) |
 
 A helper in `tests/ingestion_support.py` (for example
 `insert_running_run(db, source_id, heartbeat_age)`) prepares runs with
@@ -1639,6 +2737,21 @@ database-relative timestamps. Pure time rules (17:00 UTC, UTC-day slot,
 windows) are tested through `decision.decide` with explicit times.
 
 ### 6.8 Committed heartbeats before long HTTP waits [Approved, decisions 79 and 80; Proposal: code]
+
+**Work-package split** [Proposal, section 1.1]. This section describes
+the target state after WP6. In **WP1** only `commit_heartbeat` with the
+XID sentinel and `HeartbeatBoundaryError` is introduced and tested on
+its own (PG-H7, PG-H8, PG-H13); no importer calls it. The heartbeat
+hooks `before_attempt` and `on_body_progress`, and every real call of
+`commit_heartbeat` from the LL2 importer (including from the existing
+`on_wait`), are wired in only in **WP6**. Until WP6 the existing
+`on_wait` heartbeat commit stays unchanged (only its timestamp now
+comes from the database clock, W2). The existing problem that `on_wait`
+can commit inside a lookup batch with uncommitted writes is solved only
+by the restructured lookup batch of decision 80 in WP6; wiring the
+sentinel in before that would turn such a commit into a run failure.
+Where the text below says "the importer's structure guarantees" or
+"now with the boundary check", it means the state after WP6.
 
 **Problem (fact).** The gate and `fail-stale` read the committed
 `heartbeat_at`. Today a heartbeat is written only when the importer
@@ -1659,19 +2772,33 @@ wait for the importer itself, a hang PostgreSQL cannot detect.
 **Safe commit boundary** [Approved requirement, decision 79]. A
 heartbeat may only be committed at a safe transaction boundary: the
 importer's transaction must contain no uncommitted data and hold no
-row lock. The importer's structure guarantees this (every heartbeat
-point lies after a commit, section 6.8 phases), and a database
+row lock. After WP6 the importer's structure guarantees this (every
+heartbeat point lies after a commit, section 6.8 phases), and a database
 **sentinel** checks it as a conservative, fail-closed guard, because
 flushed writes are invisible to `Session.new`/`dirty`:
 
 ```python
-def commit_heartbeat(db: Session, run_id: int) -> None:
+def commit_heartbeat(
+    db: Session,
+    run_id: int,
+    registry: AdapterRegistry | None = None,
+) -> None:
     xid = db.scalar(text("SELECT pg_current_xact_id_if_assigned()"))
     if xid is not None:              # a transaction id was assigned at some point in this transaction
         raise HeartbeatBoundaryError(run_id)   # fail closed: never risk committing half a batch
+    # Same constructor as today: ImportRunService(db, registry=None)
+    # falls back to the module's adapter_registry.
     ImportRunService(db, registry).heartbeat_import_run(run_id)   # run lock, _touch(_db_now)
     db.commit()
 ```
+
+The function lives next to the existing services in
+`backend/app/services/ingestion_service.py` (section 14). Unlike the
+services, which only flush, it commits on purpose: it is called only by
+the importer at a safe boundary in its own session (WP6), never by a
+service method. `registry` is optional and passed through to the
+existing `ImportRunService` constructor; the LL2 importer passes the
+registry it already uses.
 
 **Semantics of the sentinel** [Clarified, decision 89; PostgreSQL
 behaviour to be proven]:
@@ -1715,20 +2842,20 @@ PostgreSQL 13 or later (O-30, section 6.10). The heartbeat itself
 takes the run lock in the importer's own session and releases it at
 the commit, so it never competes with a lock the importer holds.
 
-**Hooks in the client** (both call `commit_heartbeat`):
+**Hooks in the client** (WP6; both call `commit_heartbeat`):
 
 | Hook | When | Pacing |
 | --- | --- | --- |
 | `before_attempt` | before `plan` of every HTTP attempt (data requests and `/api-throttle/`) | every attempt |
 | `on_body_progress` | while a streamed body is read (section 9.4) | at most every `HEARTBEAT_INTERVAL_SECONDS` (60 s), measured with a monotonic process clock; it decides only *when* to write, never whether a run is stale |
-| `on_wait` (existing) | during rate-limit waits | every 60 s chunk, as today; now with the boundary check |
+| `on_wait` (existing) | during rate-limit waits | every 60 s chunk, as today; from WP6 through `commit_heartbeat` with the boundary check (unchanged until then) |
 
 The maximum gap between two committed heartbeats and the start-up
 check against the stale threshold are worked out in section 6.10 (O-31).
 (The earlier estimate of about 130 s in this section was too low: it
 left out the pool and write timeouts and the backoff; see 6.10.)
 
-**Restructured lookup batch** [Approved, decision 80]. Every other LL2
+**Restructured lookup batch** [Approved, decision 80; WP6]. Every other LL2
 HTTP call already happens with no uncommitted writes (`_walk` and
 `_paged_pass` commit after every page; counts and window splits write
 nothing). `_lookup_batch` is the only call site with writes before
@@ -1892,7 +3019,7 @@ all three; the bounds, the recomputed gap and the refined start-up
 acceptance are worked out in 6.11, which takes precedence over this
 paragraph where they differ.
 
-### 6.11 Bounded heartbeat gap (O-32) [Approved direction, D25, decisions 92–94; mechanisms and values Proposal or To decide]
+### 6.11 Bounded heartbeat gap (O-32) [Approved direction, D25, decisions 92–94; values of `L`, `D_h`, `W`, connect and read timeout and the handling of `P` Approved by D28; other mechanisms Proposal or open]
 
 **Approved direction** (design document 17.15, decision 92): the gap
 between two committed heartbeats is bounded by the combination of
@@ -1906,6 +3033,55 @@ the stale threshold with the approved margin of factor 2 (decision 93,
 request without a successfully committed gate (decision 94). The
 request status semantics (decisions 71, 72, 82), the retry rules
 (decisions 52, 53, 58, 73, D6), D13, D14 and D21–D24 are unchanged.
+
+**Values and choices decided by D28** (design document 17.23,
+2026-12-22) [Approved]:
+
+| # | Decision | Replaces in this section |
+| --- | --- | --- |
+| 97 | request-governance lock timeout `L` = `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default 10 s, configurable, **per lock acquisition** (not a transaction deadline), in WP4 (register, gate), WP5 (recovery, backstop) and WP7 (unblock); fail closed, no automatic gate retry, `RequestRegisterLockTimeout` | the proposal and "To decide" of 6.11.2 (O-32d; O-32e in part) |
+| 101 | the importer's own transactions get their **own**, independently configurable lock-timeout setting, not derived from `L`; name and value are **open** (O-40) | the last paragraph of 6.11.2 ("the same `lock_timeout` is set in the importer's own transactions") |
+| 102 | total HTTP deadline `D_h` = **190 s, including the watchdog** | "Value [To decide, O-32b]" of 6.11.1 |
+| 103 | initial transaction budget `W` = **150 s**; an initial operational bound, not an empirically proven optimum; WP6 may evaluate it after measurements and propose a change, which needs an explicit decision | "Transaction budget [To decide, O-32f]" of 6.11.3 and route (a) of 6.11.5 |
+| 104 | connect timeout = **10 s**; it bounds only the establishment of the connection (code **O-32j**) | — (equals the existing LL2 default) |
+| 105 | read timeout = **30 s**; the total deadline of 190 s including the watchdog stays leading (code **O-32k**; applicability O-39) | `r` = 60 s (Existing) in 6.11.4 |
+| 106 | heartbeat gaps are accepted as a **monitored operational risk** (O-32h): a missing heartbeat is stale; the watchdog bounds the HTTP call at 190 s; a process crash or a long database blockage can temporarily leave an unresolved `sending` registration, which the WP5 backstop recovers; no guarantee is claimed that gaps cannot occur | the open choice of O-32h (6.11.4, 6.11.5) |
+| 107 | the transaction-budget mechanism and PG-G9 are not part of WP4 but of WP6; `W` is fixed before WP6 (by decision 103) | the WP4 placement of PG-G9 and of the budget hook (1.1, 14) |
+
+**Points where D28 and this section do not yet line up** (recorded,
+not resolved here; section 13):
+
+* *Codes.* In this document O-32a is the **mechanism** of the header
+  deadline and O-32c the **classification** of an expired deadline
+  (6.11.6). The owner recorded the connect timeout under the label
+  O-32a and the read timeout under the label O-32c. Decisions 104 and
+  105 are recorded by content. *Coding (2026-12-22, D29 round):* to
+  avoid two meanings per code, the decided connect timeout is **O-32j**
+  (decision 104) and the decided read timeout **O-32k** (decision 105);
+  O-32a and O-32c keep this document's meaning; no decision is
+  renumbered. That the deadline includes a watchdog is
+  part of decision 102; the concrete watchdog technique (socket shutdown
+  through the httpcore `trace` extension, 6.11.1) stays a proposal to be
+  proven by HT-1, HT-2 and HT-4. The classification of an expired
+  deadline (this document's O-32c) is **not** decided by D28 and stays a
+  proposal to confirm.
+* *Scope of the watchdog* (O-32i). Decisions 102 and 106 speak of the
+  watchdog bounding the **total runtime of the HTTP call**. 6.11.1 and
+  HT-3 bound the time **until the response headers** and leave the body
+  to the per-chunk read timeout and progress heartbeats. Which of the
+  two is meant is open.
+* *Read timeout and existing defaults* (O-39). The existing LL2 default
+  is `read_timeout_seconds = 60.0` (`launch_library_2/config.py`), and
+  the client builds `httpx.Timeout(read, connect=connect)`, so the pool
+  and write timeouts equal the read timeout (6.10). Whether decision 105
+  changes the LL2 default (a behaviour change in WP6), applies to the
+  Space-Track client, and also changes the pool and write timeouts is
+  open.
+* *The symbol `r`.* In 6.11.4 `r` is the read timeout per chunk. The
+  owner's derivation of `W` uses `r` = 60 s as a safety margin. With
+  the decided read timeout of 30 s the formula of 6.11.4 gives a larger
+  admissible maximum (`W ≤ 170 s`); `W` = 150 s satisfies both readings
+  (6.11.4).
 
 Facts used below [Existing, HEAD `92633a0`]:
 
@@ -1932,7 +3108,7 @@ Facts used below [Existing, HEAD `92633a0`]:
   `register_failed_record` touch the heartbeat inside the data
   transaction (`ingestion_service.py`, `_touch`).
 
-#### 6.11.1 Total deadline until response headers [Proposal; value To decide, O-32a, O-32b]
+#### 6.11.1 Total deadline until response headers [Proposal; value Approved, D28 decision 102; scope open, O-32i]
 
 The timeouts of one attempt, in the order they can occur:
 
@@ -1975,8 +3151,13 @@ per operation); rejected: running `send` in a thread that is abandoned
 on expiry (the request would continue in the background, possibly
 being delivered after the row was finalised).
 
-**Value** [To decide, O-32b]: no total deadline value exists in the
-repository. Proposal: by default `D_h` = pool + connect + write + read
+**Value** [Approved, D28, decision 102]: `D_h` = **190 s, including the
+watchdog**. Whether the watchdog stops at the response headers (this
+subsection, HT-3) or bounds the total runtime of the HTTP call (the
+wording of decisions 102 and 106) is open (O-32i). The configuration
+name (`LL2_HEADER_DEADLINE_SECONDS` below) and a separate value for
+Space-Track are not decided. *Historical proposal (superseded as to the
+value):* by default `D_h` = pool + connect + write + read
 of the same client (190 s with the defaults), configurable per client
 (`LL2_HEADER_DEADLINE_SECONDS`; Space-Track gets its own value with its
 own timeouts). Reason: this is exactly the conditional bound of 6.10,
@@ -1998,7 +3179,7 @@ refuses `D_h ≤ 0` and every value for which the margin rule fails.
 | run outcome | as for a transport error today: after the last attempt `LL2NetworkError` → run `failed`, `network` |
 | `unknown`? | only if the client cannot classify the exception (decision 71); a watchdog expiry it caused itself is classified, so it is not `unknown` |
 
-#### 6.11.2 Bounded wait for the account-scope lock [Proposal; value To decide, O-32d, O-32e]
+#### 6.11.2 Bounded wait for the account-scope lock [Approved, D28 decisions 97 and 101; effect on the run Proposal]
 
 **Who takes L-scope** [from 6.1, 6.2]: the gate (and the refusing gate
 that writes `not_sent`), `mark_not_sent`, every finalisation
@@ -2016,8 +3197,15 @@ migration takes `ACCESS EXCLUSIVE` on the request tables (section 11),
 blocking every register transaction while it runs. None of these is
 bounded in time by the code today.
 
-**Rule** [Proposal]: every register, recovery and unblock transaction
-starts with `SET LOCAL lock_timeout = :L`. PostgreSQL applies
+**Rule** [Approved, D28, decision 97]: every register (WP4), recovery and
+backstop (WP5) and unblock (WP7) transaction starts with the
+transaction-local lock timeout `L` from
+`INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, set with
+`SELECT set_config('lock_timeout', :lock_timeout_ms, true)` (5.1; `SET
+LOCAL lock_timeout = :param` is not usable, because PostgreSQL accepts
+no bind parameter in `SET` and psycopg 3 binds on the server).
+`L` limits **each lock acquisition**; it is **not** a deadline for the
+whole transaction (that is the transaction budget `W` of 6.11.3, WP6). PostgreSQL applies
 `lock_timeout` **per lock acquisition attempt**, separately for each
 lock a statement waits for (documented behaviour; to be proven, PG-G12).
 The bound per register **operation** follows from the lock structure:
@@ -2027,11 +3215,14 @@ locks) is either held only by L-scope holders or compatible with
 everything the importer holds (6.3, to be proven); so one operation
 waits at most `L`. If PG-G12 shows a second wait, the bound per
 operation becomes `k · L` with the proven `k`, or the register uses
-the transaction budget of 6.11.3 (which bounds the whole operation).
+the transaction budget of 6.11.3 (which bounds the whole operation);
+the budget exists only from WP6 (decision 107), so in WP4 a failing
+PG-G12 leads to `k · L` or to a revised design, presented again.
 Planning (`plan`) takes no explicit lock and should never wait (6.3,
 point 1); it gets the same `lock_timeout` as a backstop.
 
-**Lock timeout versus database error** [Proposal]: a lock timeout is
+**Lock timeout versus database error** [exception Approved, D28,
+decision 97; summaries and run category Proposal]: a lock timeout is
 SQLSTATE `55P03` (`lock_not_available`, psycopg
 `errors.LockNotAvailable`, wrapped in SQLAlchemy `OperationalError`);
 the register checks `orig.sqlstate == '55P03'` and raises
@@ -2040,38 +3231,59 @@ summary `account_scope_lock_timeout`). A statement or transaction-budget
 timeout is `57014` (`query_canceled`, summary `transaction_budget_exceeded`,
 6.11.3); everything else stays a database error. Run category in all
 three cases: `database_error` (existing category; no new `ImportRun`
-category); the summaries keep them apart.
+category); the summaries keep them apart. A
+`RequestRegisterInvariantError` is not a database error: it ends the run
+with `internal_error` and is classified before the general
+`RequestRegisterUnavailable` mapping (D30, decision 117; 5.1.2).
 
-**What a lock timeout does** [Proposal; fail closed, decision 94]:
+**What a lock timeout does** [fail closed and no automatic retry
+Approved, decisions 94 and 97; the importer's handling (run outcome) is
+decided in WP6, the entries below are the proposal]:
 
 | Operation | On lock timeout | HTTP? |
 | --- | --- | --- |
 | `plan` | rollback; nothing registered | no |
 | gate | rollback; the row stays `planned`; `RequestRegisterLockTimeout`; the run fails `database_error`; the row becomes `not_sent` (`interrupted`) through the backstop once the run has ended (section 7.2); no `mark_not_sent` attempt, because it would need the same lock | **never**: sending requires the committed `sending` transition |
 | finalisation | rollback; the row stays `sending` (counts conservatively); the client raises the register error after the HTTP result is known (9.4, unchanged); the backstop later makes it `unknown` | the attempt was already sent; no further attempt |
-| stale-run recovery / backstop | rollback of that run's or scope's transaction; the command continues with the next candidate and reports the skipped one; the next `fail-stale` run retries | no |
+| stale-run recovery / backstop | rollback of that run's or scope's transaction; the command continues with the next candidate and reports the skipped one; the next `fail-stale` run retries. *Refined by D32 (decisions 123, 124; Approved):* the scope enters the invocation's `timed_out_scopes`; the remaining stale-run candidates of that scope **and** the backstop of that scope are skipped for the rest of the invocation (no second wait of `L` on the same scope) and reported; other scopes are processed; the command ends with exit code 4 unless exit code 1 applies; nothing was written for the skipped work, so the next invocation selects it again | no |
 | unblock | refuse with a clear message; nothing written (8.3) | no |
 
 A lock timeout never leads to a retry of the HTTP request and never to
 an HTTP request without a committed gate. Retrying the **gate
-transaction** for the same row (no new row, no HTTP until it commits)
-after a timeout, with a heartbeat in between, would keep runs alive
-under contention; it is a separate decision (alternative to O-32e),
-not part of this proposal.
+transaction** for the same row after a timeout was the alternative to
+O-32e; it is **rejected**: there is no automatic gate retry after a
+lock timeout (D28, decision 97). A gate call after a `DEFER` is not
+such a retry (decision 98, 5.2.1).
 
-**Value** [To decide, O-32d]: no production lock-timeout value exists
-in the repository (tests use 15 s; section 8.3 proposes 10 s for the
-unblock and section 11 30 s for the downgrade, both proposals of this
-document). Proposal: one setting `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`
-for all register, recovery and unblock transactions, default 10 s to
-match the unblock proposal; the value is the owner's choice within the
-admissible range of 6.11.4. The same `lock_timeout` is set in the
-importer's own transactions (heartbeat, data, completion): they wait
-only for L-run, held by a `fail-stale` transaction or a writer of the
-same run; a timeout there is `database_error` with summary
-`import_run_lock_timeout` [Proposal, part of O-32e].
+**Value** [Approved, D28, decision 97]: one setting
+`INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default **10 s**,
+configurable, for all register, gate, recovery, backstop and unblock
+transactions (section 8.3 uses it as well).
 
-#### 6.11.3 Database phases: inventory, heartbeats and bounds [Proposal; transaction budget To decide, O-32f, O-32g]
+**Unit and validation** [correction 2026-12-22; parser Existing]: the
+unit is **seconds**, a **strictly positive integer**. It is read like
+`INGESTION_STALE_AFTER_MINUTES` with the existing `_parse_positive_int`
+of `backend/app/config.py`: unset or empty gives the default 10; a value
+that is not an integer (for example `abc` or `1.5`), zero or negative
+raises `ConfigurationError` at start. Zero is refused in particular
+because `lock_timeout = 0` disables the timeout in PostgreSQL. The
+register converts it to milliseconds (`seconds · 1000`) and passes it as
+text to `set_config`. Tests that need a timeout below one second inject
+the value into the register directly; they do not go through the
+setting (6.11.7). The downgrade lock timeout
+of section 11 (30 s, Proposal) is not a request-governance lock and is
+not affected.
+
+**Importer transactions** [Approved, D28, decision 101]: the importer's
+own transactions (heartbeat, data, completion) wait only for L-run,
+held by a `fail-stale` transaction or a writer of the same run. They get
+their **own**, independently configurable lock-timeout setting, which
+is **not** derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`. Its
+name and value are **open** (O-40); no default is assumed. The summary
+`import_run_lock_timeout` (`database_error`) for such a timeout stays a
+proposal (WP6). Q9 (run creation, L-source) is not covered by D28.
+
+#### 6.11.3 Database phases: inventory, heartbeats and bounds [Proposal; `W` Approved, D28 decision 103; budget mechanism in WP6 (decision 107), technique open (O-41); O-32g open]
 
 Phases between two committed heartbeats. "HB" is `commit_heartbeat`
 (6.8) in the importer's session; "budget" is the transaction budget
@@ -2118,7 +3330,7 @@ Implementation note to verify: a heartbeat commit expires the
 session's ORM instances (`expire_on_commit`), so code after a new HB
 must reload what it uses (the run is re-read in `_execute` already).
 
-**Transaction budget** [Proposal; To decide, O-32f]. A size limit alone
+**Transaction budget** [existence and initial value Approved, D28, decisions 103 and 107; technique Proposal, O-41]. A size limit alone
 does not bound time: a page can hold any number of payload flights, and
 a statement can be slow. PostgreSQL 13–16 has no per-transaction
 timeout (`transaction_timeout` exists only from PostgreSQL 17, above
@@ -2150,6 +3362,19 @@ semantics (a partly stored page) and is **not** proposed; if it is ever
 wanted, it is its own decision. Value of `W`: none in the repository;
 the admissible maximum follows from 6.11.4.
 
+*Status after D28.* A transaction budget exists with the initial
+operational value **`W` = 150 s** (decision 103), so option 3 ("no hard
+bound") is not taken and decision 93 stays fail-closed. 150 s is an
+initial operational bound, not an empirically proven optimum; WP6 may
+evaluate it after measurements and propose a change, which needs an
+explicit decision; the value is never changed silently. The budget
+mechanism, PG-G9 and the `57014` part of PG-G3 belong to **WP6**, not to
+WP4 (decision 107); from WP6 on it applies to the importer's and the
+register's transactions as listed under option 1. Whether the technique
+is option 1 as described is not separately decided (O-41, before WP6).
+The new failure cause (`transaction_budget_exceeded`) is accepted with
+the budget.
+
 **SATCAT batch size** [To decide, O-32g = O-19; no value approved or
 proposed]: no value exists in the repository or in an approved
 decision. The earlier figures (1,000 rows per commit, 100 rows per
@@ -2165,15 +3390,15 @@ Symbols and values:
 
 | Symbol | Meaning | Value | Status |
 | --- | --- | --- | --- |
-| `r` | read timeout (per chunk) | 60 s | Existing |
-| `c`, `w`, `p` | connect, write, pool timeout | 10, 60, 60 s | Existing (write and pool = read: httpx semantics, unit test) |
+| `r` | read timeout (per chunk) | 30 s (decided); 60 s today | Approved, D28 decision 105 (Existing LL2 default 60 s; applicability O-39) |
+| `c`, `w`, `p` | connect, write, pool timeout | 10, 60, 60 s today | `c` = 10 s Approved (D28 decision 104, equals the Existing default); write and pool = read today (httpx semantics, unit test), whether they follow the read timeout of 30 s is open (O-39) |
 | `I` | heartbeat interval, wait chunk | 60 s | Existing |
 | `b` | longest backoff | < 3 s | Existing |
 | `T` | stale threshold | 1,800 s | Existing (central setting, decision 67) |
-| `D_h` | header deadline | proposal 190 s (= `p + c + w + r`) | To decide (O-32b) |
-| `L` | lock timeout per acquisition | proposal 10 s | To decide (O-32d) |
-| `W` | budget of one database transaction (register, heartbeat, data, completion), including its lock waits (`L ≤ W`) | none | To decide (O-32f) |
-| `P` | Python work outside database transactions between two points (JSON decoding of a body, validation of one row) | not bounded | O-32h |
+| `D_h` | HTTP deadline, including the watchdog | 190 s | Approved, D28 decision 102 (scope: until headers or whole call, O-32i) |
+| `L` | request-governance lock timeout per acquisition | 10 s (default of `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`) | Approved, D28 decision 97 |
+| `W` | budget of one database transaction (register, heartbeat, data, completion), including its lock waits (`L ≤ W`) | 150 s | Approved as initial operational value, D28 decision 103 (mechanism WP6) |
+| `P` | Python work outside database transactions between two points (JSON decoding of a body, validation of one row) | not bounded | accepted as a monitored risk, D28 decision 106 (O-32h) |
 
 Segments, from the commit of one heartbeat to the commit of the next
 (the committed value is the database time of the heartbeat's `UPDATE`,
@@ -2197,6 +3422,24 @@ values (`D_h = 190`, `b = 3`) it is G4 = G2 + W =
 `T ≥ 2 · B_bounded` gives `4W + 250 ≤ 900`, so **`W ≤ 162 s`** with
 `T = 1,800 s`. For example `W = 30 s` gives `B_bounded = 370 s`
 (`2 · B = 740 s ≤ 1,800 s`).
+
+**With the values decided by D28** [computation from the formulas
+above; no new decision]. `D_h` = 190 s, `W` = 150 s, `I` = 60 s,
+`b` < 3 s, `T` = 1,800 s:
+
+| Reading of `r` | Admissible maximum `W ≤ (T/2 − D_h − r)/4` | G4 = `B_bounded` | `2 · B_bounded` | Allowance `T/2 − B_bounded` for `P` |
+| --- | --- | --- | --- | --- |
+| `r` = 60 s (the owner's derivation, decision 103: `4W + D_h + r ≤ T/2` with `r` = 60 s) | 162.5 s, so 162 s in whole seconds | 850 s | 1,700 s ≤ 1,800 s | 50 s |
+| `r` = 30 s (the decided read timeout, decision 105, as `r` is defined in this table) | 170 s | 820 s | 1,640 s ≤ 1,800 s | 80 s |
+
+`W` = 150 s satisfies the margin rule in both readings (12.5 s below the
+162.5 s of the owner's derivation). The other segments with `r` = 30 s:
+G1 = 793 s, G2 = 670 s, G3 = 240 s, G5 = G7 = 300 s, G6 = G8 (with
+`P = 0`) = 210 s. Which reading the start-up check uses follows from
+its rule 3 ("the client's actual timeout object"), that is the read
+timeout actually configured (O-39); this table does not decide that.
+The allowance for `P` is small; decision 106 accepts the residual risk
+as monitored, without a guarantee that gaps cannot occur.
 
 Classification:
 
@@ -2225,9 +3468,34 @@ safe: on every start it logs `B_bounded`, the remaining allowance
 `T/2 − B_bounded` for `P` and the conditional parts, and the runtime
 gap monitor of 6.10 logs an error when a measured gap exceeds `T/2`.
 Whether accepting with a declared, monitored `P` is enough, or whether
-the start must be refused until `P` is bounded, is the owner's decision
-(O-32h). Until O-32f is decided there is no `W`, so under rule 1 the
-check refuses: the register cannot go live before that decision.
+the start must be refused until `P` is bounded, was the owner's decision
+(O-32h); it is decided: heartbeat gaps are accepted as a monitored
+operational risk (D28, decision 106), so the check accepts with a
+declared and logged allowance and does not refuse because of `P`. `W`
+is decided (150 s, decision 103), so rule 1 can be met once the
+mechanism exists (WP6).
+
+**Route to `W`** [Proposal for the decision route; the rule above is
+Approved, decision 93, and is not weakened]. O-32f is decided in two
+parts (13.1.2, B2). *Status (D28):* part (a) is taken: `W` = 150 s,
+initial operational value (decision 103); the technique of the
+mechanism is O-41; part (b) stays open:
+
+* **(a) First operational value** of `W`, with the mechanism. It is
+  needed before this start-up check becomes active, that is before WP6
+  (section 14), and it is decided explicitly by the owner before WP6
+  starts. It is **not** presented as a measured or proven value. It
+  does not wait for phase 3 or for the SATCAT measurements of D26.
+* **(b) Definitive, empirically supported value.** It is decided after
+  the measurements needed for it (D26, steps 5 and 6 of 10.8.14.7; for
+  capacity, phase 3 only if D26 item 5 applies). It replaces (a) by a
+  new explicit decision.
+
+Rule 1 stays fail-closed in both parts: without a configured `W` the
+importer refuses to start. If O-32f were decided as "no hard bound"
+(6.11.6), rule 1 would refuse permanently, so that alternative would
+require an explicit change of decision 93; it is not a silent way out.
+WP1 needs no `W` (section 1.1).
 
 #### 6.11.6 Decision points arising from O-32
 
@@ -2242,7 +3510,21 @@ check refuses: the register cannot go live before that decision.
 | O-32g | SATCAT batch size (same question as O-19) | none; options A–F in 10.7.6; measurement plan 10.8 | — | depends on the option; A–C keep all approved semantics |
 | O-32h | Python work that cannot be interrupted (`P`) | accept with declared allowance and monitor | refuse until bounded (body-size limit, streaming JSON parser) | a body-size limit would be a new failure cause for SATCAT |
 
-#### 6.11.7 Tests for the bounded gap (none run yet)
+*Status after D28* (design document 17.23; the table above keeps the
+original proposals):
+
+| Point | Status |
+| --- | --- |
+| O-32a | a watchdog is part of the deadline (decision 102); the concrete technique stays a proposal to be proven (HT-1, HT-2, HT-4). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104, 10 s) |
+| O-32b | **decided**: 190 s including the watchdog (decision 102); scope open (O-32i) |
+| O-32c | classification of an expired deadline **not decided** (proposal to confirm). The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105, 30 s) |
+| O-32d | **decided**: 10 s, `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, per acquisition, in register, gate, recovery, backstop and unblock (decision 97); the importer gets a separate setting (decision 101; name and value open, O-40) |
+| O-32e | **decided in part**: fail closed, no automatic gate retry (the alternative is rejected), dedicated `RequestRegisterLockTimeout` (decision 97); the run outcome when the importer handles it is decided in WP6 (proposal: `database_error`, `account_scope_lock_timeout`) |
+| O-32f | (a) **decided**: `W` = 150 s, initial operational value (decision 103), mechanism in WP6 (decision 107); technique O-41; (b) definitive value open |
+| O-32g | open (B1) |
+| O-32h | **decided**: accepted as a monitored operational risk (decision 106) |
+
+#### 6.11.7 Tests for the bounded gap (WP4 rows PG-G1a, PG-G2, PG-G3a, PG-G4a and PG-G12 written and passed in WP4; all other rows none run yet)
 
 Types: **PG** = PostgreSQL integration test (real database, several
 sessions or threads); **HTTP-server** = a local test HTTP server on the
@@ -2260,10 +3542,16 @@ example `r = 1 s`, `D_h = 3 s`, `L = 0.5 s`, `I = 0.5 s`, `T = 20 s`).
 | HT-3 | Mock | headers at once, then a streamed body whose generator yields a chunk every `0.9 · r` for longer than `D_h` | body after headers | no deadline expiry (the deadline stopped at the headers); `on_body_progress` commits at most once per `I`; row `completed`, `complete` |
 | HT-4 | HTTP-server | two consecutive attempts on one keep-alive connection; the first receives its headers just before `D_h` | watchdog cancelled after headers | the watchdog of the first attempt never shuts down the reused connection; the second attempt succeeds |
 | HT-5 | Unit | deadline expiry injected through the client's watchdog hook | retry rules unchanged | same retry decision, backoff and `retry_reason` as a `ReadTimeout` before headers (LL2-1 rules); Space-Track: no retry |
-| PG-G1 | PG | session X holds the `spacetrack` (or LL2) scope row `FOR UPDATE` longer than `L`; the transport is a spy | gate after a refused lock | the gate fails after about `L` with `55P03` → `RequestRegisterLockTimeout`; the row stays `planned`; **the spy transport received no request**; the run fails `database_error`, summary `account_scope_lock_timeout`; the backstop later sets `not_sent` (`interrupted`) |
+| PG-G1a (WP4) | PG | session X holds an LL2 scope row `FOR UPDATE` longer than `L` (test value injected into the register) | gate after a refused lock: register behaviour | the gate raises `RequestRegisterLockTimeout` (cause `55P03`) after about `L`, not before; the row stays `planned` (no `sending`, no `not_sent`); the register is unreliable afterwards (rule 5 of 5.2.1: a further `gate` call raises `RequestRegisterUnavailable` without database access) |
+| PG-G1b (WP5) | PG | as PG-G1a, then the run ends | backstop | the backstop sets the left `planned` row to `not_sent` (`interrupted`); summary `Recovered by the backstop: import run {id} had already ended` (D32, decision 126); report: backstop `not_sent=1`, exit code 0 |
+| PG-G1c (WP6) | PG | as PG-G1a, through the LL2 client with a spy transport | transport and run outcome | the spy transport received no request; the run fails `database_error`, summary `account_scope_lock_timeout` |
 | PG-G2 | PG | two runs of two sources in the same scope plan one request each and gate concurrently | concurrent registrations | the second gate waits (proven via `pg_stat_activity`, `wait_event_type = 'Lock'`) and, when the first commits within `L`, is decided with the first row counted; variant: the first holds the lock longer than `L` → the second times out, nothing sent, no deadlock |
-| PG-G3 | PG | the register meets `55P03` (held lock), `57014` (`pg_sleep` beyond the budget) and a broken connection | distinguishing errors | three different summaries (`account_scope_lock_timeout`, `transaction_budget_exceeded`, database error with the exception type); run category `database_error` in all three; never an HTTP request |
-| PG-G4 | PG | headers received; session X holds the scope lock longer than `L` during `finish_completed` | finalisation lock timeout | row stays `sending` and counts; the client raises the register error after the HTTP result; no further attempt; the backstop makes the row `unknown` |
+| PG-G3a (WP4) | PG | the register meets `55P03` (held lock) and a broken connection (backend terminated with `pg_terminate_backend` from a second session during a register transaction) | register error mapping | `55P03` → `RequestRegisterLockTimeout`; broken connection → `RequestRegisterUnavailable` (not the lock-timeout subclass) carrying the exception type only; in both cases no `ALLOW` is returned and the register is unreliable afterwards |
+| PG-G3c (WP6) | PG | as PG-G3a plus `57014` (`pg_sleep` beyond the budget), through the importer | run classification | three different summaries (`account_scope_lock_timeout`, `transaction_budget_exceeded`, database error with the exception type); run category `database_error` in all three; never an HTTP request |
+| PG-G4a (WP4) | PG | a `sending` row; session X holds the scope lock longer than `L` during `finish_completed` | finalisation lock timeout: register behaviour | `RequestRegisterLockTimeout`; the row stays `sending` and keeps counting (PG-R12 predicate); exactly one finish attempt (no second `UPDATE` issued); the register is unreliable afterwards |
+| PG-G4b (WP5) | PG | as PG-G4a, then the run ends | backstop | the backstop makes the row `unknown` (`interrupted`), backstop summary (decision 126); the row keeps counting; report: backstop `unknown=1`, exit code 0 |
+| PG-G13 (WP5, D32) | PG | scope S with two stale runs RS1, RS2 (one `sending` row each) and one ended run with a `planned` row (backstop case); scope T with one stale run RT (one `sending` row); session X holds S `FOR UPDATE` longer than a small test `L` injected into recovery; then a second invocation after X released S | own lock timeout of recovery and backstop (decisions 123, 124) | first invocation: one wait of about `L` (on RS1); RS1 and RS2 reported as "skipped (scope lock timeout)", the backstop of S skipped and reported once as a skipped scope (not counted again per row), nothing written in S; RT recovered (`unknown=1`); exit code 4. Variant: the timeout first occurs in the backstop of S (no stale runs in S): S is added to `timed_out_scopes`, reported once, exit code 4. Second invocation: S fully recovered (RS1, RS2 `failed`, their rows `unknown`, the backstop row `not_sent`); exit code 0 |
+| PG-G4c (WP6) | PG | as PG-G4a through the LL2 client, headers received | client behaviour | the client raises the register error after the HTTP result; no further HTTP attempt; run `database_error` |
 | PG-G5 | PG | SATCAT storage of a validated array that needs two batches; observer session; a hook pauses between the batches | heartbeat between two batches | the observer sees the committed heartbeat newer than batch 1's commit, sees all batch-1 rows and no batch-2 rows at that moment; same for LL2 between two pages |
 | PG-G6 | PG | as PG-G5, batch 2 fails (injected database error) | failed batch after a committed batch | batch-1 observations stay committed, batch-2 rows absent; no outcome row; run `failed` (`database_error`); no baseline; LL2 variant: page 1 committed, page 2 absent, run `failed`, checkpoint not moved |
 | PG-G7 | PG | final transaction fails (injected error after the outcome insert, and a variant where the deferred trigger refuses) | failed run finalisation | no outcome row, run failed in the failure-path transaction; when the failure path also fails (injected), the run stays `running` and `fail-stale` later fails it (`interrupted`); never a `validated` outcome; earlier batches unchanged |
@@ -2274,14 +3562,29 @@ example `r = 1 s`, `D_h = 3 s`, `L = 0.5 s`, `I = 0.5 s`, `T = 20 s`).
 | PG-G12 | PG | a statement that has to wait for two row locks one after the other, each held slightly shorter than `L` | `lock_timeout` per acquisition | the statement succeeds after waiting nearly `2 · L` (proves per-acquisition semantics); in the register, L-req and the FK locks never wait while L-scope is held (proves `k = 1`) |
 | U-G1 | Unit | settings with `W` missing, `L > W`, `D_h < c`, `2 · B_bounded > T`, and the chosen defaults | start-up rule (decision 93) | refuse with `configuration` naming the values and the segment in the first four cases; accept the defaults and log `B_bounded`, the allowance for `P` and the conditional parts |
 
+**Work packages after D28** (section 1.1 is leading; split of PG-G1,
+PG-G3 and PG-G4 on 2026-12-22): PG-G1a, PG-G2, PG-G3a, PG-G4a and
+PG-G12 in WP4 (register behaviour, exceptions, request status, error
+mapping; decision 97); PG-G1b and PG-G4b in WP5 (backstop); PG-G1c,
+PG-G3c, PG-G4c, PG-G9, PG-G11 and U-G1 in WP6 (transport, run
+classification, HTTP outcomes, budget; decision 107); the importer lock-timeout
+test PG-G10 in WP6, once the setting of decision 101 is named and
+valued (O-40). The "chosen defaults" of U-G1 are now `L` = 10 s,
+`D_h` = 190 s and `W` = 150 s (decisions 97, 102, 103).
+*Addition (D32, 2026-12-22):* PG-G13 in WP5 (own lock timeout of
+recovery and backstop, decisions 123, 124); planned, not written or run.
+
 ---
 
 ## 7. Recovery and `fail-stale`
 
-### 7.1 Stale-run recovery [Approved, decisions 61, 68, 70; Proposal: code]
+### 7.1 Stale-run recovery [Approved, decisions 61, 68, 70; flow, reporting and errors Approved, D32, decisions 122–129; Proposal: code]
 
 `ingestion fail-stale` is restructured so that each stale run is
-handled in its own transaction:
+handled in its own transaction. *The sketch and the bullets directly
+below are the original design, kept as history; where they differ, the
+"Flow after D32" at the end of this subsection, 7.2 and 7.3 apply
+(D32, decisions 122–129).*
 
 ```text
 stale_after = get_settings().ingestion_stale_after_minutes              -- decision 67
@@ -2323,13 +3626,122 @@ for each (run_id, scope_id):
   `ImportRunService.fail_stale_import_run(run_id, scope_id, stale_after,
   now)` does one run and flushes; the command loops and commits per
   run. The existing `fail_stale_import_runs` is replaced (its callers:
-  `fail_stale_command` and tests).
+  `fail_stale_command` and tests). *D32 (decision 122):*
+  `find_stale_import_runs` is **kept** as a read-only diagnostic and
+  uses the same shared query builder as the candidate query.
 * Output of the command: unchanged text plus the threshold used and the
-  number of recovered request rows.
+  number of recovered request rows. *Superseded by decision 125 (7.3).*
 * CLI: `python -m app.cli ingestion fail-stale` (no options). The module
   docstring example in `cli.py` is updated.
+* Every per-run transaction of the loop (and every per-scope transaction
+  of the backstop, 7.2) starts with the transaction-local lock timeout
+  from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, set with
+  `set_config('lock_timeout', :lock_timeout_ms, true)` as in 5.1 and
+  6.11.2 [Approved, D28, decision 97];
+  on a timeout that run or scope is rolled back and skipped, as in the
+  table of 6.11.2. *Refined by decision 124: the whole scope is skipped
+  for the rest of the invocation, also in the backstop.*
 
-### 7.2 Recovery backstop [Approved, decision 62; Proposal: code]
+**Flow after D32** [Approved, D32, decisions 122, 124, 126, 128;
+Proposal: code; WP5, not implemented]:
+
+```text
+T = get_settings().ingestion_stale_after_minutes                         -- decision 67
+L = get_settings().ingestion_register_lock_timeout_seconds               -- decision 97
+timed_out_scopes = {}                                                    -- decision 124, one set per invocation
+
+-- (a) candidates: one shared query builder, also used by find_stale_import_runs (decision 122)
+candidates = SELECT ir.id, l.account_scope_id
+               FROM import_runs ir
+               LEFT JOIN external_data_source_account_scopes l          -- decision 128: never an INNER JOIN
+                      ON l.external_data_source_id = ir.external_data_source_id
+              WHERE ir.status = 'running'
+                AND stale_run_predicate(clock_timestamp(), T)            -- no coalesce(heartbeat_at, started_at)
+              ORDER BY ir.id                                             -- no lock
+
+for each (run_id, scope_id) in candidates:
+    if scope_id IS NULL:                                                 -- decision 128
+        report integrity finding (run_id, 'missing_account_scope_link'); continue
+    if scope_id in timed_out_scopes:                                     -- decision 124
+        report skipped (scope lock timeout) (run_id); continue
+    BEGIN                                                                -- one transaction per candidate
+      SELECT set_config('lock_timeout', :L_ms, true)                     -- (1)
+      SELECT ... FROM external_api_account_scopes WHERE id = :scope_id FOR UPDATE      -- (2)
+      SELECT ... FROM import_runs WHERE id = :run_id
+             FOR NO KEY UPDATE SKIP LOCKED                               -- (3), refreshed from the locked row (4)
+      no row  → ROLLBACK; report skipped (locked) (run_id); continue
+      now := clock_timestamp()                                           -- (5) after both locks
+      status <> 'running' → ROLLBACK; count not running; continue        -- (6)
+      SELECT stale_run_predicate(:now, T) for the locked row             -- (7) in SQL, the gate's expression
+      false → ROLLBACK; count no longer stale; continue
+      UPDATE external_api_requests SET status = 'not_sent', finished_at = clock_timestamp(),
+             error_category = 'interrupted',
+             error_summary = 'Recovered by fail-stale: import run {run_id} was stale'
+       WHERE import_run_id = :run_id AND status = 'planned'              -- (8)
+      UPDATE external_api_requests SET status = 'unknown',  (same columns and summary)
+       WHERE import_run_id = :run_id AND status = 'sending'
+      _mark_failed(run, 'interrupted', <summary of decision 126>, current = now)  -- (9), (10)
+    COMMIT                                                               -- (11)
+    on 55P03: ROLLBACK; timed_out_scopes += scope_id; report; continue   -- decisions 123, 124
+    on any other error or a failed COMMIT: stop the command (7.3)        -- decision 123
+```
+
+* **Lock order** (decision 61): account scope → (source: not locked in
+  3.5.3) → run → the request rows of that run. Request rows that are
+  `planned` or `sending` are only ever locked by holders of L-scope
+  (6.3), so the only lock recovery can wait for is L-scope; the run is
+  requested with `SKIP LOCKED` and never waited for.
+* **Refresh** (4): the run row is read with the values of the locked
+  row (`populate_existing` as in `_lock_import_run`, or a Core read
+  after the lock), never from an earlier identity-map state.
+* **Stale re-check** (7): evaluated in SQL with `stale_run_predicate`
+  (`liveness.py`), the same expression the gate uses, with the `now` of
+  step (5); a missing heartbeat is stale, the comparison is strict
+  (6.5). No Python re-implementation and no `started_at` fallback.
+* **Run timestamps** (10): `completed_at = max(now, started_at,
+  heartbeat_at)` (the existing monotone rule of `_completion_time`,
+  decision 78), from the same `now`; `_mark_failed` gets an optional
+  `current` argument for it [Proposal: signature].
+* **Summaries** [Approved, D32, decision 126]: the run gets
+  `No heartbeat since {heartbeat_at} (stale after N s); the process was
+  presumably interrupted` when a heartbeat exists, and `No heartbeat
+  recorded (stale after N s); the process was presumably interrupted`
+  when `heartbeat_at` is `NULL`; no other timestamp is used as a
+  fallback. Request rows of the stale path get `Recovered by fail-stale:
+  import run {id} was stale`.
+* **Code placement** [Proposal]: `ImportRunService.fail_stale_import_run`
+  does the run part (3)–(10) and returns its outcome;
+  `app/ingestion/requests/recovery.py` takes the scope lock, writes the
+  request rows (the only writer of `interrupted`, decision 129), runs the
+  backstop and owns the step hooks; the command owns the transactions.
+  *As implemented in WP5 (WP5 final review, 2026-12-22):* the run part is
+  split over three `ImportRunService` methods that only handle the run
+  row and flush: `lock_import_run_skip_locked(run_id)` (steps (3), (4):
+  `FOR NO KEY UPDATE SKIP LOCKED` with `populate_existing`; `None` when a
+  live writer holds the lock), `stale_recheck(run, stale_after)` (steps
+  (5)–(7): `now := clock_timestamp()` after both locks, status check,
+  `stale_run_predicate` in SQL on the locked row) and
+  `fail_stale_import_run(run, stale_after, now)` (steps (9), (10): the
+  summaries of decision 126, `_mark_failed(..., current=now)`).
+  `StaleRunRecovery` in `requests/recovery.py` owns the transactions and
+  the coordination of one invocation: the candidate query, the lock
+  timeout, the scope lock, the request updates (step (8)), commit or
+  rollback per candidate and per backstop scope, `timed_out_scopes`, the
+  three transaction states and the step hooks. `fail_stale_command` only
+  formats the report and maps it to the exit code.
+* **Interactions** (checked in the D32 review; to be proven by the tests
+  of 6.6, 6.11.7 and 12.3): the gate and recovery are serialised by
+  L-scope (PG-L21a … c); `plan`, including a retry that holds L-prev
+  (D31), never waits for recovery's L-run (PG-L20), and recovery never
+  locks a final row, so it never waits for L-prev; recovery never
+  creates a retry (decision 61), and a recovered row can only be retried
+  with `administrator` (R5, 5.4.1); a heartbeat committed before the
+  locks makes the run "no longer stale" (PG-K8), a heartbeat during
+  recovery waits for L-run and is refused afterwards (PG-K9); two
+  invocations are serialised per scope and the second counts the run as
+  "not running" (PG-L11).
+
+### 7.2 Recovery backstop [Approved, decision 62; placement, scope timeout and reporting Approved, D32, decisions 124, 125, 127; Proposal: code]
 
 Runs after the stale-run loop, in the same command:
 
@@ -2362,10 +3774,41 @@ for each scope_id:
   (`import_runs_guard_update`).
 * Audit: nothing is deleted; the recovery is visible from the final
   status, `finished_at`, `error_category = 'interrupted'` and the
-  summary. The command prints the recovered ids.
+  summary. The command prints the recovered ids. *Superseded by
+  decision 125: counts `not_sent` and `unknown` and the run ids, no
+  request ids (7.3).*
 * Whether the backstop also has its own command (for example
   `ingestion recover-requests`) is an implementation choice; proposal:
-  part of `ingestion fail-stale` only.
+  part of `ingestion fail-stale` only. *Decided by D32 (decision 127):
+  part of `ingestion fail-stale` only; no separate command.*
+
+**Backstop after D32** [Approved, D32, decisions 124, 125, 127; WP5,
+not implemented]:
+
+* **Order** (decision 127): (1) the stale-run loop of 7.1; (2) the
+  backstop; (3) reporting and the exit code (7.3). The backstop is not
+  run after a stop of the command (decision 123).
+* **Scope source**: the backstop takes the scope from
+  `external_api_requests.account_scope_id` of the open rows themselves,
+  not from the source link (decision 128); a missing link does not hide
+  a backstop case.
+* **Scope timeout** (decision 124): a scope already in
+  `timed_out_scopes` (from the stale-run loop) is skipped and reported
+  once as a skipped backstop scope; a lock timeout that first occurs in
+  the backstop rolls back that scope's transaction, adds the scope to
+  `timed_out_scopes` and is reported once. Rows of a skipped scope are
+  not counted as recovered or as skipped individually, so no count is
+  doubled.
+* **Snapshot**: the scope lock is a separate statement before the
+  `UPDATE ... FROM import_runs`, so the `UPDATE` reads the run status
+  committed at that moment [Proposal: to be confirmed by PG-C3/PG-G1b].
+* **Summary** (decision 126): `Recovered by the backstop: import run
+  {id} had already ended`. `RETURNING r.import_run_id, r.status` gives
+  the counts per new status and the run ids for the report.
+* **Separate section** in the output (decision 125, 7.3), distinct from
+  the per-run recovery of 7.1: the stale-run loop recovers the run
+  **and** its rows; the backstop only closes open rows of runs that had
+  already ended and never changes a run.
 
 ### 7.3 Double recovery, crashes, several workers
 
@@ -2383,6 +3826,62 @@ for each scope_id:
   proven by those tests.
 * **Never retried**: recovered `unknown` rows keep counting; nothing is
   resent [Approved, decision 61].
+
+**Error handling, reporting and exit codes** [Approved, D32, decisions
+123, 125; Proposal: exact wording of the output; WP5, not implemented]:
+
+* **Three states per transaction** (decision 123). Every per-run and
+  per-scope transaction ends in exactly one of: **committed** (the
+  `COMMIT` returned without an error), **outcome uncertain** (the
+  `COMMIT` itself failed or its result is unknown: the change may or may
+  not be stored) or **not executed** (rolled back before the commit, or
+  never started). The report never states that an uncertain transaction
+  failed or succeeded; it names the run or scope as "outcome uncertain"
+  and advises the operator to run `ingestion fail-stale` again. A rerun
+  is safe: the run is then `failed` and, in a sequential rerun, no longer
+  selected as a candidate (the candidate query selects only `running`
+  runs), or it is still `running` and stale and is recovered; only an
+  invocation that selected the run concurrently, before the commit,
+  reports it as "not running" (PG-L11). Every update filters on the open
+  status (idempotent). *Corrected after the WP5 final review
+  (2026-12-22); the earlier text said the rerun counts the run as "not
+  running".*
+* **Lock timeout** (`55P03`): rollback of that transaction (not
+  executed), the scope enters `timed_out_scopes` (decision 124), the
+  command continues with the other scopes.
+* **Stop**: any other database error, an uncertain commit or an
+  unexpected exception stops the command at once: the backstop is not
+  run, and the report lists the runs and backstop scopes that are
+  **committed**, the one transaction whose outcome is **uncertain** (if
+  any) and the candidates and scopes **not processed**.
+* **Safe messages**: only the exception type, the run or scope id and
+  fixed texts; no traceback, SQL text, parameters, credentials or the
+  original exception message (consistent with decision 120).
+* **Exit codes**: `0` completed, also when runs were skipped because a
+  live writer held their lock; `4` incomplete because of a lock timeout;
+  `1` stopped, or an integrity finding (decision 128). Precedence
+  `1` > `4` > `0`. Checked on 2026-12-22 against the existing CLI: `0`
+  and `1` (all commands), `2` (argparse) and `3` (`EXIT_STUCK`,
+  `ll2-import status`, stuck checkpoint) are in use; `4` was free.
+* **Reporting** (decision 125), in two sections ("Stale runs" and
+  "Backstop (ended runs)"), after the threshold line that exists today:
+  counts of recovered, skipped (locked), no longer stale, not running,
+  skipped (scope lock timeout) and integrity findings; run ids for
+  recovered, locked, timed-out and integrity cases; recovered request
+  rows as counts `not_sent` and `unknown` per run and for the backstop;
+  no request ids; id lists capped at a fixed limit, as the existing
+  `STATUS_RUN_LIMIT` of the status command [Proposal: the value].
+  Example [illustration]:
+
+  ```text
+  Stale threshold: 30 min (INGESTION_STALE_AFTER_MINUTES)
+  Stale runs: recovered 2, skipped (locked) 1, no longer stale 0, not running 1,
+              skipped (scope lock timeout) 0, integrity findings 0
+    #41 (launch_library_2): failed (interrupted); requests not_sent=1 unknown=1
+    #57 (launch_library_2_dev): failed (interrupted); requests not_sent=0 unknown=0
+    locked: #63
+  Backstop (ended runs): requests not_sent=0 unknown=1 in 1 scope; runs #38
+  ```
 
 ---
 
@@ -2461,7 +3960,7 @@ SELECT count(*) FROM external_api_auth_events
 
     ```sql
     BEGIN;
-    SET LOCAL lock_timeout = '10s';                                   -- Proposal
+    SELECT set_config('lock_timeout', :lock_timeout_ms, true);  -- INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS, default 10 s, in ms, transaction-local (D28, decision 97; 6.11.2)
     SELECT id FROM external_api_account_scopes
      WHERE id = :scope_id FOR UPDATE;                                 -- 1. L-scope
     SELECT id, role, is_active FROM users
@@ -2538,6 +4037,11 @@ windows. `/api-throttle/` registered, not budgeted.
   importer passes it at each call site.
 
 ### 9.3 Types, call sites and parameter allowlist [Approved, decision 57; mapping Proposal]
+
+*Open point O-45 (WP6; added 2026-12-22):* the mapping below is a
+[Proposal], not a definitively approved decision. WP4 implements it
+provisionally in `LL2RequestPolicy`; WP6 must review and record it
+explicitly before the LL2 importer integration relies on it (section 13).
 
 | Type | Class | Call site | Stored parameters (allowlist) |
 | --- | --- | --- | --- |
@@ -2719,7 +4223,8 @@ def throttle_status(self):
 * Not counted in `request_count` (no `_count_request`), as today.
 * `RequestRegisterUnavailable` is **not** caught: a register that
   cannot be written ends the run with `database_error` (§7.2 items 6
-  and 9).
+  and 9); its subclass `RequestRegisterInvariantError` ends it with
+  `internal_error` (D30, decision 117; 5.1.2).
 * The throttle row has no retry reference.
 * D13 and D14 are unchanged in content; decision 87 only states that
   D14's "throttle status unavailable" never covers a run that has
@@ -2745,6 +4250,16 @@ Error summary for the D13 case [Approved content; Proposal wording]:
 
 No credentials, headers, URLs or response content. `_classify_failure`
 needs no change (`LL2ClientError` → `category`, `str(exc)`).
+
+**Register errors that are not a database failure** [Approved, D30,
+decisions 117–119; mapping code WP6]: the LL2 client and importer map
+`RequestRegisterInvariantError` to `internal_error` **before** the
+general mapping of `RequestRegisterUnavailable` to `LL2RequestRegisterError`
+(`database_error`); `RequestRegisterConfigurationError` to
+`configuration`; `RequestParameterError` and its subclasses to
+`internal_error`, never to a record failure. The order and categories
+are those of 5.1.2; the concrete client error classes for them are
+chosen in WP6.
 
 **Own run already ended** [Approved, decisions 74 and 81; mechanism
 Proposal]. Error summary [Proposal wording]:
@@ -2810,15 +4325,24 @@ from `SPACETRACK_IDENTITY`/`SPACETRACK_PASSWORD`, `repr=False`), `client`
 
 Request classes and types: `auth` (`login`, `session_check`, `logout`),
 `satcat` (`satcat_full`, `satcat_delta`) [Approved examples, §7.1].
-Policy rules [Approved, §7]:
+Source- and request-specific rules of `SpaceTrackRequestPolicy`
+[Approved, §7; hooks and order 5.1.1, decision 112]:
 
-* account windows 20/60 s and 200/3,600 s over all classes of the
-  `spacetrack` scope (login, `whoami`, logout included);
-* class `satcat`: one slot per UTC day, `class_slot = to_char(now AT
-  TIME ZONE 'UTC', 'YYYY-MM-DD')`, shared by full and delta; schedule:
-  refuse before 17:00 UTC;
-* auth block and one login per run (section 8);
+* `extra_refusal`: auth block and one login per run (section 8; content
+  WP7; category `authentication`);
+* `schedule_allows`: class `satcat` refused before 17:00 UTC (reason
+  `schedule`, category `rate_limit`);
+* `class_slot`: class `satcat` one slot per UTC day, `class_slot =
+  to_char(now AT TIME ZONE 'UTC', 'YYYY-MM-DD')`, shared by full and
+  delta (reason `class_slot`, category `rate_limit`);
 * no automatic retries (D6).
+
+Account-wide rules of the `spacetrack` scope, **not** part of
+`SpaceTrackRequestPolicy` but of the scope's `ScopeRequestPolicy` entry
+in the in-code registry (5.1.1; D28, decision 111; D29, decision 116;
+WP8): account windows 20 per 60 s and 200 per 3,600 s over all classes
+of the `spacetrack` scope (login, `whoami`, logout included); no
+non-counting class.
 
 ### 10.2 Flow of a full import (first baseline or control) [Approved rules, §6.1 A]
 
@@ -3572,8 +5096,8 @@ longer separate questions (13.1.5).
 
 | # | Question | Status | Ordered in |
 | --- | --- | --- | --- |
-| Q1 | Is the WSL2 development host acceptable as measuring machine? | **investigated** (10.8.12.4): acceptable for logical and correctness results and for indicative timings; not for capacity conclusions. Still to decide: the phasing, and what "production-like" means, because no production environment is documented | A7, B9 |
-| Q2 | May the harness register a measurement-only SATCAT adapter spec before WP8? | open, not investigated | A4 |
+| Q1 | Is the WSL2 development host acceptable as measuring machine? | **resolved in part by D26** (decision 95, items 4 and 5): phases 1 and 2 on a disposable PostgreSQL test container on this host, logical results and indicative timings only; phase 3 only if the results give cause. Remaining: what "production-like" means (B9, Q10), and any explicit statement that another environment is representative (A7). *Earlier status:* investigated (10.8.12.4) | A7, B9 |
+| Q2 | May the harness register a measurement-only SATCAT adapter spec before WP8? | **superseded by D26** (decision 95, item 3): SATCAT measurements are prepared only after the real adapter and importer exist (WP8), so no measurement-only spec is used. The fingerprint question stays open separately as Q11. *Earlier status:* open, not investigated | — (was A4) |
 | Q3 | Does the SATCAT importer wrap each row in its own savepoint? | **investigated** (10.8.12.3): not required by any approved rule, under conditions; the choice stays open (Q7) | B6 (as Q7) |
 | Q4 | Can a storage transaction wait for a concurrent run-creation attempt through the source row? | **answered from the code** (10.8.12.1): yes, in both directions, without a deadlock cycle in the existing paths; 6.1–6.3 completed; the PostgreSQL behaviour still to be proven (PG-L13, PG-L14 proposed) | B5 (proofs only) |
 | Q5 | Thresholds of 10.8.9 (`f`, `T_store`, load criteria) and their owner | open | A6 |
@@ -3909,7 +5433,7 @@ on `C:`; the image is present locally.
 
 | Phase | Where | Content | Status of results |
 | --- | --- | --- | --- |
-| 0 | — | prerequisites: thresholds of 10.8.9 (Q5), description of the production environment (Q10), WP1, adapter spec (Q2), choices Q6–Q8 | decisions, no measurement |
+| 0 | — | prerequisites: thresholds of 10.8.9 (Q5), description of the production environment (Q10), WP1, adapter spec (Q2; superseded by D26: the real adapter of WP8), choices Q6–Q8 | decisions, no measurement |
 | 1 | WSL2 | logical and correctness measurements (scenario D; counts, ids, WAL bytes, growth, memory) | valid as logical facts |
 | 2 | WSL2 | coarse timing grid of 10.8.8 to locate trends and to discard strategies that fail on logical grounds | **indicative only** |
 | 3 | production-like Linux | full grid with repetitions for the remaining strategies, cold and warm | **definitive** for capacity, for that environment |
@@ -4734,7 +6258,12 @@ What is ruled out:
 
 | Meaningful only after implementation and measurements | To be worked out independently of the measurements |
 | --- | --- |
-| O-19 = O-32g (B1); the value of `W` under O-32f (B2); O-32h and the acceptance of the gap (B3); Q7 savepoint strategy (B6, after B7); Q8 (B7; the R2 count of 10.8.13.7 needs no database); existing storage service or bulk path (B8) | O-32a/b/c (B4, HTTP tests); O-32d/e including Q9 (B5, PG-G tests; legitimate waits also seen in contention variants); the budget **mechanism** of O-32f (B2); thresholds of 10.8.9 (A6, Q5); measurement conditions and the `tmpfs` limit (A1, A2); schema route (A8); description of the production environment (B9, Q10; only needed for step 7); Q6 and Q11 (group C, real data) |
+| O-19 = O-32g (B1); the definitive value of `W` under O-32f (B2 (b)); O-32h and the acceptance of the gap (B3); Q7 savepoint strategy (B6, after B7); Q8 (B7; the R2 count of 10.8.13.7 needs no database); existing storage service or bulk path (B8) | O-32a/b/c (B4, HTTP tests); O-32d/e including Q9 (B5, PG-G tests; legitimate waits also seen in contention variants); the budget **mechanism** and the **first operational value** of O-32f (B2 (a), before WP6, 6.11.5); thresholds of 10.8.9 (A6, Q5); measurement conditions and the `tmpfs` limit (A1, A2); schema route (A8); description of the production environment (B9, Q10; only needed for step 7); Q6 and Q11 (group C, real data) |
+
+*Status (D28, 2026-12-22; section 13):* decided since: O-32h (B3),
+O-32b and the connect and read timeouts (part of B4), O-32d and O-32e
+in part (B5, without Q9 and the importer lock timeout), and the first
+operational value of `W` (B2 (a)). The rest of this table is unchanged.
 
 ##### 10.8.14.7 Phased follow-up [Order of steps following from D26; every step needs its own explicit approval (D26 item 7)]
 
@@ -4961,7 +6490,100 @@ MockTransport or a fake Space-Track server. Concurrency tests: section
 | PG-R13 | gate when the own run is not `running` | refused, `not_sent`, `internal_error`, summary starting with `import_run_not_running`; the run row unchanged (status, `completed_at`, error fields) |
 | PG-R14 | gate when the own run is not `running` **and** the scope has an unresolved request | `import_run_not_running`, not the D13 refusal |
 
+#### 12.2.1 Unit tests of the decision function `decide()` (WP4) [Proposal, 2026-12-22; follows D28 decision 111 and D29 decision 112; written and passed in WP4]
+
+Pure tests without a database: `decide(now, request, policy results,
+facts)` with constructed facts and hook results. Each precedence test
+sets **both** conditions of its pair so that the higher check must win.
+
+| ID | Tested | Expected |
+| --- | --- | --- |
+| D-1 | own row not `planned` together with each later condition (run not running, unresolved row, each hard refusal, a full window) | the own-row outcome of rule 7 (5.2.1); never `ALLOW` |
+| D-2 | run not `running` together with an unresolved row, each hard refusal and a full window | `REFUSE(import_run_not_running)`, `internal_error` |
+| D-3 | unresolved row together with each hard refusal and a full window | `REFUSE(unresolved_request)`, `rate_limit` |
+| D-4 | `extra_refusal` refused together with `schedule_allows` refused and the slot taken | the `extra_refusal` result (for example `auth_blocked`, `authentication`) |
+| D-5 | `schedule_allows` refused together with the slot taken | `REFUSE(schedule)`, `rate_limit` |
+| D-6 | each hard refusal alone together with a full window | that refusal, never `DEFER` |
+| D-7 | strict window bound: a counted row at exactly `now − w`, and one at `now − w + 1 µs` | the first is outside the window, the second inside |
+| D-8 | `c = N − 1`, `c = N`, `c = N + 2` | `ALLOW`; `DEFER(t_1 + w)`; `DEFER(t_3 + w)` (`until = t_(c−N+1) + w`); ties at `t_(c−N+1)` give the same `until` |
+| D-9 | `now = until` of D-8, and `now = until − 1 µs` | `ALLOW`; `DEFER` |
+| D-10 | two windows, both deferring with different `until`; one deferring and one not | `until` is the maximum of the deferring windows; a non-deferring window does not change `until` |
+| D-11 | rows of a non-counting class (`ll2_throttle_status`) inside a full window; an empty list of non-counting classes | not counted; with the empty list every class counts |
+| D-12 | hook results: allowed results have empty `reason` and `error_category`; a refused result's `reason` and `error_category` reach `REFUSE` unchanged; `DEFER` carries `until` and the gate's `now` | as stated; no database access during `decide()` |
+
+#### 12.2.2 Register tests (WP4) [Proposal, 2026-12-22; D28 decisions 97, 98, 110; D29 decisions 112–116; D30 decisions 117–120; written and passed in WP4 (RG-6 as a unit test)]
+
+PostgreSQL tests against `TEST_DATABASE_URL` unless marked Unit; a test
+policy and a test `ScopeRequestPolicy` entry where a hook or window is
+needed; no HTTP and no importer (those parts are WP6).
+
+| ID | Type | Tested | Expected |
+| --- | --- | --- | --- |
+| RG-1 | PG | `DEFER` re-evaluation (decision 98): a full test window, gate → `DEFER`; after `until − now` the gate is called again for the same row | the second call uses the **same request id**; no new row exists for the run; `retry_of_request_id` and `retry_reason` stay `NULL`; the second call returns `ALLOW` once the window has room |
+| RG-2 | PG | safe stop (decisions 110, 115): provoke `RequestRegisterUnavailable` (lock timeout), then call `plan`, `gate`, `finish_completed` and `mark_not_sent` | each raises `RequestRegisterUnavailable` without any database statement (statement listener counts zero) |
+| RG-3 | PG | uncertain gate commit: a commit proxy lets the real `COMMIT` of `planned → sending` succeed and then raises | the gate raises `RequestRegisterUnavailable`, never returns `ALLOW`; afterwards the row is `sending` in the database (it counts, PG-R12 predicate); the register is unreliable |
+| RG-4 | PG | uncertain `plan` commit: the same proxy on the insert | `RequestRegisterUnavailable`; the row exists as `planned` but no gate is called; the register is unreliable |
+| RG-5 | PG | lock timeout is transaction-local: inside a register transaction `current_setting('lock_timeout')` equals the configured value in ms (proves the `set_config(..., true)` statement under psycopg 3); after the commit and after a rollback the **same pooled connection** shows the server default | no leak to a reused pool connection |
+| RG-6 | Unit | `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS` = `0`, `-5`, `abc`, `1.5`; unset; empty | `ConfigurationError` for the first four; 10 for unset and empty |
+| RG-7 | PG | registry (decision 116): register for a source whose scope has no `ScopeRequestPolicy` entry; an unknown scope key; an entry with `N = 0` or `w = 0` | `RequestRegisterConfigurationError` before anything is written (no row inserted); the exception is **not** an instance of `RequestRegisterUnavailable` (decision 119) |
+| RG-8 | PG | O-37 gate, expected interruption: the own `planned` row is set to `not_sent` / `interrupted` (raw SQL, as recovery would) before the gate | `RequestRegisterUnavailable`, summary `request_already_recovered`; no `ALLOW`; the row unchanged; register unreliable |
+| RG-9 | PG | O-37 gate, invariant: the own row is `sending`, `completed` or `not_sent` without `interrupted` (raw SQL); and a zero-row gate `UPDATE` forced by a test hook that changes the row between check 1 and the update in the same transaction | `RequestRegisterInvariantError` in every case, and an instance of `RequestRegisterUnavailable` (decisions 113, 117); no `ALLOW`; register unreliable |
+| RG-10 | PG | O-37 finish, expected interruption: the `sending` row is set to `unknown` / `interrupted` (raw SQL) before `finish_completed`; the same for `mark_not_sent` with `not_sent` / `interrupted` | a warning is logged; the call returns normally; exactly one `UPDATE` was issued (no second attempt); the row unchanged |
+| RG-11 | PG | O-37 finish, invariant: `finish_completed` on a `planned` row, on a `completed` row, on a missing id; `mark_not_sent` on a `sending` row | `RequestRegisterInvariantError`; the row unchanged |
+| RG-12 | PG | O-38: unknown request type, key outside the allowlist, invalid value format, sensitive key, sensitive value (value text is a recognisable marker) | `RequestParameterNotAllowed`, `RequestParameterNotAllowed`, `RequestParameterInvalid`, `SensitiveRequestParameter` (twice); explicitly: none is an instance of `ValueError` (decision 118: base `Exception`) and none of `ServiceValidationError` (decision 114); `issubclass(RequestParameterError, ValueError)` is false; the message names the path, never the marker value (also not in captured logs); no row inserted; the register stays usable (a following valid `plan` succeeds) |
+| RG-13 | PG | hook calls (decision 112): a spy policy records the calls | each hook is called at most once per gate call, after the scope lock, with the gate's `now`, in the order `extra_refusal`, `schedule_allows`, `class_slot`; the result is the first refusal (whether later hooks are skipped is an implementation detail, since hooks only read); with a slot key the register reads the slot occupancy; LL2 policy: all three neutral |
+| RG-14 | PG | redaction fallback (decision 120): `redact_sensitive_text` is replaced by a test double that raises with a message containing a marker; (1) `finish_transport_error` with a summary containing a second marker; (2) the same with the database write of the fallback made to fail | (1) the row's `error_summary` is exactly `error_summary_redaction_failed`; neither marker appears in the row, in captured logs or in any exception message; no log record carries exception information (`exc_info`) or a traceback; exactly one finish `UPDATE`; the request status is the one being recorded (`transport_error`). (2) `RequestRegisterUnavailable`; no second write attempt; neither marker appears anywhere; the row stays `sending` |
+| RG-15 | PG | hook `configuration` refusal versus missing policy (decision 119): (1) a test policy whose `extra_refusal` returns `refused / configuration / configuration`; (2) a source whose scope has no `ScopeRequestPolicy` entry | (1) the gate commits `not_sent` with `error_category = 'configuration'` and raises `RequestGateRefused("configuration")`; the register stays usable. (2) `RequestRegisterConfigurationError` when the register is created; no gate transaction, no row inserted or changed, not an instance of `RequestRegisterUnavailable` or `RequestGateRefused`. In neither case is `ALLOW` returned |
+| RG-16 (WP5, D32; planned, not written or run) | PG | reserved category (decision 129): `mark_not_sent(category="interrupted")` for a `planned` row, `finish_completed(..., category="interrupted")` and `finish_transport_error(..., category="interrupted")` for a `sending` row; then a valid call of each | each refused call raises `RequestParameterInvalid` before any statement (statement counter: zero statements), the rows are unchanged and the register stays usable; the valid calls afterwards succeed |
+
+**Importer classification of register errors (WP6)** [Proposal,
+2026-12-22; D30, decisions 117–119; none written or run]. Executable
+only with the LL2 integration of WP6 (and for SATCAT in WP8); listed
+here because they belong to the error classes of 5.1.2:
+
+| ID | Tested | Expected |
+| --- | --- | --- |
+| IC-1 | the register raises `RequestRegisterInvariantError` during an LL2 run | run `failed`, `internal_error`, summary `register_invariant_violation`; **not** `database_error` (the specific mapping precedes the general one); no further HTTP request |
+| IC-2 | the register raises `RequestRegisterLockTimeout` and a plain `RequestRegisterUnavailable` | run `failed`, `database_error` with the summaries of 6.11.2 |
+| IC-3 | `RequestRegisterConfigurationError` when the importer creates the register | run `failed`, `configuration`; no request row; no HTTP |
+| IC-4 | a `RequestParameterError` raised by `plan` inside a page or lookup | run `failed`, `internal_error`; `records_failed` unchanged (not counted as a record failure); no HTTP |
+
+#### 12.2.3 Retry validation tests (WP4 follow-up) [Approved scope, D31, decisions 121, 121a, 121b, 2026-12-22; written and passed in WP4]
+
+PostgreSQL tests against `TEST_DATABASE_URL` unless marked Unit; previous
+requests are brought to their final status through the register or with
+raw SQL that passes the real update guard. The concurrency tests are
+PG-L16 … PG-L19 in 6.6.
+
+| ID | Type | Tested | Expected |
+| --- | --- | --- | --- |
+| RT-1 | Unit/PG | R3: `retry_of` without reason; reason without `retry_of`; reason outside `RETRY_REASONS` | `RequestParameterInvalid`; no database statement (statement listener counts zero); the register stays usable |
+| RT-2 | PG | R1: previous id that does not exist; previous request of another source | `RequestParameterInvalid` (R1); no row inserted; no `FOR NO KEY UPDATE` issued; register usable |
+| RT-3 | PG | R2: previous request `planned`; previous request `sending` | `RequestParameterInvalid` (R2); the previous row is not locked (no `FOR NO KEY UPDATE` statement) and unchanged |
+| RT-4 | PG | R4: `network_error`, `http_5xx`, `after_rate_limit_wait` after a request of another run of the same source | `RequestParameterInvalid` (R4) |
+| RT-5 | PG | R5, each invalid combination: `network_error` after `completed`/`complete`, after `unknown`, after `not_sent`; `http_5xx` after `completed` 200, after 429, after `transport_error`; `after_rate_limit_wait` after `completed` 503, after `transport_error` | `RequestParameterInvalid` (R5) for each |
+| RT-6 | PG | every valid combination: `network_error` after `transport_error` (possibly delivered true and false) and after `completed`/`read_error`; `http_5xx` after 500, 503 and 599; `after_rate_limit_wait` after 429; `administrator` after `completed`, `transport_error`, `unknown` and `not_sent`, in the same and in another run | row inserted as `planned` with the retry pair |
+| RT-7 | PG | R6 sequentially: a second follow-up of the same previous request (also with another valid reason) | `RequestParameterInvalid` (R6); exactly one follow-up |
+| RT-8 | PG | order and transaction boundaries: statement listener on a valid retry | in one transaction, in this order: `set_config`, the unlocked read of the previous row, its `FOR NO KEY UPDATE` (the rendered SQL contains `FOR NO KEY UPDATE`, not `FOR UPDATE`), the follow-up check, the insert, commit; a test hook at `plan:after_lock` shows from a second session that a `FOR SHARE` of the previous row fails with `55P03` while a `FOR KEY SHARE` succeeds |
+| RT-9 | PG | no lock or setting leaks: after a `RequestParameterInvalid` from step 3 and from step 5 | the same pooled connection holds no row lock (`pg_locks` for its pid shows no lock on `external_api_requests`) and shows the server default `lock_timeout` |
+| RT-10 | PG | real database error during a retrying `plan`: backend terminated (`pg_terminate_backend`) at `plan:after_lock` | `RequestRegisterUnavailable` (not `RequestParameterInvalid`, not the lock-timeout subclass); register unreliable; no row |
+| RT-11 | PG | drift between validation and guard: the Python validation replaced by a test double that accepts an invalid R5 combination | the insert guard refuses (23514) → `RequestRegisterUnavailable`, **not** `RequestParameterInvalid`; register unreliable; no row |
+| RT-12 | Unit | no HTTP during validation: `app.ingestion.requests` imports no HTTP client, and an HTTP transport double that fails on any call is installed during RT-1 … RT-7 | no call; no import of an HTTP client module |
+
 ### 12.3 PostgreSQL: recovery, auth, SATCAT atomicity
+
+*Recovery rows PG-C1 … PG-C6 (D32, 2026-12-22):* assigned to **WP5**;
+PG-C1 … PG-C5 are mandatory, PG-C6 is optional; **planned, none written
+or run**. With D32 their expectations are made precise: PG-C1/PG-C2
+also check the stale-path summaries of decision 126 and the report
+counts; PG-C3/PG-C4 check the backstop summary, that the backstop never
+changes a run and that the second invocation reports zero counts with
+exit code 0; PG-C5 forces an exception at `recovery:before_commit` for
+the second of two stale runs: the first run stays committed, the second
+is unchanged, the command stops with exit code 1, lists the first run
+as committed and the second as not executed, does not run the backstop,
+and a second invocation without the hook recovers the second run with
+exit code 0 (decision 123).
 
 | ID | Tested | Expected |
 | --- | --- | --- |
@@ -4970,6 +6592,7 @@ MockTransport or a fake Space-Track server. Concurrency tests: section
 | PG-C3 | backstop: run `completed` with a `sending` row | row `unknown`; final rows untouched |
 | PG-C4 | backstop twice | second run changes nothing |
 | PG-C5 | failure inside the recovery transaction (forced) | nothing changed; rerun succeeds |
+| PG-C6 (WP5, optional; D32) | a real broken connection during the recovery `COMMIT` (`pg_terminate_backend` from a second session) | as CLI-6b (12.6): exit code 1, the run reported as "outcome uncertain" with the advice to rerun; the rerun is safe and idempotent. Optional because the timing is race-prone; CLI-6b is the mandatory, reproducible proof |
 | PG-A1 | `auth_failure_confirmed` | `auth_block_activated` in the same tx |
 | PG-A2 | two consecutive `auth_failure_unknown` | block after the second |
 | PG-A3 | unknown, transport error, unknown | block (transport error neither counts nor resets) |
@@ -5056,7 +6679,7 @@ Importer tests (PostgreSQL, real register):
 | --- | --- | --- |
 | LL2-I1 | all 20 existing importer scenarios | identical reports, counts, findings, warnings and their order, checkpoints, outcomes (run timestamps are no longer compared, section 6.7) |
 | LL2-I2 | rows per run | equals the HTTP attempts of the fake, all final |
-| LL2-I3 | reconciliation with failed lookups (`_lookup_batch`) | completes without lock waits (WP1) |
+| LL2-I3 | reconciliation with failed lookups (`_lookup_batch`) | completes without lock waits (enabled by WP1; executable with the register, WP6, section 1.1) |
 | LL2-I4 | D13 end to end: a `sending` row of a failed run in the scope | run `failed`, `rate_limit`, summary as in section 9.6 |
 | LL2-I5 | rolled-back window | request rows of that window remain |
 | LL2-I6 | two development sources running at once (healthy) | no refusal (decision 60) |
@@ -5068,6 +6691,17 @@ Importer tests (PostgreSQL, real register):
 | CLI-1 | `ingestion fail-stale --stale-after-minutes 5` | argparse error, exit code 2 (option removed, decision 67) |
 | CLI-2 | `ingestion fail-stale` with `INGESTION_STALE_AFTER_MINUTES` set | uses that value and prints it |
 | CLI-3 | `spacetrack-auth-unblock` without `--reason`, with a blank reason, with an unknown email, when not blocked | refused, no event |
+| CLI-4 (WP5, D32) | `ingestion fail-stale` with a mix: one stale run with a `planned` and a `sending` row, one stale run whose lock is held by a live session, one ended run with an open row (backstop) | sections "Stale runs" and "Backstop (ended runs)"; counts and run ids as in decision 125; `not_sent`/`unknown` counts per run and for the backstop; no request ids; id lists capped; exit code 0 (a locked run does not change the exit code) |
+| CLI-5 (WP5, D32) | as PG-G13, first invocation, through `cli.main` | exit code 4; the timed-out scope and its candidates reported once each |
+| CLI-6a (WP5, D32) | unit test of the command: a database error that is not `55P03` injected for the second of three stale runs | the command stops at once; exit code 1; output names the first run as committed, the second as not executed and the third as not processed; only the exception type is shown (no traceback, SQL, parameters or exception message); the backstop is not run |
+| CLI-6b (WP5, D32; mandatory, the reproducible form of the uncertain commit) | the recovery `COMMIT` of a stale run really succeeds, after which the test wrapper raises an `OperationalError` from the commit call; then a second invocation | first invocation: exit code 1; the run is reported as "outcome uncertain" with the advice to rerun `ingestion fail-stale`, never as failed or succeeded; the backstop is not run; in the database the run is `failed`/`interrupted` and its rows final. Second invocation: the run is no longer `running` and is therefore not selected as a candidate (`recovered 0`, `not running 0`); nothing changes; exit code 0 ("not running" is only reported when a concurrent invocation selected the run before the commit, PG-L11; corrected after the WP5 final review, 2026-12-22) |
+| CLI-7 (WP5, D32) | stale run RY of a source **without** an account-scope link (created in the disposable test schema with the deferred link trigger disabled for that insert, then re-enabled [Proposal: technique]) and, with a higher id, stale run RX of a linked source with a `sending` row; `ingestion fail-stale` through `cli.main` | RY unchanged (`running`, `heartbeat_at` and `completed_at` unchanged); still no link row for RY's source (no automatic repair or guess); RX `failed`/`interrupted` and its row `unknown` (the command continued after the finding); the backstop section is present; output names RY with `missing_account_scope_link` and RX as recovered; exit code 1 |
+| FS-1 (WP5, D32) | `find_stale_import_runs` with a `running` run with `heartbeat_at = NULL` and a recent `started_at`, a fresh run and a run at `T + 1 min` | returns the `NULL` and the `T + 1 min` runs, not the fresh one; changes nothing (read-only); uses the shared query builder of decision 122 |
+| *Rewrites (WP5)* | `test_fail_stale`, `test_stale_running_runs_are_detected_and_failed`, `test_stale_handling_skips_a_run_that_is_registering` (existing) | adapted to the new output, the shared predicate and the per-run transactions; business outcomes unchanged; CLI-1 and CLI-2 unchanged |
+
+*CLI-4, CLI-5, CLI-6a, CLI-6b, CLI-7 and FS-1 are mandatory WP5 tests
+(RG-16 is in 12.2.2); planned, none written or run (D32, 2026-12-22).
+LL2-I7 above stays in WP6: it needs the importer to call the register.*
 
 Clock rule for these tests [Approved, decision 69]: heartbeats and
 gate decisions use the database clock; the importer's fake application
@@ -5080,11 +6714,25 @@ test `decision.decide` with explicit times (section 6.7).
 
 ## 13. Status of the design points
 
-Status after the twelfth step of the design document (17.15, D25); no
-decision has been added since (17.16–17.19 decide nothing; 17.20
-records D26 (decision 95), the test and measurement approach of 10.8.14,
-which closes no point in this table). The open
-points are ordered by decision moment in 13.1. **No PostgreSQL test in this table has been run.**
+Status after the twelfth step of the design document (17.15, D25); the
+decisions added since are D26 and D27 (17.16–17.19 and 17.21 decide
+nothing; 17.20 records D26 (decision 95), the test and measurement
+approach of 10.8.14, which closes no point in this table; 17.22 records
+D27 (decision 96), the removal of the `retrieved_at` validation, a
+detail of O-26; 17.23 records D28 (decisions 97–111), which decides
+O-32b, O-32d, O-32f (a) and O-32h, O-32a and O-32e in part, and the WP4
+boundaries, and opens O-32i and O-36 … O-41; 17.24 records D29
+(decisions 112–116), which decides O-36, O-37 and O-38, codes the
+decided timeouts as O-32j and O-32k, and opens O-42 and O-43; 17.25
+records D30 (decisions 117–120), which decides O-43 and the class
+hierarchy and redaction fallback of the register errors; 17.26 records
+D31 (decisions 121, 121a, 121b), which decides O-44; 17.27 records D32
+(decisions 122–129), the WP5 recovery specification, which opens and
+closes no O-point but makes O-2 and O-4 precise and adds WP5 tests to
+them, see the row "D32" in the table, after O-44). The open
+points are ordered by decision moment in 13.1. The sentence that follows
+describes the state when this table was written; WP1–WP3 have since
+been accepted by the owner (status update at the top). **No PostgreSQL test in this table has been run.**
 "Decided" means approved by the owner; "covered" means already settled
 by an earlier approved decision; "implementation detail" means it is
 approved together with this implementation design and needs no
@@ -5095,9 +6743,9 @@ the decision does not replace it.
 | O | Subject | Decision or status | Design reference | PostgreSQL test still needed | Further owner approval |
 | --- | --- | --- | --- | --- | --- |
 | O-1 | One stale threshold | **Decided**: one central setting, default 30 min, `--stale-after-minutes` removed (6.5) | D18, decision 67 | PG-K2, PG-K3 | name and location of the setting, with this design |
-| O-2 | Missing heartbeat | **Decided**: stale in gate and `fail-stale`, no `started_at` fallback (6.5, 7.1) | D18, decision 68 | PG-K4, PG-U5 | no |
+| O-2 | Missing heartbeat | **Decided**: stale in gate and `fail-stale`, no `started_at` fallback (6.5, 7.1); made precise by D32 (decisions 122, 126): one shared query builder for the recovery candidates and `find_stale_import_runs`, the re-check in SQL with `stale_run_predicate`, fixed run summary without a fallback timestamp | D18, decision 68; D32 | PG-K4, PG-U5; WP5: FS-1, PG-K8 | no |
 | O-3 | One clock | **Decided**: `clock_timestamp()` for heartbeats and stale decisions; tests do not mix clocks (6.7) | D18, decision 69; decision 40 | PG-K1, PG-K5, PG-L7 | no (consequence: O-26) |
-| O-4 | `fail-stale` locks | **Decided**: scope → (source) → run `FOR NO KEY UPDATE SKIP LOCKED`, re-check after locks, one run per transaction (7.1, 7.3) | D18, decision 70; decision 61 | **PG-L10, PG-L11, PG-L12** | no, unless a test fails |
+| O-4 | `fail-stale` locks | **Decided**: scope → (source) → run `FOR NO KEY UPDATE SKIP LOCKED`, re-check after locks, one run per transaction (7.1, 7.3); flow, lock timeout per scope and error handling made precise by D32 (decisions 122–124) | D18, decision 70; decision 61; D32 | **PG-L10, PG-L11, PG-L12**; WP5: **PG-K9, PG-L20, PG-L21a … c, PG-G13** | no, unless a test fails |
 | O-5 | Classification of request outcomes | **Decided** principle (9.4) | D19, decisions 71, 72 | — (client tests LL2-10, 10b, 13) | no |
 | O-6 | Request category for non-transport client errors | **Covered** by decisions 71/72: `unknown`/`unknown_error`; decoding after headers `completed`/`parse_error` (9.4) | D19; D6 | — | no |
 | O-7 | Unblock command | **Decided** rules; syntax `--admin-email`, `--reason` is a proposal (8.3) | D20, decision 75; D4, decision 63 | PG-A6, PG-A7 | syntax, with this design |
@@ -5105,7 +6753,7 @@ the decision does not replace it.
 | O-8 | Downgrade | **Decided** rules; order and SQL in 11 | D20, decision 77 | MIG-5, MIG-6, MIG-6b, MIG-6c | no |
 | O-8a | Lock the new tables before the downgrade check | **Decided**: one `LOCK TABLE … ACCESS EXCLUSIVE` in fixed order, children first (11 step 1) | D23, decision 86 | MIG-6d, MIG-6e | no |
 | O-9 | TRUNCATE protection of `external_data_sources` | **Open, test evidence**; no extra trigger proposed | design doc 7.3 assumption | **PG-I4** | only if PG-I4 fails (then a separate decision on an extra trigger) |
-| O-10 | `FOR NO KEY UPDATE` vs FK checks; partial unique indexes not counted as keys | **Open, test evidence** | D16, decision 59 | **PG-L1, PG-L1n, PG-L3, PG-L4** | only if a test fails (redesign) |
+| O-10 | `FOR NO KEY UPDATE` vs FK checks; partial unique indexes not counted as keys | **Open, test evidence**; the lock mode itself and its compatibility with `FOR KEY SHARE` are proven earlier by PG-L15/PG-L15n (WP1, section 1.1), the real foreign-key path only by the tests in the next column | D16, decision 59 | **PG-L1, PG-L1n, PG-L3, PG-L4** | only if a test fails (redesign) |
 | O-11 | Retry chain | **Decided**: unique `retry_of_request_id`, linear, validation table (3.4, 5.4) | D19, decision 73; decisions 52, 53 | PG-R7, PG-R7b, PG-R7c | no |
 | O-11a | Retry rules in the database | **Decided**: insert guard checks the previous attempt per reason; UNIQUE excludes branches (3.4) | D22, decision 83 | PG-R7b, PG-R7c, PG-R7d | no |
 | O-12 | No CHECK on request timestamp ordering | Implementation detail (3.4); consistent with decision 69 | D15 | — | no |
@@ -5123,37 +6771,55 @@ the decision does not replace it.
 | O-23 | Gate tests and fake clocks | **Covered** by decision 69 (6.7) | D18 | PG-K1…K6 | no |
 | O-24 | Own run not running | **Decided**: no HTTP, `not_sent`, `internal_error`, `import_run_not_running`; D13 separate (5.3, 9.6) | D19, decision 74; D13, D14 | PG-R13, PG-R14 | no (recording: O-28) |
 | O-25 | Finalisation takes the scope lock | Implementation choice, approved with this design (5.2) | D16; design doc 8.1 for auth | PG-L5, PG-A5 | with this design |
-| O-26 | All run timestamps on the database clock | **Decided**; monotone rules keep the checks valid; test consequences in 6.7 | D21, decision 78 | **PG-K6**, LL2-I11 | no |
+| O-26 | All run timestamps on the database clock | **Decided**; monotone rules keep the checks valid; test consequences in 6.7; the validation `retrieved_at < run.started_at` is removed (D27, decision 96, 6.7, F11) | D21, decision 78; D27, decision 96 | **PG-K6**, **PG-K7**, LL2-I11 | no |
 | O-27 | Heartbeat visibility | **Decided**: committed heartbeats before every attempt, during body reads and waits, at safe boundaries; restructured lookup batch (6.8) | D21, decisions 79, 80 | **PG-H1 … PG-H12** | no |
 | O-28 | Own run already ended | **Decided**: no HTTP, registration finalised, `internal_error` / `import_run_not_running`, run unchanged, exit code 1 (9.6) | D22, decision 81 | PG-R13, PG-H11, LL2-I9 | no |
 | O-29 | `completed` once headers are received | **Decided**; body failure recorded in `response_body_status` plus category; streamed reading is the mechanism (9.4) | D22, decision 82 | PG-R15 (client tests LL2-1, LL2-10, LL2-10c) | column and mechanism with this design |
 | O-30 | Minimum PostgreSQL version | **Decided**: PostgreSQL 13 or later for this feature, start-up check `server_version_num >= 130000`, no compatibility implementation; repository documents only PostgreSQL 16 (development and tests) and declares no project-wide minimum (6.10) | D24, decision 90 | PG-H8, PG-H14 | no |
 | O-31 | Start-up check of the heartbeat margin | **Decided**: refuse unless threshold ≥ 2 · B, B from the configured timeouts and constants (193 s with the defaults); assumptions logged; runtime gap warning (6.10) | D24, decision 91 | PG-H15, PG-H1 | no |
 | O-32 | A reliable upper bound for the heartbeat gap | **Direction decided**: header deadline + bounded scope-lock wait + bounded database phases with heartbeats at safe boundaries; gap recomputed; start-up accepts only a demonstrable fit (6.11); the parts below are open | D25, decisions 92–94 | PG-G1 … PG-G12, HT-1 … HT-5, U-G1 | via O-32a … O-32h |
-| O-32a | Mechanism of the header deadline | **To decide / prove**: watchdog with socket shutdown via the httpcore `trace` extension; alternative `AsyncClient` with `anyio.fail_after` (6.11.1) | D25 | HT-1, HT-2, HT-4 | **yes** |
-| O-32b | Value of the header deadline `D_h` | **To decide**: proposal `p + c + w + r` of the client (190 s), configurable (6.11.1) | D25 | U-G1 | **yes** |
-| O-32c | Classification of an expired deadline | **Proposal, to confirm**: `transport_error`, possibly delivered, `network`; LL2 retried as a network error, Space-Track not; no retry rule changed (6.11.1) | decisions 58, 72, 82; D6 | HT-1, HT-5 | **yes** (confirmation) |
-| O-32d | Lock timeout `L` and where it applies | **To decide**: proposal 10 s, per acquisition, in register, recovery, unblock and importer transactions (6.11.2) | D25, decision 94 | PG-G1, PG-G2, PG-G10, PG-G12 | **yes** |
-| O-32e | Effect of a lock timeout | **To decide** (new failure cause): run `database_error` with `account_scope_lock_timeout` / `import_run_lock_timeout`, no HTTP; alternative: retry the gate transaction for the same row (6.11.2) | D25, decision 94 | PG-G1, PG-G3, PG-G4 | **yes** |
-| O-32f | Time bound of database phases | **To decide** (new failure cause): client-side transaction budget `W` (≤ 162 s with the defaults); alternatives fixed `statement_timeout`, no hard bound; commit boundaries unchanged (6.11.3) | D25 | PG-G9, PG-G11 | **yes** |
+| O-32a | Mechanism of the header deadline | **Decided in part** (D28, decision 102): the deadline includes a watchdog; the technique (socket shutdown via the httpcore `trace` extension; alternative `AsyncClient` with `anyio.fail_after`) stays a proposal to be proven (6.11.1). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104; no decision renumbered) | D25; D28 | HT-1, HT-2, HT-4 | technique only if HT-1/2/4 fail |
+| O-32b | Value of the HTTP deadline `D_h` | **Decided**: 190 s including the watchdog (D28, decision 102); configuration name not decided; scope see O-32i | D25; D28 | U-G1 | no |
+| O-32c | Classification of an expired deadline | **Proposal, to confirm** (not decided by D28): `transport_error`, possibly delivered, `network`; LL2 retried as a network error, Space-Track not; no retry rule changed (6.11.1). The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105; no decision renumbered) | decisions 58, 72, 82; D6; D28 | HT-1, HT-5 | **yes** (confirmation of the classification) |
+| O-32d | Lock timeout `L` and where it applies | **Decided**: `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default 10 s, configurable, per lock acquisition (not a transaction deadline), in register and gate (WP4), recovery and backstop (WP5), unblock (WP7) (D28, decision 97). The importer's transactions get a separate setting (decision 101; O-40) | D25, decision 94; D28 | PG-G1, PG-G2, PG-G12 (WP4); PG-G10 (WP6, after O-40) | no |
+| O-32e | Effect of a lock timeout | **Decided in part** (D28, decision 97): fail closed, no HTTP when registration or gate is not confirmed, no automatic gate retry (the alternative is rejected), dedicated `RequestRegisterLockTimeout`; the run outcome when the importer handles it is decided in WP6 (proposal: `database_error`, `account_scope_lock_timeout`, 6.11.2) | D25, decision 94; D28 | PG-G1, PG-G3, PG-G4 | the run outcome, with WP6 |
+| O-32f | Time bound of database phases | **(a) Decided**: transaction budget with initial operational value `W` = 150 s (D28, decision 103; within `4W + D_h + r ≤ T/2`, 6.11.4); not empirically proven; WP6 may propose a change, never silently; mechanism and PG-G9 in WP6 (decision 107); technique O-41. **(b) Open**: definitive value after the measurements | D25; D28 | PG-G9, PG-G11 (WP6) | (b) **yes**; O-41 |
 | O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations in 10.8.12; ordered as B1 in 13.1 (one question with O-19); stays open until the results of 10.8.10 exist and the owner has assessed them | D25 | PG-G5, PG-G6 (independent of the value); measurements of 10.8 | **yes** |
-| O-32h | Python work that cannot be interrupted (JSON decoding, per-row validation) | **To decide**: accept with declared allowance and monitor, or refuse until bounded (body-size limit, streaming parser) (6.11.4, 6.11.5) | D25, decision 93 | U-G1, PG-G11 | **yes** |
+| O-32h | Python work that cannot be interrupted (JSON decoding, per-row validation) | **Decided**: heartbeat gaps are accepted as a monitored operational risk; a missing heartbeat is stale; the watchdog bounds the HTTP call at 190 s; a crash or long database blockage can leave an unresolved `sending` row, recovered by the WP5 backstop; no guarantee that gaps cannot occur (D28, decision 106; 6.11.4, 6.11.5) | D25, decision 93; D28 | U-G1, PG-G11 | no |
+| O-32i | Scope of the 190 s watchdog | **Open** (new, D28): decisions 102 and 106 speak of the total runtime of the HTTP call; 6.11.1 and HT-3 bound the time until the response headers and leave the body to the read timeout and progress heartbeats | D28; 6.11.1 | HT-1, HT-3 | **yes**, before WP6 |
+| O-32j | Connect timeout | **Decided**: 10 s, bounds only the establishment of the connection (D28, decision 104; recorded by the owner under the label O-32a; code introduced 2026-12-22) | D28 | LL2-1, U-G1 | no |
+| O-32k | Read timeout | **Decided**: 30 s; the total HTTP deadline of 190 s including the watchdog stays leading (D28, decision 105; recorded by the owner under the label O-32c; code introduced 2026-12-22). Applicability to LL2 and Space-Track, and to pool and write: O-39 | D28 | LL2-1, U-G1 | applicability only (O-39) |
 | O-33 | Throttle request when the own run has ended | **Decided**: always `LL2ImportRunNotRunningError`, never D14 (9.5) | D24, decision 87 | — (LL2-15, LL2-15b) | no |
 | O-34 | Race between the active-administrator check and the unblock event | **Decided**: one transaction, scope lock then `FOR SHARE` on the user row (8.3) | D24, decision 88 | **PG-A13 … PG-A17** | no |
 | O-35 | Semantics of the XID sentinel | **Decided**: conservative fail-closed guard, not an exact detector (6.8) | D24, decision 89 | **PG-H7, PG-H8, PG-H13** | no |
+| O-36 | Mutual order of the hard refusals in gate check 4 and the hook contract | **Decided** (D29, decision 112): `extra_refusal` → `schedule_allows` → `class_slot` → account-wide windows; first applicable refusal decides; structured hook result (`outcome`, `reason`, `error_category`); hooks run by the register, read-only; `decide()` pure; categories `authentication`, `rate_limit`, `configuration` (5.1.1, 5.3) | D28, decision 111; D29 | D-1 … D-12, RG-13 | no |
+| O-37 | Zero-row gate update and zero-row finalisation | **Decided** (D29, decision 113): variant A — re-read in the same transaction; a proven recovery (`not_sent`/`unknown` with `interrupted`) is an expected interruption; any impossible state is `RequestRegisterInvariantError` (subclass of `RequestRegisterUnavailable`); an uncertain commit stays `RequestRegisterUnavailable`; a finish overtaken by recovery logs a warning and returns normally, no second attempt (5.2.1, rule 7) | D28, decisions 100, 110; D29 | RG-8 … RG-11 | no (run category of the invariant error decided by D30, decision 117: `internal_error`) |
+| O-38 | Exception classes for parameter, allowlist and sensitive-value failures | **Decided** (D29, decision 114): `RequestParameterError` with `RequestParameterNotAllowed`, `RequestParameterInvalid`, `SensitiveRequestParameter`, not subclasses of `ServiceValidationError`; run `internal_error`, never a record failure; only safe paths in messages and logs; `RequestRegisterConfigurationError` (`configuration`) for a missing policy or unknown scope (5.1.2, 5.5). Base class `Exception`, not `ValueError` (D30, decision 118); the configuration error outside the `RequestRegisterUnavailable` hierarchy, distinct from a hook's `configuration` refusal (D30, decision 119); redaction failure → fixed `error_summary_redaction_failed` (D30, decision 120) | D28, decision 110; D29; D30 | RG-7, RG-12, RG-14, RG-15; IC-3, IC-4 (WP6) | no |
+| O-39 | Applicability of the read timeout of 30 s | **Open** (new, D28): whether decision 105 changes the existing LL2 default (`read_timeout_seconds = 60.0`), applies to the Space-Track client, and also changes the pool and write timeouts that today equal the read timeout | D28, decision 105 | LL2-1, U-G1 (WP6) | **yes**, before WP6 |
+| O-40 | Importer lock timeout: setting name and value | **Open** (new, D28): a separate, independently configurable setting (decision 101); not derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`; no default assumed | D28, decision 101 | PG-G10 (WP6) | **yes**, before WP6 |
+| O-42 | WP8 and the generic parts of WP6 | **Open** (new, 2026-12-22): budget mechanism, deadline/watchdog, start-up checks and `commit_heartbeat` call sites are placed in WP6; with that placement WP8 depends on WP6 (section 1). Whether these generic parts move to a separate work package is not decided; no split is made in this document | D28, decision 108 | — | before WP8 |
+| O-45 | Final LL2 parameter allowlist mapping (9.3: request types, call sites, stored keys per type, value rules) | **Open** (new, 2026-12-22; WP6): the mapping of 9.3 is marked [Proposal] and is **not** a definitively approved decision; decision 57 is not changed by this entry. WP4 implements the proposed mapping provisionally in `LL2RequestPolicy`, unused by the importer. WP6 must review and record the mapping explicitly before the LL2 importer integration relies on it | 9.3; WP4 implementation report 2026-12-22 | — (WP6 specifies the tests) | before the WP6 importer integration |
+| O-44 | Retry validation in `plan`: error class and protection of R6 against concurrent retries | **Decided** (D31, decisions 121, 121a, 121b): R1–R6 before the insert, `RequestParameterInvalid`, no new class; L-prev `FOR NO KEY UPDATE` after the unlocked first read, R6 check after the lock, one transaction; 23505 on `uq_external_api_requests_retry_of` → `RequestRegisterInvariantError`; other database errors fail closed; no new constraint, no migration (5.4.1) | D31 | **RT-1 … RT-12, PG-L16 … PG-L19** | no; implemented with the owner's explicit permission and tested (2026-12-22, not committed; formal acceptance of WP4 pending) |
+| D32 | WP5 recovery specification (no O-point) | **Decided** (D32, decisions 122–129, 2026-12-22): recovery flow with one shared stale query builder; errors and exit codes 0/4/1 (`4` checked as free); lock timeout per scope, also for the backstop; reporting without request ids; fixed summaries; backstop only in `ingestion fail-stale`; missing link = integrity finding `missing_account_scope_link`, exit code 1; `interrupted` reserved for recovery and the backstop (7.1–7.3, 5.1.2, 5.2.1) | D32; design doc 17.27 | **PG-K2 … PG-K4, PG-K8, PG-K9, PG-L10 … PG-L12, PG-L20, PG-L21a … c, PG-G1b, PG-G4b, PG-G13, PG-C1 … PG-C5**; CLI-4 … CLI-7 (CLI-6a, CLI-6b), FS-1, RG-16; PG-C6 optional | no; WP5 implementation needs separate, explicit permission (not started) |
+| O-43 | Run category of `RequestRegisterInvariantError` | **Decided** (D30, decision 117): `internal_error`, summary `register_invariant_violation`; the class stays a subclass of `RequestRegisterUnavailable` (fail-closed safe stop); WP6 classifies it before the general `RequestRegisterUnavailable` mapping; run classification and register safety are separate aspects (5.1.2, 9.6) | D29, decision 113; D30 | RG-9 (WP4, hierarchy); IC-1 (WP6, run category) | no (mapping code in WP6) |
+| O-41 | Technique of the transaction budget | **Open** (new, D28): `W` is decided (decision 103); whether the mechanism is option 1 of 6.11.3 (client-side `before_cursor_execute` hook setting `statement_timeout` to the remaining budget) is not separately decided | D28, decisions 103, 107 | PG-G9 (WP6) | **yes**, before WP6 |
 
 **PostgreSQL proofs that must pass before the register and the LL2
-integration are accepted** (they are the first implementation step,
-WP1; none of them has been run): PG-L1 with negative control PG-L1n,
-PG-L2, PG-L3, PG-L4 (O-10); PG-L10, PG-L11, PG-L12 (O-4); PG-I4 (O-9);
-PG-K1, PG-K2, PG-K4, PG-K5 and PG-K6 (O-3, O-26); PG-H1 … PG-H12
-(O-27, in particular PG-H7, PG-H8 and PG-H13 for the sentinel);
-PG-H14, PG-H15 (O-30, O-31); PG-A13 … PG-A17 (O-34); PG-G1 …
-PG-G12 and the HTTP tests HT-1 … HT-5 (O-32); PG-R7b,
-PG-R7c, PG-R7d (O-11a); MIG-6d, MIG-6e (O-8a); PG-T2 and PG-T7
-(deferred trigger at commit and under `SET CONSTRAINTS`). If one of
-them fails, the affected design part is revised and presented again;
-no decision in this table replaces that evidence.
+integration are accepted** (none of them has been run): PG-L1 with
+negative control PG-L1n, PG-L2, PG-L3, PG-L4 (O-10); PG-L10, PG-L11,
+PG-L12 (O-4); PG-L15 with negative control PG-L15n (W1, O-10); PG-I4
+(O-9); PG-K1, PG-K2, PG-K4, PG-K5, PG-K6 and PG-K7 (O-3, O-26); PG-H1 … PG-H12 (O-27, in particular PG-H7, PG-H8 and PG-H13 for
+the sentinel); PG-H14, PG-H15 (O-30, O-31); PG-A13 … PG-A17 (O-34);
+PG-G1 … PG-G12 and the HTTP tests HT-1 … HT-5 (O-32); PG-R7b, PG-R7c,
+PG-R7d (O-11a); MIG-6d, MIG-6e (O-8a); PG-T2 and PG-T7 (deferred
+trigger at commit and under `SET CONSTRAINTS`). **They are not all part
+of WP1.** Section 1.1 assigns each to the work package that introduces
+the functionality it needs: WP1 proves PG-L15, PG-L15n, PG-L2, PG-K1,
+PG-K5, PG-K6, PG-K7, PG-H7, PG-H8, PG-H12 and PG-H13 (plus LL2-I11,
+CLI-1, CLI-2 and the regression suite, with zero skipped PostgreSQL
+tests, section 1.1); the others follow in WP2–WP8. If one of them fails,
+the affected design part is revised and presented again; no decision in
+this table replaces that evidence.
 
 Not decided here and not invented: the account identities behind the
 LL2 scopes; the real behaviour of PostgreSQL locks in this code base;
@@ -5186,13 +6852,38 @@ accordingly. A8 (schema route) is new. Text that refers to O1, O2a,
 O2b, the 24 GB threshold, PS1–PS10 or 10.8.13.10 describes the parked
 pilot and is no longer a condition.
 
+**Update 2026-12-22 (D28, decisions 97–111; design document 17.23).**
+Decided since: B5 (O-32d; O-32e in part: lock timeout 10 s per
+acquisition, `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, fail closed, no
+automatic gate retry, `RequestRegisterLockTimeout`; Q9 excluded; the
+importer lock timeout separate and still open, O-40); B4 in part (O-32b:
+190 s including the watchdog; connect 10 s and read 30 s, recorded by
+the owner under the labels O-32a and O-32c; the classification of an
+expired deadline, the watchdog technique and its scope (O-32i) stay
+open); B2 (a) (`W` = 150 s, initial operational value; technique
+O-41); B3 (O-32h: gaps accepted as a monitored risk). B2 (b), B1, B6,
+B7, B8, B9 and group C are unchanged. The rows below keep their
+original wording; this note and section 13 give the current status.
+
+**Update 2026-12-22 (D29, decisions 112–116; design document 17.24).**
+O-36, O-37 and O-38 are decided; WP4 still needs separate, explicit
+permission. *Update (D30, decisions 117–120; 17.25):* O-43 is decided
+(`internal_error`); the base class of the parameter errors, the position
+of the configuration error and the redaction fallback are decided.
+Where the rest of this D29 note names O-43 as open, that is the state
+before D30. New open points: O-42 (generic WP6 parts and WP8) and O-43
+(run category of an invariant error). Still open before WP6: O-32i,
+the classification of an expired deadline (O-32c), O-39, O-40, O-41,
+O-43 and the reading of `r` (6.11.4). The connect and read timeouts are
+coded O-32j and O-32k.
+
 **Terms used here** [Proposal; updated by 10.8.14]: the **pilot** is the technical
 measurement of phases 1 and 2 of 10.8.12.4 (originally WSL2 and the
 disposable environment of 10.8.2; now the disposable test container of
 10.8.14.3; logical results and indicative timings). The
 **definitive measurement** is phase 3 (production-like environment).
 "After the pilot" therefore means "after the pilot, and for capacity
-questions after phase 3". The WP1 PostgreSQL proofs of section 13 are
+questions after phase 3". The PostgreSQL proofs of section 13 (assigned per work package in section 1.1) are
 implementation tests, not part of the pilot.
 
 Markers: **[Existing]** fact from code or documents; **[Approved]**
@@ -5241,18 +6932,18 @@ provisionally and labelled, and investigated during the pilot.*
 
 | # | What has to be decided | Why before the pilot | Options and consequences | Kind |
 | --- | --- | --- | --- | --- |
-| A3 | Code basis of the pilot | the statements per row and the run-lock mode differ before and after WP1 (10.8.1, 10.8.3) [Existing]; WP1 requires approval of this design and of the start of phase 3.5.3 (design document 17.3, blockers 2 and 3) [Approved rule] | *Under 10.8.14* measurements wait for the SATCAT adapter and importer (D26 item 3), so option (b) is the course and option (a) is not part of the current scope (parked, not excluded for later). Original options: (a) pre-WP1 reference on the existing code: **only a technical reference measurement**; the code version (commit, export checksum) and the database version (`version()`, image digest) are recorded **before** it starts; results labelled "reference" and repeated after WP1; it gives **no** permission for WP1 or for any implementation of phase 3.5.3; (b) wait for WP1: representative code, but WP1 may start only after the separate explicit approval of this implementation design and of the start of phase 3.5.3 (design document 17.3) | practical condition; option (b) depends on the implementation approval |
-| A4 | SATCAT adapter spec and fingerprint used in the pilot (**Q2**; fingerprint: **Q11**, primary entry in 10.8.11) | without a spec the service skips the fingerprint and entity checks (F-M9), so the changed-row path would be measured too cheaply | *Under 10.8.14* the real adapter (WP8) is used (D26 item 3); option (a) is not part of the current scope. Q11 (the fingerprint v1 itself) stays open. Original options: (a) measurement-only spec reproducing §4 with the **proposed** fingerprint v1 (complete content), labelled, never an approval of v1; (b) wait for WP8 | architecture-related; provisional choice possible |
+| A3 | Code basis of the pilot. **Status: resolved by D26** (decision 95, item 3): the measurements wait for WP1 and the SATCAT adapter and importer, so the code basis is the code after WP8; option (a) is not part of the current scope | the statements per row and the run-lock mode differ before and after WP1 (10.8.1, 10.8.3) [Existing]; WP1 requires approval of this design and of the start of phase 3.5.3 (design document 17.3, blockers 2 and 3) [Approved rule] | *Under 10.8.14* measurements wait for the SATCAT adapter and importer (D26 item 3), so option (b) is the course and option (a) is not part of the current scope (parked, not excluded for later). Original options: (a) pre-WP1 reference on the existing code: **only a technical reference measurement**; the code version (commit, export checksum) and the database version (`version()`, image digest) are recorded **before** it starts; results labelled "reference" and repeated after WP1; it gives **no** permission for WP1 or for any implementation of phase 3.5.3; (b) wait for WP1: representative code, but WP1 may start only after the separate explicit approval of this implementation design and of the start of phase 3.5.3 (design document 17.3) | practical condition; option (b) depends on the implementation approval |
+| A4 | SATCAT adapter spec and fingerprint used in the pilot (**Q2**; fingerprint: **Q11**, primary entry in 10.8.11). **Status: the spec part is resolved by D26** (item 3: the real adapter of WP8; Q2 superseded); **Q11 (fingerprint v1) stays open** | without a spec the service skips the fingerprint and entity checks (F-M9), so the changed-row path would be measured too cheaply | *Under 10.8.14* the real adapter (WP8) is used (D26 item 3); option (a) is not part of the current scope. Q11 (the fingerprint v1 itself) stays open. Original options: (a) measurement-only spec reproducing §4 with the **proposed** fingerprint v1 (complete content), labelled, never an approval of v1; (b) wait for WP8 | architecture-related; provisional choice possible |
 | A5 | Scope of the pilot: scenarios, batch strategies, savepoint strategies to compare, and the *changed* modification of scenario C (**Q6**, primary entry in 10.8.11) | the harness and the data preparation depend on it | scenarios A, B, D1–D4 are possible now; D5 only after WP2 [Existing, 10.8.3]; batch strategies A–D of 10.8.5 (C only as a recorded duration while O-32f has no mechanism); savepoint strategies S0 and S1 of 10.8.12.3 as **measurement variants**, not as a choice of Q7; for the changed class: (i) lower `FILE`, labelled synthetic; (ii) a rename with synthetic values, labelled; (iii) no changed class in the pilot; (iv) wait for real data (group C). (i) and (ii) depend on Q11: if a future fingerprint excluded the modified field, the class would measure the `unchanged` path instead. **Synthetic changes** (i, ii) serve only to test storage and fingerprint behaviour; they are **no evidence** of how Space-Track records really change. **Real changes** are only those observed between successive genuine Space-Track responses (C1, C2) | practical; investigation choice |
 | A6 | When the thresholds of 10.8.9 are fixed (**Q5**) | 10.8.9 requires thresholds before the measurements that are assessed against them | (a) before the pilot: strict pre-registration; pilot results can feed the assessment; (b) after the pilot, before phase 3: the pilot results are then only orientation and not used for the decision. The thresholds can be stated as fractions of `W` while O-32f is open | methodological condition |
-| A7 | Phasing and the status of WSL2 results (remaining part of **Q1**) | the pilot must not be read as a capacity result | *Under 10.8.14:* phases 1 and 2 on the disposable test container; with `tmpfs`, commit and flush costs are not measured at all (10.8.14.4); phase 3 only if the results give cause (D26 item 5). Original options: (a) accept the phasing of 10.8.12.4 (WSL2 indicative, phase 3 definitive); (b) the owner declares another environment representative (explicitly, with its limits) | methodological condition |
+| A7 | Phasing and the status of WSL2 results (remaining part of **Q1**). **Status: phasing resolved by D26** (items 4 and 5); open: only an explicit statement that another environment is representative, if phase 3 is not run | the pilot must not be read as a capacity result | *Under 10.8.14:* phases 1 and 2 on the disposable test container; with `tmpfs`, commit and flush costs are not measured at all (10.8.14.4); phase 3 only if the results give cause (D26 item 5). Original options: (a) accept the phasing of 10.8.12.4 (WSL2 indicative, phase 3 definitive); (b) the owner declares another environment representative (explicitly, with its limits) | methodological condition |
 
 #### 13.1.2 Group B: decide after the pilot (and, for capacity, after phase 3)
 
 | # | Primary question | Evidence needed | Scenarios / tests | Criteria to fix beforehand | Decision possible only then |
 | --- | --- | --- | --- | --- | --- |
 | B1 | **O-19 = O-32g**: SATCAT storage batch strategy and value(s) | 10.8.10 items 1–7: per-row duration per outcome and its trend in a batch, maximum transaction and commit durations, total storage time, database load, peak memory, observed gaps | scenarios A, B, C, D1–D4 (D5 after WP2) over the grid of 10.8.8; capacity values from phase 3 | 10.8.9 thresholds (A6), `W` (B2) | choice of strategy A–D of 10.8.5 and of any value |
-| B2 | **O-32f**: transaction budget (maximum transaction duration): mechanism and `W` | statement, commit and Python-overshoot durations (10.8.6); PG-G9 (budget cancels at the remaining budget), PG-G11 (observed gap) | PG-G9, PG-G11; scenarios A–C for commit cost (phase 3) | the admissible maximum from 6.11.4, which depends on `D_h` (B4) and `L` (B5) | whether a budget exists (a new failure cause) and its value |
+| B2 | **O-32f**: transaction budget (maximum transaction duration): mechanism and `W`, decided in two parts (6.11.5). **(a) First operational value**, with the mechanism: decided explicitly by the owner **before WP6** (the start-up check of decision 93 refuses without `W`); independent of phase 3 and of the SATCAT measurements; labelled "initial operational value, not empirically supported". **(b) Definitive value**: after the measurements | (a) minimum basis: the chosen mechanism (6.11.6); the decided `D_h` (B4) and `L` (B5); the admissible maximum computed with the formula of 6.11.4 for the actual settings (`W ≤ 162 s` with the current defaults and `T = 1,800 s`); `L ≤ W`; a written statement of the consequence of a too small `W` (runs fail closed with `transaction_budget_exceeded`, no data loss, the run stays visible as failed) and of a too large one (bounded by rule 3 of 6.11.5); which importers it applies to (LL2 in WP6; Space-Track separately before WP8 acceptance). (b) statement, commit and Python-overshoot durations (10.8.6); PG-G9 (budget cancels at the remaining budget), PG-G11 (observed gap) | (a) none required beforehand; PG-G9 and PG-G11 in WP6 (D28, decision 107) check the mechanism and record the overshoot. (b) PG-G9, PG-G11; scenarios A–C (D26, steps 5 and 6); commit cost only from phase 3, if D26 item 5 applies | (a) the admissible maximum from 6.11.4, which depends on `D_h` (B4) and `L` (B5). (b) as (a), plus the thresholds of 10.8.9 (A6) | (a) mechanism and first value; re-assessed when `D_h`, `L` or `T` change, when PG-G9/PG-G11 show a relevant overshoot, when `transaction_budget_exceeded` occurs in operation, and at the latest at (b). (b) definitive value, by a new explicit decision. Whether a budget exists at all: under decision 93 "no hard bound" would require changing that decision |
 | B3 | **O-32h** and the start-up acceptance of the gap (O-32, decision 93): what to do with work that cannot be interrupted | decoding and validation times of the sample (S4, S5) as indicators; PG-G11; U-G1 | pilot phase 1/2 for indicators; phase 3 for values | the allowance `T/2 − B_bounded` (6.11.5) | accept with declared and monitored allowance, or refuse until bounded; **no guaranteed gap** while `P` and the commit are not bounded |
 | B4 | **O-32a, O-32b, O-32c**: header deadline mechanism, value, classification | HT-1 … HT-5 (watchdog interrupts every phase; no expiry after headers; retry rules unchanged) | HTTP tests, independent of the SATCAT pilot | — | mechanism (O-32a) after HT-1/2/4; value (O-32b) and confirmation (O-32c) can be decided in parallel, the value influences `W`'s admissible maximum |
 | B5 | **O-32d, O-32e** (including **Q9**, run creation): lock timeout `L`, where it applies, and the effect of a timeout | PG-G1, PG-G2, PG-G3, PG-G4, PG-G10, PG-G12; PG-L13, PG-L14 if accepted (10.8.12.1); how often legitimate waits occur (pilot contention variants) | PG tests; pilot variants with a concurrent run-creation attempt | which waits are acceptable as failures (a new failure cause) | value and scope of `L`, behaviour on timeout, message for run creation |
@@ -5309,42 +7000,72 @@ the design document).
 | Point | Requires first | Can run in parallel with | Remains dependent on |
 | --- | --- | --- | --- |
 | A1, A2, A8 | the SATCAT adapter and importer (steps 2 and 3 of 10.8.14.7) for the approval itself; the set-up can be designed earlier | A3–A7 | — |
-| A3 | under 10.8.14: WP1 (approvals of design document 17.3) | A4–A7 | — |
-| A4 (Q2, Q11 provisional) | under 10.8.14: WP8 | A3, A5–A7 | Q11 final: C1, C2 |
+| A3 | resolved by D26 (no further decision) | — | — |
+| A4 (spec part resolved by D26; Q2 superseded; Q11 open) | WP8 for the real adapter spec; Q11 provisional before WP8 | A5–A7 | Q11 final: C1, C2 |
 | A5 (Q6) | A4 | A6, A7 | C1 for a realistic changed class |
 | A6 (Q5) | — | A3–A5 | `W` (B2) for absolute thresholds |
-| A7 (Q1) | — | A3–A6 | B9 for phase 3 |
+| A7 (Q1, phasing resolved by D26) | — | A4–A6 | B9 for phase 3 |
 | B4 (O-32a/b/c) | — | everything in group A and the pilot | — |
-| B10 (proofs) | WP1 (approvals of 17.3) | the pilot | — |
+| B10 (proofs) | per work package (section 1.1); WP1 after the approvals of 17.3 | the pilot | — |
 | B7 (Q8) | pilot phase 1 | B4, B10 | C6 |
 | B6 (Q7) | B7, pilot | B5 | — |
-| B5 (O-32d/e, Q9) | PG-G tests; pilot contention variants | B4 | — |
-| B2 (O-32f) | B4 value, B5 value, phase 3 (B9) | — | — |
-| B1 (O-19 = O-32g) | A6, B2, phase 3 | B6, B8 | — |
+| B5 (O-32d/e, Q9) | PG-G tests; pilot contention variants (see the open point below the order) | B4 | — |
+| B2 (a) (O-32f, first operational value) | B4 value, B5 value; before WP6 | — | — |
+| B2 (b) (O-32f, definitive value) | B2 (a); the measurements of D26 (steps 5, 6); phase 3 only if D26 item 5 applies, otherwise an explicit statement under A7 | — | — |
+| B1 (O-19 = O-32g) | A6, B2 (b), phase 3 or an explicit statement under A7 | B6, B8 | — |
 | B8 | B1 evidence | — | — |
-| B3 (O-32h, gap acceptance) | B2, B4, B5 | — | C4 for future body sizes |
+| B3 (O-32h, gap acceptance) | B2, B4, B5 (see the open point below the order) | — | C4 for future body sizes |
 | C1–C6 | real data (operator action) | everything | — |
 
 Proposed order (updated for 10.8.14; the steps refer to 10.8.14.7):
 
 1. **Implementation, each part under its own approval** (steps 2 and
    3, implementation approval of 17.3, not a pilot approval): WP1 with
-   **B10**, then WP8 with the SATCAT adapter and importer. **B4** runs
-   in parallel.
+   its proofs (section 1.1), then WP2–WP8, each with the proofs of
+   section 1.1 (**B10**). **B4** runs in parallel. Before WP6:
+   **B2 (a)** (the start-up check of decision 93 refuses without
+   `D_h`, `L` and `W`); for B5 and B3 see the open points below.
 2. **Before measuring:** **A6** (thresholds), preferably before
    implementation ends; then **A1, A2, A8** (safety, storage, schema
-   route; step 4) and **A3, A4, A5, A7** (basis and scope).
+   route; step 4) and **A5** and the remaining part of **A7** (scope;
+   A3 and the spec part of A4 are resolved by D26).
 3. **The pilot, phases 1 and 2** (step 5).
 4. **After phase 1:** **B7**, and only then **B6**.
 5. **Assessment** (step 6). Only if the results give cause: **B9** and
-   phase 3 (step 7). Then **B5 → B2 → B1 → B8 → B3**. Without phase 3,
-   B1, B2 and B3 can be closed on capacity grounds only if the owner
-   explicitly declares another environment representative (A7, B9).
+   phase 3 (step 7). Then **B2 (b) → B1 → B8 → B3**. Without phase 3, B1, B2 (b) and B3 can be
+   closed on capacity grounds only if the owner explicitly declares
+   another environment representative (A7, B9). B2 (a) never depends on
+   phase 3.
 6. **Group C** whenever real data becomes available, followed by a
    review of A5/Q6 and Q11.
 
 C1, C2 and Q11 stay open until enough real data exists; synthetic
 pilot data does not close them.
+
+**Open points for the owner (not settled in this round):**
+
+* *B5 (O-32d/e).* Decision 93 also needs `L` (and `D_h`) before WP6,
+  and section 14 places the register's lock timeout in WP4. B5 still
+  lists the "pilot contention variants" as a prerequisite, and under
+  D26 those exist only after WP8. Whether B5, like B2, gets a first
+  operational value before WP4 that is independent of those variants
+  is an owner decision. Until it is taken, B5 blocks WP4 and WP6.
+  *Resolved (D28, decision 97):* `L` = 10 s, independent of the
+  contention variants; B5 no longer blocks WP4. Still open from B5:
+  the importer lock timeout (decision 101, O-40) and Q9 (run creation),
+  both before WP6.
+* *B3 (O-32h).* The start-up acceptance of 6.11.5 (decision 93) has to
+  know, before WP6, whether an unbounded `P` is accepted with a declared
+  and monitored allowance or refused until bounded. B3 is ordered after
+  phase 3. Whether a first choice for LL2 is made before WP6, and the
+  definitive one for SATCAT later, is an owner decision. *Resolved
+  (D28, decision 106):* accepted as a monitored operational risk.
+* *Before WP4 implementation* (from D28): O-36 (order within gate step
+  4), O-37 (zero-row cases), O-38 (exception class for parameter
+  failures). *Resolved (D29, decisions 112–114).* *Before WP6:* O-32i,
+  O-39, O-40, O-41, the confirmation of O-32c, the reading of `r`
+  (6.11.4) and Q9; *added 2026-12-22:* O-45 (final LL2 allowlist
+  mapping, before the WP6 importer integration). *Before WP8:* O-42.
 
 *Historical:* the earlier order started with **A1 → A2** for the
 separate pilot environment of 10.8.13. That pilot is parked (10.8.14).
@@ -5355,14 +7076,16 @@ separate pilot environment of 10.8.13. That pilot is parked (10.8.14).
 | --- | --- |
 | Q3 (per-row savepoint) | analysed (10.8.12.3); the remaining choice is Q7 (B6) |
 | Q4 (wait through the source row) | answered from the code (10.8.12.1); only the proofs remain (B5) |
-| Q1 (WSL2 as measuring machine) | investigated (10.8.12.4); remaining: A7 and B9 |
+| Q1 (WSL2 as measuring machine) | resolved in part by D26 (decision 95, items 4 and 5); remaining: what "production-like" means (B9) and an explicit representativeness statement if phase 3 is not run (A7) |
+| Q2 (measurement-only adapter spec before WP8) | superseded by D26 (decision 95, item 3); Q11 stays open separately |
+| A3 (code basis of the measurements) | resolved by D26 (decision 95, item 3): the code after WP8 |
 | O-1 (setting name), O-7 (syntax), O-25, O-29 (column and mechanism) | not separate decisions: approved together with this design |
 | V2 | accepted under D4 [Approved]. Cookie name, failed-login response, lockout policy and the logout method remain unconfirmed in the documentation (design document 8, 15.2), but the approved design does not depend on them (no cookie name, success only on `whoami`, one login per run, no automatic retry, a failed logout ends nothing, unrecognised outcomes classified by decision 85); no design question remains open |
 | V4 for `satcat` | confirmed by the sample (16.11) |
 | "1,000 rows per commit" (O-19), "100 rows per batch" (O-32g) | withdrawn as values (10.7); neither is a proposal or a decision |
 
-Kept deliberately open: O-19 = O-32g; O-32a … O-32f and O-32h; Q2 and
-Q5–Q11; the PostgreSQL proofs; group C. No point of this subsection is
+Kept deliberately open: O-19 = O-32g; O-32a … O-32f (O-32f in two
+parts, 6.11.5) and O-32h; Q5–Q11; the PostgreSQL proofs; group C. No point of this subsection is
 a decision of the owner.
 
 ---
@@ -5371,25 +7094,29 @@ a decision of the owner.
 
 | File | Change | Kind |
 | --- | --- | --- |
-| `backend/app/services/ingestion_service.py` | `_lock_import_run`: `with_for_update(key_share=True)`; `_db_now`; `started_at`, `heartbeat_at` and `completed_at` from `clock_timestamp()` with monotone rules (decision 78); `create_data_source(..., account_scope_key)`; per-run `fail_stale_import_run` with scope lock, `FOR NO KEY UPDATE SKIP LOCKED`, the shared stale predicate and request recovery | WP1, WP3, WP5 |
-| `backend/app/config.py` | `ingestion_stale_after_minutes` (`INGESTION_STALE_AFTER_MINUTES`, default 30) | WP1 |
+| `backend/app/services/ingestion_service.py` | WP1: `_lock_import_run`: `with_for_update(key_share=True)`; `_db_now`; `started_at`, `heartbeat_at` and `completed_at` from `clock_timestamp()` with monotone rules (decision 78), including `_mark_failed`; stale cutoff and the re-check after the run locks in SQL on the database clock, `coalesce(heartbeat_at, started_at)` kept until WP5; removal of the `retrieved_at < run.started_at` validation in `register_payload` (D27, decision 96, 6.7), no other validation changed; `commit_heartbeat(db, run_id, registry=None)` with the XID sentinel and `HeartbeatBoundaryError` (6.8, decisions 79, 89; not called by an importer in WP1). WP3: `create_data_source(..., account_scope_key)`. WP5: per-run `fail_stale_import_run` with scope lock, `FOR NO KEY UPDATE SKIP LOCKED`, the shared stale predicate (decision 68) and request recovery; per D32 (decisions 122, 126): one shared stale query builder used by the candidate query and by `find_stale_import_runs` (kept, read-only, no `coalesce`), the re-check in SQL with `stale_run_predicate` after both locks, `_mark_failed` with an optional `current` (the same `now`), the summaries of decision 126; module docstring updated | WP1, WP3, WP5 |
+| `backend/app/config.py` | WP1: `ingestion_stale_after_minutes` (`INGESTION_STALE_AFTER_MINUTES`, default 30). WP4: the request-governance lock timeout `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default 10, seconds, strictly positive integer parsed with the existing `_parse_positive_int` (D28, decision 97; 6.11.2). WP6: the importer lock-timeout setting (decision 101; name and value open, O-40) and `W` = 150 s (decision 103; configuration name not decided) | WP1, WP4, WP6 |
 | `backend/app/models/external_api.py` (new) | six models, DDL events, ORM immutability events | WP2 |
 | `backend/app/models/__init__.py` | import the new module | WP2 |
 | `backend/app/models/ingestion.py` | add the new functions to `DROP_FUNCTIONS_SQL` (or a separate drop list in the new module) | WP2 |
 | `backend/alembic/versions/<new>_add_external_api_register.py` (new) | migration of section 11 | WP2 |
-| `backend/app/ingestion/requests/*` (new) | register, gate, decision, policies, recovery; `SET LOCAL lock_timeout` in every register, recovery and unblock transaction, `RequestRegisterLockTimeout` (`55P03`), transaction budget hook if O-32f is decided (6.11.2, 6.11.3) | WP4, WP5 |
-| `backend/app/ingestion/sources/launch_library_2/client.py` | register hooks, request types, new error classes (`LL2ImportRunNotRunningError`), streamed body reads with `response_body_status`, heartbeat hooks `before_attempt` / `on_body_progress`; header deadline watchdog and `header_deadline_exceeded` classification (6.11.1, O-32a … O-32c) | WP6 |
-| `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; `commit_heartbeat` with the boundary check; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); start-up checks for the PostgreSQL version and the heartbeat margin, runtime gap warning (6.10, decisions 90, 91); `throttle_status` decision logic (9.5, decision 87); new heartbeat points at safe boundaries (before data transactions, reconciliation reads and completion) and the refined start-up acceptance (6.11.3, 6.11.5, decision 93) | WP6 |
+| `backend/app/ingestion/requests/*` (new) | WP4: register, gate, pure decision function, the generic `RequestPolicy` contract with structured hook results and the hook order (5.1.1) and `LL2RequestPolicy`, the `ScopeRequestPolicy` in-code registry with the LL2 entries, `liveness.stale_run_predicate` (gate only), the transaction-local lock timeout via `set_config('lock_timeout', …, true)` from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS` in every register transaction, the error classes of 5.1.2 (`RequestRegisterLockTimeout`, `RequestRegisterInvariantError`, `RequestRegisterConfigurationError`, `RequestParameterError` and its subclasses), zero-row handling (rule 7 of 5.2.1), the safe stop and the redaction fallback `error_summary_redaction_failed` (D28, decisions 97, 108–111; D29, decisions 112–116; D30, decisions 117–120). Follow-up (D31, decisions 121, 121a, 121b; implemented with the owner's explicit permission): retry validation R1–R6 in `plan` with L-prev and the R6 check after the lock, `RequestParameterInvalid`, and 23505 on `uq_external_api_requests_retry_of` → `RequestRegisterInvariantError` (5.4.1); no schema change. WP5: recovery and backstop with the same lock timeout. Not in WP4: the transaction-budget hook (WP6, decision 107) (6.11.2, 6.11.3) | WP4, WP5 |
+| `backend/app/ingestion/sources/launch_library_2/client.py` | register hooks, request types, new error classes (`LL2ImportRunNotRunningError`), streamed body reads with `response_body_status`, heartbeat hooks `before_attempt` / `on_body_progress`; HTTP deadline of 190 s including the watchdog (decision 102; scope O-32i), connect timeout 10 s (decision 104, O-32j); the read timeout of 30 s (decision 105, O-32k) only **if and as far as O-39 decides that it applies to LL2**: until then the LL2 default stays 60 s (`LL2_READ_TIMEOUT_SECONDS`), and pool and write follow it as today; `header_deadline_exceeded` classification (6.11.1, O-32c to confirm) | WP6 |
+| `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; calls of `commit_heartbeat` (the function itself is WP1) at `before_attempt`, `on_body_progress` and `on_wait`; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); start-up checks for the PostgreSQL version and the heartbeat margin, runtime gap warning (6.10, decisions 90, 91); `throttle_status` decision logic (9.5, decision 87); new heartbeat points at safe boundaries (before data transactions, reconciliation reads and completion) and the refined start-up acceptance (6.11.3, 6.11.5, decision 93); the transaction-budget mechanism with `W` = 150 s and PG-G9 (decisions 103, 107); the importer lock timeout (decision 101) | WP6 |
 | `backend/app/ingestion/sources/launch_library_2/config.py` | `ACCOUNT_SCOPE_KEYS` | WP3 |
-| `backend/app/ingestion/sources/launch_library_2/commands.py` | pass the scope key; `fail_stale_command` loop and backstop | WP3, WP5 |
-| `backend/app/ingestion/sources/space_track/*` (new) | client, policy, SATCAT, importer, commands, adapter | WP7, WP8 |
-| `backend/app/cli.py` | Space-Track commands; `spacetrack-auth-unblock --admin-email --reason` (one transaction, scope lock then `FOR SHARE` on the user row, decision 88); `--stale-after-minutes` removed and the docstring example updated (decision 67) | WP5, WP7, WP8 |
+| `backend/app/ingestion/sources/launch_library_2/commands.py` | WP1: `fail_stale_command` takes the threshold from `get_settings()` (decision 67) instead of an argument; WP3: pass the scope key; WP5: `fail_stale_command` loop and backstop; per D32 (decisions 123, 125, 127, 128): per-transaction commit, the three states committed / outcome uncertain / not executed, stop on any non-`55P03` error, reporting in two sections, integrity findings, exit codes `0`/`4`/`1` (new constant for `4`, for example `EXIT_INCOMPLETE` [Proposal: name]) | WP1, WP3, WP5 |
+| `backend/app/ingestion/requests/recovery.py` (new), `backend/app/ingestion/requests/register.py`, `backend/app/ingestion/requests/liveness.py` | WP5 (D32): `recovery.py` with the per-run request recovery, the backstop, `timed_out_scopes` and the step hooks (decisions 122, 124, 127, 129); `register.py`: refusal of a caller-supplied `interrupted` in `mark_not_sent`, `finish_completed` and `finish_transport_error` before any database access (decision 129); `liveness.py`: docstring (used by the gate and recovery) | WP5 |
+| `backend/app/ingestion/sources/space_track/*` (new) | client, `SpaceTrackRequestPolicy` and the `ScopeRequestPolicy` of `spacetrack` (WP8), the authentication content of `extra_refusal` (WP7), SATCAT, importer, commands, adapter (D28, decision 109) | WP7, WP8 |
+| `backend/app/cli.py` | Space-Track commands; `spacetrack-auth-unblock --admin-email --reason` (one transaction, scope lock then `FOR SHARE` on the user row, decision 88); `--stale-after-minutes` removed and the docstring example updated (decision 67, WP1); WP5 (D32, decision 123): the docstring names the exit codes of `ingestion fail-stale`, and the output stream for exit code `4` is defined (today only code `1` goes to stderr) [Proposal: stream] | WP1, WP5, WP7, WP8 |
 | `backend/tests/conftest.py` | exclude the six new tables from SQLite | WP9 |
-| `backend/tests/ingestion_support.py` | seed scopes in `pg` | WP3 |
-| `backend/tests/ll2_fake.py`, LL2 and ingestion tests | setup (register fake, scope key); rewritten heartbeat and stale assertions that relied on an injected application clock (section 6.7); the new tests of section 12 | WP9 |
+| `backend/tests/ingestion_support.py` | WP1: a helper that prepares runs with database-relative timestamps (6.7); WP3: seed scopes in `pg` | WP1, WP3 |
+| `backend/tests/ll2_fake.py`, LL2 and ingestion tests | WP1: rewritten heartbeat and stale assertions that relied on an injected application clock, `test_retrieved_at_is_set_by_the_service` rewritten as PG-K7 (section 6.7), and the WP1 tests of section 1.1, including PG-L15/PG-L15n; later: setup (register fake, scope key) and the new tests of section 12, each with the work package that introduces the functionality (section 1.1); WP9: completion of the matrix | WP1, WP3–WP9 |
+| `backend/tests/` (WP5 tests, D32) | the WP5 tests of 1.1 (6.6, 6.11.7, 12.2.2, 12.3, 12.6), for example in new files for recovery concurrency and the `fail-stale` command, with the support helpers they need (stale runs relative to the database clock, a run without a link in the disposable test schema for CLI-7); rewrites of `test_fail_stale`, `test_stale_running_runs_are_detected_and_failed` and `test_stale_handling_skips_a_run_that_is_registering` [Proposal: file names] | WP5 |
 | `docs/data-model.md`, `docs/ll2-ingestion-design.md` | describe the new tables and the LL2 registration | WP9 |
 
-Configuration: `INGESTION_STALE_AFTER_MINUTES` (decision 67) and the
+Configuration: `INGESTION_STALE_AFTER_MINUTES` (decision 67),
+`INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS` (default 10, decision 97), the
+importer lock-timeout setting (decision 101; name and value open), and the
 Space-Track credentials (`SPACETRACK_IDENTITY`, `SPACETRACK_PASSWORD`,
 design document §8). No new dependency is needed (`httpx`, `psycopg`,
 SQLAlchemy and Alembic are present).
@@ -5417,6 +7144,12 @@ SQLAlchemy and Alembic are present).
 | Throttle request of an ended run, atomic unblock, XID sentinel, PostgreSQL 13, start-up margin | §7.1, §7.2 item 9, §8.1; D24; decisions 87–91 (17.14) |
 | Bounded heartbeat gap: header deadline, scope-lock timeout, bounded database phases, start-up acceptance | §7.1 "Run timestamps and heartbeats"; D25; decisions 92–94 (17.15) |
 | Phased SATCAT test and measurement approach (option C, with option B as basis); O2b pilot parked | D26, decision 95 (17.1, 17.20); worked out in 10.8.14 |
+| Removal of the `retrieved_at < run.started_at` validation (WP1) | D27, decision 96 (17.1, 17.22); worked out in 6.7 and 1.1 |
+| Request-governance lock timeout, `DEFER` versus retries, own-run check, finish failures, importer lock timeout, HTTP deadline and timeouts, `W`, heartbeat gaps, WP4 boundaries | D28, decisions 97–111 (17.1, 17.23); worked out in 1, 1.1, 5.1–5.3, 6.5, 6.11, 7.1, 8.3, 13, 14 |
+| Hook order and contract, zero-row updates and invariant error, parameter and configuration error classes, safe stop, `ScopeRequestPolicy` registry | D29, decisions 112–116 (17.1, 17.24); worked out in 1, 1.1, 5.1–5.5, 6.6, 6.11, 10.1, 12.2, 13, 14 |
+| Run category of the invariant error, base class of the parameter errors, configuration error outside the unavailable hierarchy, redaction fallback | D30, decisions 117–120 (17.1, 17.25); worked out in 1, 5.1.1, 5.1.2, 5.2.1, 5.5, 6.11.2, 9.4, 9.6, 12.2.2, 13, 14 |
+| Retry validation R1–R6 in `plan`, L-prev and the R6 check after the lock, mapping of the retry unique violation | D31, decisions 121, 121a, 121b (17.1, 17.26); worked out in 3.4, 5.1.2, 5.2, 5.4.1, 6.1, 6.2, 6.6, 12.2.3, 13 |
+| WP5 recovery specification: flow with one shared stale query builder, errors and exit codes, lock timeout per scope (also backstop), reporting, summaries, backstop placement, missing scope link, reserved category `interrupted` | D32, decisions 122–129 (17.1, 17.27); worked out in 1, 1.1, 5.1, 5.1.2, 5.2, 5.2.1, 6.4, 6.6, 6.11.2, 6.11.7, 7.1–7.3, 12.2.2, 12.3, 12.6, 13, 14 |
 | Risks | §14 |
 
 ---
@@ -5440,3 +7173,12 @@ SQLAlchemy and Alembic are present).
 | 2026-12-22 | Test and measurement approach simplified after a read-only investigation of the existing PostgreSQL test infrastructure (HEAD `79b3ac9`; documentation only, nothing run, no database, container, test or API action). The owner chose option C, a phased approach with the existing test infrastructure (option B) as basis. New section 10.8.14 covers: the direction (14.1); why the O2b pilot is parked (14.2); the current protection of the test helper versus additional conditions for SATCAT measurements (14.3); correctness versus performance and what `tmpfs` can and cannot deliver (14.4); schema build and the `alembic/env.py` finding (14.5, new open point A8); open decisions (14.6); the phased follow-up in seven steps (14.7). Section 10.8.13 is marked parked, not executed and replaced by C/B; the 24 GB threshold, PS1–PS10, P1–P8 and the approval scope of 10.8.13.10 are no longer conditions; 10.8.13.1 and 10.8.13.7 stay valid. Notes added to 10.8.2 and 10.8.12.4. In 13.1: update note and terms, approval boundaries, A1, A2, A3, A4 and A7 updated, A8 added, B9, dependencies and order updated. No approved decision changed, no decision number assigned; O-19 = O-32g, O-32a … O-32h, Q7, Q8 and a bulk path stay open; no batch size, budget or heartbeat bound introduced. |
 | 2026-12-22 | Decision D26 (decision 95; first recorded under the identification "D95", corrected in the next row) recorded formally (documentation only, nothing run; no database, container, test or API action): the approved direction of 10.8.14 (option C, with option B as basis) becomes D26 (decision 95) with eight items, identical in wording to design document 17.1 and 17.20. 10.8.14 heading, status and 10.8.14.1 rewritten as the decision text with its decision boundaries. References updated in the status line, 10.8.2, 10.8.12.4, the parked notice of 10.8.13, 10.8.14.3, 10.8.14.4, 10.8.14.7, section 13, 13.1 (update note, A2, A3, A4, A7, A8) and section 15. The earlier row of this table, which says that no decision number was assigned, describes the state before D26. No existing decision number or decision changed. D26 closes no open point: O-19 = O-32g, O-32f, O-32h, O-32a/b/c, O-32d/e, Q7, Q8 and a bulk path stay open; no batch size of 100 or 1,000 rows. |
 | 2026-12-22 | Numbering of the test and measurement decision corrected (documentation only, nothing run): the identification "D95" is replaced by decision group **D26** with chronological decision number **95**, in both documents. D26 is the next decision group after D25, decision 95 the next decision after 94. Content, eight items, decision boundaries and status unchanged; no other decision number changed. |
+| 2026-12-22 | Documentation round after the read-only analysis of the open points (documentation only, nothing run; no decision). New section 1.1: the scope of WP1 (W1–W5), the tests that prove it directly, the regression suite, the tests that are only executable later with their work package, and the completion criteria; WP1 neither approved nor started. Sections 1, 12.6 (LL2-I3), 13 (proof paragraph; O-32f row) and 14 (ingestion service, LL2 importer and commands, CLI, tests) aligned with it: `commit_heartbeat` is provided in WP1 and called only from WP6; the central threshold, including the CLI change, and the rewrites of section 6.7 are WP1; PG-L1/L1n move to WP3. O-32f split into (a) a first operational value before WP6 and (b) a definitive value after the measurements (6.11.5, 13.1.2 B2, 13.1.4, order, 10.8.14.6); decision 93 unchanged and fail-closed. Open owner points recorded for B5 and B3. Status corrections caused by D26: A3 resolved, Q2 superseded, Q1 resolved in part; Q11 kept open (10.8.11, 13.1.1, 13.1.4, 13.1.5, phase table of 10.8.12.4, terms of 13.1). D26 and every decision number unchanged; O-19 = O-32g and all performance decisions stay open. |
+| 2026-12-22 | Final documentation correction of WP1 after the independent WP1 final review (HEAD `a989741`; documentation only, nothing run; no code, test, database, container or API action). B1: the owner decided that the validation `retrieved_at < run.started_at` in `register_payload` is removed (no alternative comparison between application and database clock; `retrieved_at` stays the provenance time; no other validation changed); recorded in 6.7 (new bullet and three rows of the test-consequence table), 1.1 (W2, W5, PG-K7, regression note), 2.8 (F11), 6.6 (PG-K7), 13 (O-26) and design document 17.22, without a decision number. B2: new lock-compatibility proof PG-L15 with negative control PG-L15n in WP1 (6.6, 1.1; O-10 row). B3: completion criteria of 1.1 require that every proof has run, zero skipped PostgreSQL tests and reported counts. B4: work-package split at the start of 6.8, hook table and `on_wait` marked WP6, WP6 row of section 1 names the `commit_heartbeat` calls. B5: `commit_heartbeat(db, run_id, registry=None)` in 6.8. B6: W2 and 6.7 state that the re-check of `fail_stale_import_runs` and `_mark_failed` use the database clock and that `coalesce(heartbeat_at, started_at)` stays until WP5. B7: 6.5 assigns the removal of `coalesce` to WP5. Sections 13 (proof list, intro), 14 and 15 aligned. D26 (decision 95) and all earlier decisions unchanged; WP1 neither approved nor started. |
+| 2026-12-22 | The owner's decision on B1 (removal of the `retrieved_at < run.started_at` validation), recorded in the previous row without a decision number, formalised as decision group **D27** with chronological decision number **96** (documentation only, nothing run; no code, test, database, container or API action). Its content is unchanged; the decision text is identical in 6.7 and design document 17.22, and D27 is added to the register of design document 17.1. References to D27 in 1.1 (W2, W5, PG-K7, regression note), 2.8 (F11), 6.6 (PG-K7), 6.7, 13 (intro, O-26), 14 and 15. D26 (decision 95) and all earlier decisions unchanged; WP1 neither approved nor started. |
+| 2026-12-22 | Decision group **D28** (decisions 97–111, design document 17.23) recorded after the two read-only WP4 design reviews (documentation only; no code, test, configuration, migration, database, container or API action; WP4 not started). Status update at the top (WP1–WP3 accepted according to the owner). Section 1: WP4–WP8 rows, no production caller before WP5. Section 1.1: timeout placement; test assignment (PG-K2/PG-K3 to WP5; PG-R12 … PG-R14 to WP4; PG-R10, PG-R11 to WP8; PG-G9 and the `57014` part of PG-G3 to WP6). 5.1: generic `RequestPolicy` contract with neutral hooks, `LL2RequestPolicy`, scope-wide `ScopeRequestPolicy`, `RequestRegisterLockTimeout`, `liveness.py` in WP4 for the gate only. 5.2: uncertain commit outcomes; new 5.2.1 (fail-closed failure semantics, `DEFER` is not a retry, own-run check in the gate only, no second finish attempt, safe stop after `RequestRegisterUnavailable`, session state). 5.3: lock timeout, fixed order of checks, strict window bound, `c ≥ N` defers, `until = t_(c−N+1) + w`, scope-wide windows. 6.5: WP4/WP5 division and the guarantees before and after WP5. 6.11: decided values (`L` = 10 s per acquisition, `D_h` = 190 s including the watchdog, `W` = 150 s, connect 10 s, read 30 s, O-32h accepted), separate importer lock timeout, recomputed bounds, status of O-32a … O-32h, test placement. 7.1, 8.3: the register lock timeout in recovery and unblock. 10.8.14.6, 13, 13.1, 14, 15 updated. Recorded as open, not decided: O-32i (scope of the watchdog: until headers or whole call), O-36 (order within gate step 4), O-37 (zero-row cases), O-38 (exception class for parameter failures), O-39 (applicability of the read timeout, including the existing LL2 default of 60 s), O-40 (importer lock-timeout name and value), O-41 (technique of the transaction budget), the classification of an expired deadline (this document's O-32c), Q9. Label differences recorded: the owner's O-32a (connect timeout) and O-32c (read timeout) differ from this document's O-32a (deadline mechanism) and O-32c (classification). Earlier decisions D1–D27 unchanged. |
+| 2026-12-22 | Decision group **D29** (decisions 112–116, design document 17.24) after the further read-only WP4 design review (documentation and test specification only; no code, test, configuration, migration, database, container or API action; WP4 not started). Status update at the top. Section 1: WP4 row; WP8 depends on WP5 (decision 108) and, with the present placement, on WP6 (O-42). Section 1.1: WP4/WP5/WP6 test assignment (RG-1 … RG-13, D-1 … D-12, PG-L3n, PG-L4n, PG-L9r, PG-U7, PG-U8; PG-G1, PG-G3 and PG-G4 split into a/b/c). 5.1: `set_config` instead of `SET LOCAL … = :param`; new 5.1.1 (policy contract, structured hook results, read-only hooks, order `extra_refusal` → `schedule_allows` → `class_slot` → windows, `ScopeRequestPolicy` registry, `N ≥ 1`, `w > 0`) and 5.1.2 (error classes and run classification). 5.2, 5.2.1: zero-row updates (rule 7), `RequestRegisterInvariantError`, safe stop decided, four situations. 5.3: SQL sketch, step/check numbering, `DEFER` wait `until − now` on the database clock. 5.5: parameter errors as programming errors (O-38). 6.6: PG-L4 revised, PG-L3n, PG-L4n, L6n merged into PG-L5, L7n as precondition of PG-L7, PG-L9r optional, PG-U7, PG-U8. 6.11: codes O-32j/O-32k; lock-timeout unit and validation; PG-G1/G3/G4 split. 7.1, 8.3: `set_config`. 10.1: windows in `ScopeRequestPolicy`. 12.2.1, 12.2.2 new. 13: O-36 … O-38 decided, O-32j, O-32k, O-42, O-43 new. 13.1, 14, 15 updated. Left open: O-32i, O-32c (classification), O-39, O-40, O-41, the reading of `r`, O-42, O-43, O-19/O-32g, Q7, Q8, Q9, group C. Earlier decisions D1–D28 unchanged. |
+| 2026-12-22 | Decision group **D30** (decisions 117–120, design document 17.25), closing the WP4 design phase (documentation and test specification only; no code, test, configuration, migration, database, container or API action; WP4 not started). Status update at the top. Section 1: WP4 row. 1.1: RG-1 … RG-15 in WP4; IC-1 … IC-4 in WP6. 5.1.1: hook `configuration` refusal versus a missing policy. 5.1.2: `RequestRegisterInvariantError` → `internal_error`, classified before the general `RequestRegisterUnavailable` mapping (decision 117); run classification and register safety separate; `RequestParameterError` derives from `Exception`, not `ValueError` (decision 118); `RequestRegisterConfigurationError` outside the `RequestRegisterUnavailable` hierarchy (decision 119); redaction fallback `error_summary_redaction_failed` (decision 120). 5.2.1, 5.5, 6.11.2, 9.4, 9.6: aligned. 12.2.2: RG-7, RG-9, RG-12 sharpened; RG-14, RG-15 and IC-1 … IC-4 new. 13: O-38 updated, O-43 decided; 13.1, 14, 15 updated. Still open: O-32i, O-32c (classification), O-39, O-40, O-41, O-42, the reading of `r`, O-19/O-32g, O-32f (b), Q7, Q8, Q9, group C. Earlier decisions D1–D29 unchanged. |
+| 2026-12-22 | Decision group **D31** (decisions 121, 121a and 121b, design document 17.26) after the WP4 implementation (documentation and test specification only; no code, test, configuration, migration, database, container or API action). Records that the implemented WP4 left the retry rules of 3.4 to the insert guard, contrary to decision 83. Added: status update (1); test assignment of RT-1 … RT-12 and PG-L16 … PG-L19 (1.1); D31 notes in 3.4; `RequestParameterInvalid` for R1–R6, the retry unique violation as `RequestRegisterInvariantError` and the rule that database errors are never translated into parameter errors (5.1.2); the planning row of 5.2; new 5.4.1 (rules R1–R6, order and transaction boundaries with the R6 check after the lock, lock mode, behaviour of A and B including A's rollback, backstop and error mapping, deadlock argument); L-prev in 6.1 and 6.2; PG-L16, PG-L16r, PG-L16t, PG-L17, PG-L18, PG-L19 in 6.6; new 12.2.3 (RT-1 … RT-12); O-44 decided (13); 14; 15. No new constraint, no migration. D29 (112–116) and D30 (117–120) unchanged. The retry validation is not implemented and needs separate permission. |
+| 2026-12-22 | WP4 documentation completion after the read-only WP4 completion check (documentation only; no code, test, configuration, migration, database, container or API action): PG-L16 describes both pause points (`plan:after_lock`, `plan:after_insert`), PG-L16r refers to variant (b) and its rollback through the test hook, PG-L16t names `plan:after_lock` (6.6); status markers updated for the implemented and tested WP4 and D31 (status line, D31 status update and a new status update in 1; 1.1; 5.4.1; PG-L4 detail; 6.11.7; 12.2.1–12.2.3; O-44; 14; full suite 2756 passed, 0 failed, 0 errors, 0 skipped with PostgreSQL); new open point O-45, final LL2 allowlist mapping before the WP6 importer integration (9.3, 13, 13.1). No decision changed; formal acceptance of WP4 pending. |
+| 2026-12-22 | Decision group **D32** (decisions 122–129, design document 17.27) after the two read-only WP5 design reviews (documentation and test specification only; no code, test, configuration, migration, database, container, API or Git action; the WP5 implementation is not started and not accepted). Status line and a new status update in 1 (WP1–WP4 formally accepted according to the owner; WP5 design approved). Section 1: WP5 row. 1.1 (3): new WP5 row (PG-K8, PG-K9, PG-L20, PG-L21a–c, PG-G13, PG-C1–C5, FS-1, CLI-4–CLI-7 with CLI-6a/CLI-6b, RG-16 mandatory; PG-C6 optional). 5.1: `register.py`, `recovery.py`, `liveness.py`. 5.1.2: `RequestParameterInvalid` row and the reserved category `interrupted`. 5.2: recovery summaries. 5.2.1 rule 7: addition on the reserved category (decision 113 unchanged). 6.4: new scenarios. 6.6: PG-K8, PG-K9, PG-L20, PG-L21a–c and the detailed setup of PG-K2, PG-K3 and PG-L21. 6.11.2: recovery row refined (decisions 123, 124). 6.11.7: PG-G1b and PG-G4b made precise, new PG-G13. 7.1: "Flow after D32" (original sketch kept as history). 7.2: "Backstop after D32". 7.3: error handling, three transaction states, reporting and exit codes 0/4/1 (exit code 4 checked as free). 12.2.2: RG-16. 12.3: PG-C1–C5 assigned to WP5 and made precise, PG-C6 optional. 12.6: CLI-4, CLI-5, CLI-6a, CLI-6b, CLI-7, FS-1 and the test rewrites. 13: D32 in the introduction, O-2 and O-4 made precise, new row D32. 14: WP5 rows. 15: D32 reference. D29 (112–116), D30 (117–120) and D31 (121, 121a, 121b) unchanged; no Approved decision changed. All WP5 tests are planned; none written or run. |

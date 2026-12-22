@@ -9,19 +9,19 @@ import pytest
 from sqlalchemy import select
 
 from app import cli
+from app.config import Settings, get_settings
 from app.ingestion.registry import AdapterRegistry
 from app.ingestion.sources.launch_library_2 import commands
 from app.ingestion.sources.launch_library_2.adapter import register_launch_library_2
 from app.ingestion.sources.launch_library_2.client import LL2Client
 from app.models.ingestion import ExternalDataSource, ImportRun
-from app.schemas.ingestion import ImportRunCreate
-from app.services.ingestion_service import ImportRunService
-from ingestion_support import pg  # noqa: F401  (fixture)
+from ingestion_support import insert_running_run, pg  # noqa: F401  (fixture)
 from ll2_fake import NOW, FakeLL2, make_launch
 
 KEY = "launch_library_2"
 ENV = {"APP_ENV": "test"}
 T = datetime(2026, 1, 1, tzinfo=timezone.utc)
+STALE_SETTINGS = Settings.from_env({"APP_ENV": "test"})  # default threshold 30 min
 
 
 @pytest.fixture(autouse=True)
@@ -157,14 +157,59 @@ def test_failed_import_exit_code_and_retry(pg, registry) -> None:  # noqa: F811
 def test_fail_stale(pg, registry) -> None:  # noqa: F811
     with pg() as db:
         commands.register_source_command(db, KEY, registry=registry)
-        service = ImportRunService(db, registry)
-        run = service.create_import_run(KEY, ImportRunCreate(trigger_type="manual"))
-        service.start_import_run(run.id, now=NOW - timedelta(hours=2))
+        source_id = db.scalar(select(ExternalDataSource.id))
+        # A running run whose last sign of life is two hours old on the
+        # database clock (raw INSERT; an UPDATE may not move a heartbeat
+        # back).
+        run_id = insert_running_run(db, source_id, timedelta(hours=2))
         db.commit()
-        code, text = commands.fail_stale_command(db, timedelta(minutes=30), now=NOW)
-    assert code == 0 and f"#{run.id} (launch_library_2)" in text
+        code, text = commands.fail_stale_command(db, settings=STALE_SETTINGS)
+    # WP5 (D32, decision 125): sections "Stale runs" and "Backstop".
+    assert code == 0
+    assert (f"  #{run_id} (launch_library_2): failed (interrupted); "
+            "requests not_sent=0 unknown=0") in text
+    assert "Stale threshold: 30 min (INGESTION_STALE_AFTER_MINUTES)" in text
+    assert "Stale runs: recovered 1," in text
     with pg() as db:
-        stored = db.get(ImportRun, run.id)
+        stored = db.get(ImportRun, run_id)
         assert (stored.status, stored.error_category) == ("failed", "interrupted")
-        code, text = commands.fail_stale_command(db, timedelta(minutes=30), now=NOW)
-    assert text == "No stale import runs"
+        code, text = commands.fail_stale_command(db, settings=STALE_SETTINGS)
+    assert code == 0
+    assert "Stale runs: recovered 0, skipped (locked) 0, no longer stale 0" in text
+    assert text.splitlines()[-1] == (
+        "Backstop (ended runs): requests not_sent=0 unknown=0 in 0 scopes")
+
+
+def test_fail_stale_cli_refuses_the_removed_threshold_option(capsys) -> None:
+    """CLI-1 (decision 67): no threshold from a CLI argument."""
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["ingestion", "fail-stale", "--stale-after-minutes", "5"])
+    assert exit_info.value.code == 2
+    assert "--stale-after-minutes" in capsys.readouterr().err
+
+
+def test_fail_stale_cli_uses_the_central_setting(pg, registry, monkeypatch, capsys) -> None:  # noqa: F811
+    """CLI-2 (decision 67): ``ingestion fail-stale`` uses and prints
+    ``INGESTION_STALE_AFTER_MINUTES``."""
+    with pg() as db:
+        commands.register_source_command(db, KEY, registry=registry)
+        source_id = db.scalar(select(ExternalDataSource.id))
+        # 90 min: stale for 60. 45 min: fresh for 60, but stale for the
+        # default 30, so failing only the first proves the setting is used.
+        stale = insert_running_run(db, source_id, timedelta(minutes=90))
+        fresh = insert_running_run(db, source_id, timedelta(minutes=45))
+        db.commit()
+    monkeypatch.setenv("APP_ENV", "test")
+    monkeypatch.setenv("INGESTION_STALE_AFTER_MINUTES", "60")
+    get_settings.cache_clear()
+    try:
+        code = cli.main(["ingestion", "fail-stale"], session_factory=pg)
+    finally:
+        get_settings.cache_clear()
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "Stale threshold: 60 min (INGESTION_STALE_AFTER_MINUTES)" in out
+    assert f"#{stale} (launch_library_2)" in out and f"#{fresh} " not in out
+    with pg() as db:
+        assert db.get(ImportRun, stale).status == "failed"
+        assert db.get(ImportRun, fresh).status == "running"

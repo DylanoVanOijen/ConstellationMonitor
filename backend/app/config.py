@@ -61,6 +61,14 @@ class Settings:
     db_name: str
     db_user: str
     db_sslmode: str | None
+    # Ingestion: the one stale threshold for import runs (decision 67),
+    # used by `ingestion fail-stale` (and, later, the request gate).
+    ingestion_stale_after_minutes: int
+    # Request governance (phase 3.5.3, WP4; D28, decision 97): the lock
+    # timeout per lock acquisition of every register, gate, recovery,
+    # backstop and unblock transaction. Seconds, strictly positive
+    # integer (zero would disable the PostgreSQL lock timeout).
+    ingestion_register_lock_timeout_seconds: int = 10
 
     @property
     def is_production(self) -> bool:
@@ -172,6 +180,12 @@ class Settings:
             db_name=_read(environ, "DB_NAME", "constellation_monitor"),
             db_user=_read(environ, "DB_USER", "constellation"),
             db_sslmode=db_sslmode,
+            ingestion_stale_after_minutes=_parse_positive_int(
+                environ, "INGESTION_STALE_AFTER_MINUTES", 30
+            ),
+            ingestion_register_lock_timeout_seconds=_parse_positive_int(
+                environ, "INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS", 10
+            ),
         )
 
 

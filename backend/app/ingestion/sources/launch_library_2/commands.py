@@ -9,15 +9,24 @@ them touches the domain tables (``Source`` and its relations).
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import ConfigurationError
+from app.config import ConfigurationError, Settings, get_settings
+from app.ingestion.redaction import get_ingestion_logger
+from app.ingestion.requests.errors import RequestRegisterConfigurationError
+from app.ingestion.requests.recovery import (
+    FailStaleReport,
+    StaleRunRecovery,
+    StepHook,
+)
 from app.ingestion.registry import AdapterRegistry, adapter_registry
 from app.ingestion.sources import register_default_adapters
 from app.ingestion.sources.launch_library_2.config import (
+    ACCOUNT_SCOPE_KEYS,
     SOURCE_HOSTS,
     SOURCE_NAMES,
     LL2Settings,
@@ -42,14 +51,16 @@ from app.ingestion.sources.launch_library_2.schemas import (
 from app.models.ingestion import ExternalDataSource
 from app.schemas.ingestion import ExternalDataSourceCreate
 from app.services.errors import ServiceConflictError, ServiceValidationError
-from app.services.ingestion_service import (
-    ExternalDataSourceService,
-    ImportRunService,
-)
+from app.services.ingestion_service import ExternalDataSourceService
+
+logger = get_ingestion_logger()
 
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_STUCK = 3
+# ``ingestion fail-stale`` incomplete because of an account-scope lock
+# timeout (D32, decision 123; checked free on 2026-12-22).
+EXIT_INCOMPLETE = 4
 STATUS_RUN_LIMIT = 10
 
 KIND_BY_COMMAND = {
@@ -104,7 +115,8 @@ def register_source_command(
                 name=SOURCE_NAMES[source_key],
                 base_url=f"https://{SOURCE_HOSTS[source_key]}",
                 configuration=LL2SourceConfiguration(scope=scope).model_dump(mode="json"),
-            )
+            ),
+            account_scope_key=ACCOUNT_SCOPE_KEYS[source_key],
         )
         db.commit()
     except ServiceConflictError:
@@ -117,6 +129,20 @@ def register_source_command(
     except (ServiceValidationError, ValueError) as exc:
         db.rollback()
         return EXIT_ERROR, f"Error: {exc}"
+    except IntegrityError:
+        # A deferred check failed at commit (O-13, section 4.5): with the
+        # scope looked up before any insert this is a programming error,
+        # never retried. The driver message is not echoed.
+        db.rollback()
+        logger.error(
+            "ll2-register-source: commit of data source %r refused by a "
+            "database integrity check; nothing registered",
+            source_key,
+        )
+        return EXIT_ERROR, (
+            f"Error: data source '{source_key}' could not be registered: the "
+            "database refused the commit (integrity check); nothing changed"
+        )
     return EXIT_OK, (
         f"Registered data source '{source.key}' (id={source.id}) with scope "
         f"{scope.model_dump(mode='json')}"
@@ -295,22 +321,177 @@ def _format_age(age: timedelta | None) -> str:
 
 def fail_stale_command(
     db: Session,
-    stale_after: timedelta,
     *,
-    now: datetime | None = None,
+    settings: Settings | None = None,
+    step_hook: StepHook | None = None,
 ) -> tuple[int, str]:
-    """``ingestion fail-stale``: mark running runs without a heartbeat as
-    failed (``interrupted``)."""
-    try:
-        failed = ImportRunService(db).fail_stale_import_runs(
-            stale_after, now=now or datetime.now(timezone.utc)
-        )
-        db.commit()
-    except ServiceValidationError as exc:
-        db.rollback()
-        return EXIT_ERROR, f"Error: {exc}"
-    if not failed:
-        return EXIT_OK, "No stale import runs"
-    return EXIT_OK, "Marked as failed (interrupted): " + ", ".join(
-        f"#{run.id} ({run.data_source.key})" for run in failed
+    """``ingestion fail-stale``: recover stale running runs and their open
+    request rows, one run per transaction, then run the request backstop
+    (D32, decisions 122-129; implementation design 7.1-7.3).
+
+    The stale threshold is the one central setting
+    ``INGESTION_STALE_AFTER_MINUTES`` (decision 67) and the lock timeout
+    ``INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`` (decision 97), both read
+    through ``get_settings()``; no threshold or clock is accepted from
+    the caller. Staleness is decided on the database clock.
+
+    Exit codes (decision 123): ``0`` completed (also when runs were
+    skipped because a live writer held their lock), ``4`` incomplete
+    because of an account-scope lock timeout, ``1`` stopped or an
+    integrity finding; precedence ``1`` > ``4`` > ``0``.
+
+    ``step_hook`` is for deterministic tests only (default ``None``: no
+    effect).
+    """
+    settings = settings if settings is not None else get_settings()
+    minutes = settings.ingestion_stale_after_minutes
+    threshold = (
+        f"Stale threshold: {minutes} min (INGESTION_STALE_AFTER_MINUTES)"
     )
+    logger.info(
+        "ingestion fail-stale: INGESTION_STALE_AFTER_MINUTES=%s", minutes
+    )
+    try:
+        recovery = StaleRunRecovery(
+            db,
+            stale_after=timedelta(minutes=minutes),
+            lock_timeout=timedelta(
+                seconds=settings.ingestion_register_lock_timeout_seconds),
+            step_hook=step_hook,
+        )
+    except (ValueError, RequestRegisterConfigurationError) as exc:
+        return EXIT_ERROR, f"{threshold}\nError: {exc}"
+    report = recovery.run()
+    return fail_stale_exit_code(report), "\n".join(
+        [threshold, *format_fail_stale_report(report)])
+
+
+def fail_stale_exit_code(report: FailStaleReport) -> int:
+    if report.stopped or report.integrity_findings:
+        return EXIT_ERROR
+    if report.incomplete:
+        return EXIT_INCOMPLETE
+    return EXIT_OK
+
+
+def _capped(items: list, render: Callable[[object], str], separator: str = ", ") -> str:
+    shown = separator.join(render(item) for item in items[:STATUS_RUN_LIMIT])
+    rest = len(items) - STATUS_RUN_LIMIT
+    return shown + (f"{separator}... and {rest} more" if rest > 0 else "")
+
+
+def _run_ids(candidates: list) -> str:
+    return _capped(candidates, lambda c: f"#{c.run_id}")
+
+
+def format_fail_stale_report(report: FailStaleReport) -> list[str]:
+    """The report of decision 125: run ids and request counts, never
+    request ids; every id list capped at ``STATUS_RUN_LIMIT``."""
+    lines = [
+        f"Stale runs: recovered {len(report.recovered)}, "
+        f"skipped (locked) {len(report.locked)}, "
+        f"no longer stale {len(report.no_longer_stale)}, "
+        f"not running {len(report.not_running)}, "
+        f"skipped (scope lock timeout) {len(report.skipped_scope_timeout)}, "
+        f"integrity findings {len(report.integrity_findings)}"
+    ]
+    for run in report.recovered[:STATUS_RUN_LIMIT]:
+        lines.append(
+            f"  #{run.run_id} ({run.source_key}): failed (interrupted); "
+            f"requests not_sent={run.not_sent} unknown={run.unknown}"
+        )
+    if len(report.recovered) > STATUS_RUN_LIMIT:
+        lines.append(f"  ... and {len(report.recovered) - STATUS_RUN_LIMIT} more recovered")
+    if report.locked:
+        lines.append(f"  locked: {_run_ids(report.locked)}")
+    if report.skipped_scope_timeout:
+        lines.append(
+            "  skipped (scope lock timeout): "
+            f"{_run_ids(report.skipped_scope_timeout)}"
+        )
+    for candidate, finding in report.integrity_findings[:STATUS_RUN_LIMIT]:
+        lines.append(f"  integrity: #{candidate.run_id} ({candidate.source_key}): {finding}")
+    if len(report.integrity_findings) > STATUS_RUN_LIMIT:
+        lines.append(
+            f"  ... and {len(report.integrity_findings) - STATUS_RUN_LIMIT} "
+            "more integrity findings"
+        )
+
+    if not report.backstop_ran:
+        lines.append("Backstop (ended runs): not run (command stopped)")
+    else:
+        not_sent = sum(result.not_sent for result in report.backstop)
+        unknown = sum(result.unknown for result in report.backstop)
+        run_ids = sorted({run_id for result in report.backstop for run_id in result.run_ids})
+        line = (
+            f"Backstop (ended runs): requests not_sent={not_sent} unknown={unknown} "
+            f"in {len(report.backstop)} scope{'' if len(report.backstop) == 1 else 's'}"
+        )
+        if run_ids:
+            line += "; runs " + _capped(run_ids, lambda run_id: f"#{run_id}")
+        lines.append(line)
+        if report.backstop_skipped:
+            lines.append(
+                "  skipped (scope lock timeout): scope "
+                + _capped(report.backstop_skipped, lambda scope: scope.scope_key)
+            )
+
+    if report.timed_out_scopes:
+        lines.append(
+            "Incomplete: account scope lock timeout on "
+            + _capped(
+                report.timed_out_scopes,
+                lambda item: f"{item[0].scope_key} "
+                f"({'stale runs' if item[1] == 'stale_runs' else 'backstop'})",
+            )
+            + "; run `python -m app.cli ingestion fail-stale` again later"
+        )
+    if report.integrity_findings:
+        lines.append(
+            "Integrity: runs without an account-scope link were left unchanged; "
+            "the link is not repaired automatically"
+        )
+    if report.stop is not None:
+        lines.extend(_format_stop(report))
+    return lines
+
+
+def _format_stop(report: FailStaleReport) -> list[str]:
+    stop = report.stop
+    phase = {
+        "candidates": "the candidate query",
+        "stale_runs": "the stale-run loop",
+        "backstop": "the backstop",
+    }.get(stop.phase, stop.phase)
+    item = (f"run #{stop.run_id}" if stop.run_id is not None
+            else f"backstop scope {stop.scope.scope_key}" if stop.scope is not None
+            else None)
+    committed = [f"#{run.run_id}" for run in report.recovered]
+    committed_scopes = [result.scope_key for result in report.backstop]
+    lines = [f"Stopped: {stop.error_type} during {phase}"]
+    lines.append(
+        "  committed: "
+        + (_capped(committed, str) if committed else "no runs")
+        + ("; backstop scopes " + _capped(committed_scopes, str)
+           if committed_scopes else "")
+    )
+    if item is not None and stop.outcome == "uncertain":
+        lines.append(
+            f"  outcome uncertain: {item} (the commit did not confirm; the "
+            "change may or may not be stored); run "
+            "`python -m app.cli ingestion fail-stale` again"
+        )
+    elif item is not None:
+        lines.append(f"  not executed: {item} (rolled back)")
+    not_processed = []
+    if report.not_processed_runs:
+        not_processed.append("runs " + _run_ids(report.not_processed_runs))
+    if report.not_processed_scopes:
+        not_processed.append(
+            "backstop scopes "
+            + _capped(report.not_processed_scopes, lambda scope: scope.scope_key)
+        )
+    if not report.backstop_ran:
+        not_processed.append("the backstop was not run")
+    lines.append("  not processed: " + ("; ".join(not_processed) or "nothing"))
+    return lines

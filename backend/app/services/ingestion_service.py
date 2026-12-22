@@ -29,9 +29,11 @@ New run, resume and retry are different operations:
   same run_key and parameters). The failed run stays as it was.
 
 A crashed process leaves its run ``running`` without heartbeats.
-``find_stale_import_runs`` / ``fail_stale_import_runs`` find such runs
-and mark them failed (category ``interrupted``); an operator can then
-start a retry.
+``find_stale_import_runs`` lists such runs (read-only); ``ingestion
+fail-stale`` (``app/ingestion/requests/recovery.py``, D32) recovers them
+one run per transaction with ``lock_import_run_skip_locked``,
+``stale_recheck`` and ``fail_stale_import_run`` (category
+``interrupted``); an operator can then start a retry.
 
 Errors are the shared service errors (``app/services/errors.py``):
 NotFound -> 404, Validation -> 422, Conflict -> 409.
@@ -51,7 +53,7 @@ from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
@@ -59,10 +61,18 @@ from app.ingestion.redaction import (
     get_ingestion_logger,
     redact_sensitive_text,
 )
+from app.ingestion.requests.liveness import (
+    stale_run_predicate,
+    stale_running_runs_query,
+)
 from app.ingestion.registry import (
     AdapterRegistry,
     SourceAdapterSpec,
     adapter_registry,
+)
+from app.models.external_api import (
+    ExternalApiAccountScope,
+    ExternalDataSourceAccountScope,
 )
 from app.models.ingestion import (
     IMPORT_RUN_STATUS_TRANSITIONS,
@@ -227,8 +237,14 @@ def _validate_typed(
 
 
 def _lock_import_run(db: Session, import_run_id: int) -> ImportRun:
-    """Lock the run row (``SELECT ... FOR UPDATE``) and return it with
-    the values of the locked row.
+    """Lock the run row (``SELECT ... FOR NO KEY UPDATE``) and return it
+    with the values of the locked row.
+
+    ``FOR NO KEY UPDATE`` (D16, decision 59) still serialises every
+    writer of the run (they all take this lock), but unlike ``FOR
+    UPDATE`` it does not conflict with the ``FOR KEY SHARE`` lock that a
+    foreign-key check of a row referencing the run takes. The run's key
+    columns are never changed here.
 
     ``populate_existing`` matters: without it SQLAlchemy keeps the
     attribute values of a ``ImportRun`` that was already loaded earlier
@@ -242,7 +258,7 @@ def _lock_import_run(db: Session, import_run_id: int) -> ImportRun:
     run = db.scalar(
         select(ImportRun)
         .where(ImportRun.id == import_run_id)
-        .with_for_update()
+        .with_for_update(key_share=True)
         .execution_options(populate_existing=True)
     )
     if run is None:
@@ -250,10 +266,35 @@ def _lock_import_run(db: Session, import_run_id: int) -> ImportRun:
     return run
 
 
+def _db_now(db: Session) -> datetime:
+    """The database clock (``clock_timestamp()``) in the caller's
+    transaction (decisions 69, 78).
+
+    Called after the run lock in every method that writes a run
+    timestamp, so serialised writers of one run cannot interleave their
+    clocks. ``clock_timestamp()`` (not ``now()``) is the time of the
+    call, not of the start of the transaction.
+    """
+    current = db.scalar(select(func.clock_timestamp()))
+    return current.astimezone(timezone.utc)
+
+
 def _touch(run: ImportRun, now: datetime) -> None:
     """Record a sign of life; heartbeats never go back."""
     if run.heartbeat_at is None or now > run.heartbeat_at:
         run.heartbeat_at = now
+
+
+def _completion_time(run: ImportRun, current: datetime) -> datetime:
+    """``completed_at = max(current, started_at, heartbeat_at)`` (decision
+    78): keeps ``ck_import_runs_period`` valid even when the database
+    clock stepped back after the run started."""
+    candidates = [current]
+    if run.started_at is not None:
+        candidates.append(run.started_at)
+    if run.heartbeat_at is not None:
+        candidates.append(run.heartbeat_at)
+    return max(candidates)
 
 
 # --- External data sources --------------------------------------------------
@@ -270,7 +311,20 @@ class ExternalDataSourceService:
     def create_data_source(
         self,
         data: ExternalDataSourceCreate,
+        *,
+        account_scope_key: str,
     ) -> ExternalDataSource:
+        """Insert a data source and its account-scope link (phase 3.5.3,
+        section 4.6, decision 50).
+
+        ``account_scope_key`` is keyword-only without a default: every
+        data source belongs to exactly one account scope, and the
+        deferred trigger refuses a source without a link at commit. The
+        scope is looked up before anything is inserted, so an unknown
+        key leaves nothing behind. No lock is taken on the scope row; the
+        link's foreign-key check takes ``FOR KEY SHARE`` on it.
+        """
+        # 1. Duplicate key.
         existing = self.db.scalar(
             select(ExternalDataSource.id).where(
                 ExternalDataSource.key == data.key
@@ -281,6 +335,18 @@ class ExternalDataSourceService:
                 "An external data source with this key already exists"
             )
 
+        # 2. Account scope, before any insert.
+        scope_id = self.db.scalar(
+            select(ExternalApiAccountScope.id).where(
+                ExternalApiAccountScope.key == account_scope_key
+            )
+        )
+        if scope_id is None:
+            raise ServiceValidationError(
+                f"Unknown account scope '{account_scope_key}'"
+            )
+
+        # 3. Configuration, source.
         values = data.model_dump()
         values["configuration"] = self._validate_configuration(
             data.key, data.configuration
@@ -288,6 +354,14 @@ class ExternalDataSourceService:
         source = ExternalDataSource(**values)
         self.db.add(source)
         _flush(self.db, "External data source")
+
+        # 4. Account-scope link.
+        self.db.add(
+            ExternalDataSourceAccountScope(
+                external_data_source_id=source.id, account_scope_id=scope_id
+            )
+        )
+        _flush(self.db, "External data source account scope")
         return source
 
     def _validate_configuration(
@@ -449,12 +523,15 @@ class ImportRunService:
         import_run_id: int,
         now: datetime | None = None,
     ) -> ImportRun:
-        current = _resolve_now(now)
+        """Start a pending run. ``started_at`` and the first heartbeat
+        come from the database clock (decision 78); ``now`` is accepted
+        for compatibility but no longer influences any run timestamp."""
         run = self._lock(import_run_id)
         self._assert_transition(run, "running")
         # The source may have been deactivated after registration.
         _assert_active(run.data_source)
 
+        current = _db_now(self.db)
         run.status = "running"
         run.started_at = current
         run.heartbeat_at = current
@@ -475,11 +552,11 @@ class ImportRunService:
     ) -> ImportRun:
         """Continue a run that is still ``running`` (e.g. after a worker
         restart). Content already registered in this run is reported as
-        ``duplicate`` and not counted again."""
-        current = _resolve_now(now)
+        ``duplicate`` and not counted again. The heartbeat comes from
+        the database clock; ``now`` no longer influences it."""
         run = self._lock(import_run_id)
         self._assert_running(run)
-        _touch(run, current)
+        _touch(run, _db_now(self.db))
         _flush(self.db, "Import run")
 
         logger.info(
@@ -495,10 +572,11 @@ class ImportRunService:
         import_run_id: int,
         now: datetime | None = None,
     ) -> ImportRun:
-        current = _resolve_now(now)
+        """Move the heartbeat forward to the database clock (only
+        forward); ``now`` no longer influences it."""
         run = self._lock(import_run_id)
         self._assert_running(run)
-        _touch(run, current)
+        _touch(run, _db_now(self.db))
         _flush(self.db, "Import run")
         return run
 
@@ -508,13 +586,14 @@ class ImportRunService:
         reason: str | None = None,
         now: datetime | None = None,
     ) -> ImportRun:
-        """Count one received record that could not be processed."""
-        current = _resolve_now(now)
+        """Count one received record that could not be processed. The
+        heartbeat comes from the database clock; ``now`` no longer
+        influences it."""
         run = self._lock(import_run_id)
         self._assert_running(run)
         run.records_received += 1
         run.records_failed += 1
-        _touch(run, current)
+        _touch(run, _db_now(self.db))
         _flush(self.db, "Import run")
 
         logger.warning(
@@ -531,8 +610,10 @@ class ImportRunService:
         data: ImportRunCompletion | None = None,
         now: datetime | None = None,
     ) -> ImportRun:
+        """Complete a running run. ``completed_at`` comes from the
+        database clock (``max(clock, started_at, heartbeat_at)``, decision
+        78); ``now`` no longer influences it."""
         data = data or ImportRunCompletion()
-        current = _resolve_now(now)
         run = self._lock(import_run_id)
         self._assert_transition(run, data.status)
 
@@ -548,6 +629,7 @@ class ImportRunService:
                     "status completed_with_warnings"
                 )
 
+        current = _completion_time(run, _db_now(self.db))
         self._assert_not_before_start(run, current)
 
         run.status = data.status
@@ -587,75 +669,96 @@ class ImportRunService:
         """Mark a pending or running run as failed.
 
         Counts registered so far are kept. Call this in a fresh
-        transaction after rolling back the failed work.
+        transaction after rolling back the failed work. ``completed_at``
+        comes from the database clock; ``now`` no longer influences it.
         """
-        current = _resolve_now(now)
         run = self._lock(import_run_id)
-        self._mark_failed(
-            run, data.error_category, data.error_summary, current
-        )
+        self._mark_failed(run, data.error_category, data.error_summary)
         return run
 
     def find_stale_import_runs(
         self,
         stale_after: timedelta,
-        now: datetime | None = None,
     ) -> list[ImportRun]:
-        """Running runs without a heartbeat for longer than
-        ``stale_after``. Read-only."""
-        cutoff = self._stale_cutoff(stale_after, now)
+        """Running runs that are stale on the database clock: no heartbeat
+        at all, or a heartbeat older than ``clock_timestamp() -
+        stale_after`` (strict). Read-only diagnostic; no lock.
+
+        Uses the shared query builder of stale-run recovery (D32,
+        decision 122), so the diagnostic and ``ingestion fail-stale``
+        select the same runs; there is no ``started_at`` fallback
+        (decision 68).
+        """
+        if stale_after <= timedelta(0):
+            raise ServiceValidationError("stale_after must be positive")
         return list(
-            self.db.scalars(
-                select(ImportRun)
-                .where(
-                    ImportRun.status == "running",
-                    func.coalesce(ImportRun.heartbeat_at, ImportRun.started_at)
-                    < cutoff,
-                )
-                .order_by(ImportRun.id)
-            )
+            self.db.scalars(stale_running_runs_query(stale_after, ImportRun))
         )
 
-    def fail_stale_import_runs(
-        self,
-        stale_after: timedelta,
-        now: datetime | None = None,
-    ) -> list[ImportRun]:
-        """Mark stale running runs as failed (category ``interrupted``).
+    # --- Stale-run recovery, one run per transaction (D32, 7.1) -------------
+    #
+    # The caller (``app/ingestion/requests/recovery.py``) owns the
+    # transaction, takes the account-scope lock first and writes the
+    # request rows; these methods only handle the run row.
 
-        Runs whose row is locked by a live process are skipped, and
-        staleness is re-checked after locking, so a run that sent a
-        heartbeat in the meantime is left alone.
-        """
-        current = _resolve_now(now)
-        cutoff = self._stale_cutoff(stale_after, current)
-        candidates = self.db.scalars(
+    def lock_import_run_skip_locked(self, import_run_id: int) -> ImportRun | None:
+        """Steps (3) and (4) of 7.1: lock the run ``FOR NO KEY UPDATE SKIP
+        LOCKED`` and return it with the values of the locked row
+        (``populate_existing``); ``None`` when a live writer holds the
+        lock or the run does not exist. Never waits for a run lock."""
+        return self.db.scalar(
             select(ImportRun)
-            .where(
-                ImportRun.status == "running",
-                func.coalesce(ImportRun.heartbeat_at, ImportRun.started_at)
-                < cutoff,
-            )
-            .order_by(ImportRun.id)
-            .with_for_update(skip_locked=True)
+            .where(ImportRun.id == import_run_id)
+            .with_for_update(key_share=True, skip_locked=True)
             .execution_options(populate_existing=True)
-        ).all()
+        )
 
-        failed: list[ImportRun] = []
-        for run in candidates:
-            last_sign = run.heartbeat_at or run.started_at
-            if run.status != "running" or last_sign >= cutoff:
-                continue
-            self._mark_failed(
-                run,
-                "interrupted",
-                f"No heartbeat since {last_sign.isoformat()} "
-                f"(stale after {int(stale_after.total_seconds())} s); "
-                "the process was presumably interrupted",
-                current,
+    def stale_recheck(
+        self,
+        run: ImportRun,
+        stale_after: timedelta,
+    ) -> tuple[str, datetime]:
+        """Steps (5) to (7) of 7.1 for a run locked by
+        ``lock_import_run_skip_locked``: ``now := clock_timestamp()`` after
+        both locks, then the status check and the stale predicate of the
+        gate, evaluated in SQL on the locked row with that ``now``.
+
+        Returns ``("stale" | "not_running" | "no_longer_stale", now)``.
+        """
+        now = _db_now(self.db)
+        if run.status != "running":
+            return "not_running", now
+        stale = self.db.scalar(
+            select(stale_run_predicate(now, stale_after))
+            .select_from(ImportRun)
+            .where(ImportRun.id == run.id)
+        )
+        return ("stale" if stale else "no_longer_stale"), now
+
+    def fail_stale_import_run(
+        self,
+        run: ImportRun,
+        stale_after: timedelta,
+        now: datetime,
+    ) -> ImportRun:
+        """Steps (9) and (10) of 7.1: fail a locked, re-checked stale run
+        with category ``interrupted`` and the summary of decision 126;
+        ``completed_at = max(now, started_at, heartbeat_at)`` from the
+        ``now`` of the re-check (decision 78)."""
+        seconds = int(stale_after.total_seconds())
+        if run.heartbeat_at is not None:
+            summary = (
+                f"No heartbeat since {run.heartbeat_at.isoformat()} "
+                f"(stale after {seconds} s); the process was presumably "
+                "interrupted"
             )
-            failed.append(run)
-        return failed
+        else:
+            summary = (
+                f"No heartbeat recorded (stale after {seconds} s); the "
+                "process was presumably interrupted"
+            )
+        self._mark_failed(run, "interrupted", summary, current=now)
+        return run
 
     # --- helpers -----------------------------------------------------------
 
@@ -664,13 +767,20 @@ class ImportRunService:
         run: ImportRun,
         category: str,
         summary: str,
-        now: datetime,
+        *,
+        current: datetime | None = None,
     ) -> None:
+        """Fail a locked run; ``completed_at`` from the database clock,
+        read after the run lock (decision 78). ``current`` is a database
+        clock value the caller already read after its locks (stale-run
+        recovery, D32); the monotone rule applies to it as well."""
         self._assert_transition(run, "failed")
-        self._assert_not_before_start(run, now)
+        clock = current if current is not None else _db_now(self.db)
+        current = _completion_time(run, clock)
+        self._assert_not_before_start(run, current)
 
         run.status = "failed"
-        run.completed_at = now
+        run.completed_at = current
         run.error_category = category
         run.error_summary = redact_sensitive_text(summary)
         _flush(self.db, "Import run")
@@ -686,12 +796,6 @@ class ImportRunService:
             run.records_received,
             run.records_failed,
         )
-
-    @staticmethod
-    def _stale_cutoff(stale_after: timedelta, now: datetime | None) -> datetime:
-        if stale_after <= timedelta(0):
-            raise ServiceValidationError("stale_after must be positive")
-        return _resolve_now(now) - stale_after
 
     def _validate_parameters(
         self,
@@ -743,6 +847,55 @@ class ImportRunService:
             raise ServiceValidationError(
                 "completed_at cannot be earlier than started_at"
             )
+
+
+# --- Committed heartbeats at safe transaction boundaries --------------------
+
+
+class HeartbeatBoundaryError(RuntimeError):
+    """A heartbeat commit was refused: the importer's transaction is not
+    at a safe boundary (decisions 79, 89).
+
+    Run category ``internal_error``: nothing was committed; the caller
+    rolls back its transaction and fails the run.
+    """
+
+    def __init__(self, import_run_id: int):
+        super().__init__(
+            f"Heartbeat for import run {import_run_id} refused: the "
+            "transaction has been assigned a transaction id (a row write "
+            "or row lock happened in it), so committing it now could "
+            "commit unfinished work"
+        )
+        self.import_run_id = import_run_id
+
+
+def commit_heartbeat(
+    db: Session,
+    run_id: int,
+    registry: AdapterRegistry | None = None,
+) -> None:
+    """Commit a heartbeat of ``run_id`` in the importer's own session.
+
+    Only allowed at a safe transaction boundary: the transaction must
+    contain no uncommitted write and hold no row lock (decision 79). The
+    sentinel ``pg_current_xact_id_if_assigned()`` is a conservative,
+    fail-closed guard, not an exact detector (decision 89): ``NULL``
+    means no transaction id has been assigned (no row written, no row
+    lock taken) and the heartbeat may be committed; any other value
+    refuses with ``HeartbeatBoundaryError`` and commits nothing, even
+    when the work in question was rolled back to a savepoint.
+
+    Unlike the services, which only flush, this function commits on
+    purpose. It is meant to be called by an importer at a safe boundary
+    in its own session, never by a service method. In this phase no
+    importer calls it yet. Requires PostgreSQL 13 or later.
+    """
+    xid = db.scalar(text("SELECT pg_current_xact_id_if_assigned()"))
+    if xid is not None:
+        raise HeartbeatBoundaryError(run_id)
+    ImportRunService(db, registry).heartbeat_import_run(run_id)
+    db.commit()
 
 
 # --- External records, payloads and observations ---------------------------
@@ -853,7 +1006,10 @@ class ExternalRecordService:
 
         The content is stored once per (record, hash); every successful
         observation is kept. The retrieval time is ``now`` (the service
-        clock), never supplied by the adapter.
+        clock), never supplied by the adapter. It is a provenance time
+        and is not compared with the run's ``started_at``, which comes
+        from the database clock (D27, decision 96); the run's heartbeat
+        is moved forward to the database clock.
 
         Opt-in equivalence: when the source's adapter declares
         fingerprints, content whose fingerprint (``fingerprint_version``,
@@ -871,10 +1027,9 @@ class ExternalRecordService:
                 f"Import run {run.id} is not running "
                 f"(status '{run.status}')"
             )
-        if retrieved_at < run.started_at:
-            raise ServiceValidationError(
-                "retrieved_at cannot be earlier than the start of the run"
-            )
+        # D27 (decision 96): no comparison of retrieved_at (caller's
+        # clock) with started_at (database clock).
+        heartbeat = _db_now(self.db)
         self._assert_entity_type_allowed(run.data_source.key, data.entity_type)
         fingerprint = self._fingerprint_function(
             run.data_source.key, fingerprint_version
@@ -918,7 +1073,7 @@ class ExternalRecordService:
                 .options(joinedload(ExternalRecordObservation.import_run))
             )
             if existing is not None:
-                _touch(run, retrieved_at)
+                _touch(run, heartbeat)
                 _flush(self.db, "Import run")
                 current = self.get_current_observation(record.id)
                 return PayloadRegistrationResult(
@@ -962,7 +1117,7 @@ class ExternalRecordService:
         run.records_received += 1
         counter = _OUTCOME_COUNTER[outcome]
         setattr(run, counter, getattr(run, counter) + 1)
-        _touch(run, retrieved_at)
+        _touch(run, heartbeat)
 
         _flush(self.db, "External record observation")
         return PayloadRegistrationResult(

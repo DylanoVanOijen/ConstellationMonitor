@@ -84,7 +84,8 @@ def setup(pg):
     def make(registry=registry):
         with pg() as db, db.begin():
             ExternalDataSourceService(db, registry).create_data_source(
-                ExternalDataSourceCreate(key="source_fp", name="Source")
+                ExternalDataSourceCreate(key="source_fp", name="Source"),
+                account_scope_key="test_scope",
             )
         return registry
     return make
@@ -256,7 +257,8 @@ def test_fingerprint_version_without_adapter_is_refused(pg) -> None:
     registry = AdapterRegistry()
     with pg() as db, db.begin():
         ExternalDataSourceService(db, registry).create_data_source(
-            ExternalDataSourceCreate(key="source_fp", name="Source")
+            ExternalDataSourceCreate(key="source_fp", name="Source"),
+            account_scope_key="test_scope",
         )
     run_id = _run(pg, registry, T0)
     with pytest.raises(ServiceValidationError, match="no adapter"):

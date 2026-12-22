@@ -14,6 +14,7 @@ import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.ingestion.requests.recovery import StaleRunRecovery
 from app.models.ingestion import ExternalRecordObservation, ImportRun
 from app.schemas.ingestion import (
     ExternalDataSourceCreate,
@@ -28,7 +29,7 @@ from app.services.ingestion_service import (
     ImportRunService,
     RecordOutcome,
 )
-from ingestion_support import pg  # noqa: F401  (fixture)
+from ingestion_support import db_clock, insert_running_run, pg  # noqa: F401  (fixture)
 
 T0 = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
 LOCK_WAIT_TIMEOUT = 10.0
@@ -42,7 +43,8 @@ def at(minutes: int) -> datetime:
 def running_run(pg) -> int:
     with pg() as db, db.begin():
         ExternalDataSourceService(db).create_data_source(
-            ExternalDataSourceCreate(key="source_a", name="Source A")
+            ExternalDataSourceCreate(key="source_a", name="Source A"),
+            account_scope_key="test_scope",
         )
         run = ImportRunService(db).create_import_run(
             "source_a", ImportRunCreate(trigger_type="manual")
@@ -172,14 +174,17 @@ def test_registration_after_preloading_the_run_counts_correctly(pg, running_run)
         with pg() as b, b.begin():
             assert _register(b, running_run, "by-b", at(1)).outcome is RecordOutcome.CREATED
 
+        before = db_clock(pg)
         result = _register(a, running_run, "by-a", at(2))
         assert result.outcome is RecordOutcome.CREATED
         assert run.records_received == 2  # refreshed, then incremented
         a.commit()
+    after = db_clock(pg)
 
     row = _run_row(pg, running_run)
     assert (row["records_received"], row["records_created"]) == (2, 2)
-    assert row["heartbeat_at"] == at(2)
+    # The heartbeat comes from the database clock of a's registration.
+    assert before <= row["heartbeat_at"] <= after
     assert _observations(pg) == 2
 
 
@@ -209,14 +214,24 @@ def test_heartbeat_after_preloading_does_not_undo_newer_progress(pg, running_run
         # Keep a reference: the identity map holds objects weakly, and the
         # stale object must still be there when the lock is taken.
         run = ImportRunService(a).get_import_run(running_run)
-        assert run.heartbeat_at == T0
+        assert run.heartbeat_at == run.started_at
         with pg() as b, b.begin():
             _register(b, running_run, "by-b", at(10))
+            # Newer progress than a's database clock: a heartbeat moved
+            # ahead (an UPDATE may move it forward, never back).
+            newer = b.execute(
+                text(
+                    "UPDATE import_runs SET heartbeat_at = "
+                    "clock_timestamp() + interval '1 hour' WHERE id = :id "
+                    "RETURNING heartbeat_at"
+                ),
+                {"id": running_run},
+            ).scalar_one()
         ImportRunService(a).heartbeat_import_run(running_run, now=at(5))
-        assert run.heartbeat_at == at(10)
+        assert run.heartbeat_at == newer  # refreshed, not moved back
         a.commit()
     row = _run_row(pg, running_run)
-    assert row["heartbeat_at"] == at(10)
+    assert row["heartbeat_at"] == newer
     assert row["records_received"] == 1
 
 
@@ -227,6 +242,7 @@ def test_two_concurrent_registrations_in_one_run(pg, running_run) -> None:
     pids: list[int] = []
     with ThreadPoolExecutor(max_workers=1) as pool, pg() as a:
         _register(a, running_run, "first", at(1))  # holds the run lock
+        first_heartbeat = a.get(ImportRun, running_run).heartbeat_at
 
         future = pool.submit(
             _in_thread(pg, lambda db: _register(db, running_run, "second", at(2)).outcome, pids)
@@ -234,11 +250,14 @@ def test_two_concurrent_registrations_in_one_run(pg, running_run) -> None:
         _wait_until_blocked(pg, _wait_for_pid(pids), future)
         a.commit()
         assert future.result(timeout=LOCK_WAIT_TIMEOUT) is RecordOutcome.CREATED
+    after = db_clock(pg)
 
     row = _run_row(pg, running_run)
     assert (row["records_received"], row["records_created"]) == (2, 2)
     assert row["records_updated"] == row["records_unchanged"] == row["records_failed"] == 0
-    assert row["heartbeat_at"] == at(2)
+    # The second writer ran after the first committed: its database-clock
+    # heartbeat is later.
+    assert first_heartbeat < row["heartbeat_at"] <= after
     assert _observations(pg) == 2
 
 
@@ -331,15 +350,25 @@ def test_registration_with_a_preloaded_running_run_is_refused_after_failure(
 
 
 def test_stale_handling_skips_a_run_that_is_registering(pg, running_run) -> None:
+    # A running run whose committed heartbeat is two hours old on the
+    # database clock (stale for a 30-minute threshold).
+    with pg() as db, db.begin():
+        source_id = db.scalar(select(ImportRun.external_data_source_id))
+        stale_run = insert_running_run(db, source_id, timedelta(hours=2))
     with pg() as a:
-        # Registration in progress: the committed heartbeat is still T0.
-        _register(a, running_run, "busy", at(90))
-        with pg() as operator, operator.begin():
-            failed = ImportRunService(operator).fail_stale_import_runs(
-                timedelta(minutes=30), now=at(100)
-            )
-            assert failed == []  # locked row skipped
+        # Registration in progress: the committed heartbeat is still stale.
+        _register(a, stale_run, "busy", at(90))
+        # WP5 (D32): one run per transaction; the run lock is requested
+        # with SKIP LOCKED, so the busy run is skipped without waiting.
+        with pg() as operator:
+            report = StaleRunRecovery(
+                operator, stale_after=timedelta(minutes=30),
+                lock_timeout=timedelta(seconds=2),
+            ).run()
+        assert report.recovered == []
+        assert [c.run_id for c in report.locked] == [stale_run]
+        assert report.stop is None and not report.incomplete
         a.commit()
 
-    row = _run_row(pg, running_run)
+    row = _run_row(pg, stale_run)
     assert (row["status"], row["records_received"]) == ("running", 1)
