@@ -28,7 +28,22 @@ existing table structure, columns, keys, constraints, data and
 existing triggers of `external_data_sources` stay unchanged; only one
 new deferred constraint trigger is added to it (7.3). Where
 earlier text speaks of the gate taking the source lock, 7.3 and 17.8
-take precedence.
+take precedence. Decisions D13 and D14 (17.9, 17.10) fix the LL2
+behaviour on a gate refusal. The eighth step (17.11, 2026-12-22,
+decisions D15–D17) records the remaining decisions for phase 3.5.3:
+the scope keys `spacetrack`, `launch_library_2_production` and
+`launch_library_2_development`, the required `account_scope_key` at
+source registration, the request-register details (retry reference,
+scope on the request, vocabularies, LL2 classes, types and parameter
+allowlist, no LL2 windows in 3.5.3), the run lock `FOR NO KEY
+UPDATE`, the definition of an unresolved request, recovery under the
+lock order account scope → run including a backstop for finished
+runs, the auth-event actor as a reference to `users.id`, the table name
+`external_catalog_rejected_records`, and the exclusion of the new
+PostgreSQL-specific tables from the SQLite API tests. Where earlier text
+calls these points open, 17.11 takes precedence. Everything in this
+document is design: no code, schema, migration, configuration or test
+has been changed for it.
 
 The implemented foundation this design builds on is described in
 [data-model.md](data-model.md) ("Ingestion foundation"); the Launch
@@ -465,11 +480,14 @@ run on one day; nothing else is requested from `satcat` that day.
    (not required in 3.5.3); whether a separate outcome row is ever
    written for recovered or aborted imports; the correction procedure.
 7. **Rejected rows are registered individually and durably** [approved,
-   schema not decided]. A counter and a log line are not enough. Every
-   rejected SATCAT row, of a full import or a delta, is recorded in
-   additional schema next to the existing ingestion foundation (table
-   name, columns, foreign keys and constraints to be worked out in the
-   implementation design; INTEGER primary key). Functionally it holds:
+   D8; table name approved, D17; schema not decided]. A counter and a
+   log line are not enough. Every rejected SATCAT row, of a full import
+   or a delta, is recorded in the new table
+   **`external_catalog_rejected_records`** next to the existing ingestion
+   foundation (columns, foreign keys and constraints to be worked out in
+   the implementation design; INTEGER primary key). Every occurrence of
+   a duplicate `NORAD_CAT_ID` is a rejected row (case 3 of A.5).
+   Functionally it holds:
    * a reference to the originating `external_api_requests` row (and so
      to the run and source);
    * the position of the row in the received `data` array;
@@ -558,7 +576,9 @@ baselines (6.7).
 * Objects missing from a full import are **not** reported in phase
   3.5.3. The only meaning ever given to absence is
   `missing_from_latest_baseline`, and only by comparing two validated
-  baselines (6.7, [future]). This replaces the earlier
+  baselines (6.7, [future]). It is purely a comparison term: it never
+  states that an object was deleted, decayed, became inactive or was
+  re-catalogued. This replaces the earlier
   `not_returned_by_source` finding for SATCAT (17.5).
 * `satcat_debut` is **not needed**: the full import and the delta both
   include newly cataloged objects. It is kept as an option only.
@@ -689,13 +709,18 @@ all sources.
   request row carries the precise category `unknown_error`; the run ends
   with `internal_error`. The two are linked through the request's run
   reference, so the precise cause stays traceable.
+* **Request error categories** [approved, D15]: the request row uses
+  exactly the run categories listed above plus `unknown_error`; no other
+  value is allowed. This vocabulary is shared by all sources.
 
 **Retries** [approved]:
 
 * A new attempt is only made when the failure category and the
   Space-Track rules allow it, and it never bypasses a frequency limit:
   it goes through the gate (7.1) like any request.
-* Every new attempt gets its own request row; earlier rows stay.
+* Every new attempt gets its own request row; earlier rows stay. The
+  new row references the earlier attempt (`retry_of_request_id`) and
+  states why it was made (`retry_reason`, 7.1) [approved, D15].
 * **No automatic retry** after: an authentication failure or unclear
   authentication outcome (8.1); an `unknown` request or an
   `unknown_error`; a rate-limit or suspected throttling response; a
@@ -725,13 +750,18 @@ not deliver it). A GP attempt waits for the next allowed hour slot
 single login attempt (8.1) and is refused while an authentication block
 is active. `gp_history` is never repeated automatically (6.4, D3).
 
-**Recovery** (all sources, including LL2): crashed runs are failed with
-`ingestion fail-stale`; their request rows are recovered as in 7.1
-(`planned` → `not_sent`, `sending` → `unknown`), in the same transaction
-that fails the run, under the lock of the source's account scope (7.3).
-Until that has happened, no new request is sent for any source of that
-account scope (7, 7.3). No outcome row (6.1 A.6) is written by
-recovery.
+**Recovery** (all sources, including LL2) [approved, D16]: crashed runs
+are failed with `ingestion fail-stale`; their request rows are recovered
+as in 7.1 (`planned` → `not_sent`, `sending` → `unknown`), in the same
+transaction that fails the run, with the lock order **account scope →
+`ImportRun`** (7.1, "Recovery"). Request rows left in `planned` or
+`sending` by runs that have **already ended** are recovered the same way
+(the recovery backstop, 7.1). Until recovery has happened, a request
+that counts as unresolved (7.1 step 5) blocks new requests of every
+source of that account scope (7, 7.3). Recovered requests are never
+resent automatically: an `unknown` row keeps counting, and a new
+attempt is a new row under the rules above. No outcome row (6.1 A.6) is
+written by recovery.
 
 **Nothing is deleted**: element sets or catalog objects that disappear
 are never removed; for SATCAT the only future meaning of absence is
@@ -804,9 +834,12 @@ Behaviour [approved]:
   the run's time budget; a class limit or schedule window always
   refuses (the run ends, nothing is queued).
 * When earlier requests or their status cannot be determined reliably
-  (for example a `sending` row of a process that is no longer alive and
-  not yet recovered, or a failure to read the register), **no new
-  request is sent**.
+  (an **unresolved** request as defined in 7.1 step 5: a `sending` row
+  whose run is no longer `running` or has a stale or missing heartbeat,
+  not yet recovered; or a failure to read the register), **no new
+  request is sent**. A `sending` row of a healthy running run is in
+  flight, not unresolved: it counts towards the windows but blocks
+  nothing (D16).
 * The response to exceeding a limit is not documented (V12): any
   unexpected throttling response ends the Space-Track run with
   `rate_limit`; no automatic retry (6.6). (LL2 keeps its own documented
@@ -824,10 +857,16 @@ often it is invoked.
 ### 7.1 Request register `external_api_requests` (decision D2)
 
 **Status** [approved]: the table name, its responsibilities, relations,
-invariants, state transitions and retention are approved. The concrete
-schema (column types, indexes, constraint definitions, migration) is
-**not** approved yet; items marked "schema detail" are still to be
-reviewed. Nothing exists in the code base yet.
+invariants, state transitions and retention are approved, together
+with the details decided in the eighth step (D15, D16, 17.11): the
+account scope on every request, the retry reference and its reasons,
+the error-category vocabulary, the class-slot backstop per account
+scope, the definition of an unresolved request, the run-lock mode and
+recovery including the backstop for finished runs. The concrete schema
+(column types, indexes, exact constraint definitions, trigger code,
+migration) is **not** approved yet; items marked "schema detail" are
+still to be reviewed in the implementation design. Nothing exists in
+the code base yet.
 
 **Responsibility.** One row for every planned external API request of
 any source, written before the request is sent. The register holds
@@ -855,7 +894,7 @@ operator-supplied bulk files of 6.5) has no rows.
 
 | Shared by all sources (one implementation) | Configured or implemented per source |
 | --- | --- |
-| the table, its invariants, state machine, recovery and retention; the account scopes `external_api_account_scopes` (7.3); the gate (account-scope lock, `clock_timestamp()` after the lock, `planned` → `sending`, commit before sending); the counting rules per status; the refusal when the register is unreliable; the mechanism for account-wide sliding windows | the window values of each account scope; request classes and types and their parameter whitelists; class slots, minimum intervals and schedule windows; whether a request class counts towards the account windows; authentication rules; error mapping and in-client retry behaviour |
+| the table, its invariants, state machine, recovery and retention; the account scopes `external_api_account_scopes` (7.3); the gate (account-scope lock, `clock_timestamp()` after the lock, `planned` → `sending`, commit before sending); the counting rules per status; the refusal when the register is unreliable; the mechanism for account-wide sliding windows | the window values of each account scope; request classes and types and their parameter allowlists; class slots, minimum intervals and schedule windows; whether a request class counts towards the account windows; authentication rules; error mapping and in-client retry behaviour |
 
 * **Account scope** [approved, D12, 7.3]: account-wide windows count
   every request in a counting state of every source assigned to the
@@ -882,14 +921,18 @@ operator-supplied bulk files of 6.5) has no rows.
 | Identity | own unique INTEGER primary key |
 | Source | reference to `external_data_sources` (NOT NULL, no cascade delete) |
 | Run | reference to the `import_runs` row it belongs to (NOT NULL: every request happens inside a run); the run must belong to the same source (schema detail: composite foreign key as used by observations) |
-| Request class | grouping used by the limits, e.g. `satcat`, `auth` (later `gp`, `gp_history`); for LL2 per 7.2 (names open) |
-| Request type | the specific purpose, e.g. `satcat_full`, `satcat_delta`, `login`, `session_check`, `logout`; for LL2 per 7.2 (names open) |
-| Parameters | structured JSON with **safe** values only, validated against a whitelist per request type: NORAD selections, date filters, the SATCAT `FILE` bookmark, mode flags; for LL2 the validated filters, `limit`/`offset` and the launch id. Never credentials, API keys, cookies, tokens, headers, URLs (also not a validated LL2 `next` URL) or bodies |
+| Account scope [approved, D15] | reference to the account scope the request was gated under (NOT NULL); it must be the scope linked to the request's source in `external_data_source_account_scopes` (7.3; schema detail: composite foreign key to the link table or an equivalent constraint). Stored on the row, so the request stays attributed to the scope it was counted in |
+| Request class | grouping used by the limits, e.g. `satcat`, `auth` (later `gp`, `gp_history`); for LL2 `ll2_api` and `ll2_throttle_status` (7.2) |
+| Request type | the specific purpose, e.g. `satcat_full`, `satcat_delta`, `login`, `session_check`, `logout`; for LL2 the seven types of 7.2 |
+| Parameters | structured JSON with **safe** values only, validated against an allowlist per request type: NORAD selections, date filters, the SATCAT `FILE` bookmark, mode flags; for LL2 the approved allowlist of 7.2 (validated filters, `limit`/`offset`, public launch UUIDs). Never credentials, API keys, cookies, tokens, headers, base URLs or hosts, complete URLs or raw query strings (also not a validated LL2 `next` URL) or bodies |
 | Status | see the state machine below |
 | Timestamps | creation (planning), start of sending, end (outcome known); database clock |
 | HTTP status | the status code when a response was received, else empty |
-| Error category | internal category (below), `unknown_error` when nothing else applies |
+| Error category | one of the approved request error categories: the run categories of 6.6 plus `unknown_error` [approved, D15] |
 | Error description | short, redacted text through the existing redaction layer; never response bodies |
+| Possibly delivered | for `transport_error` only: whether the request may have reached the server; decides whether the row counts (state machine below); schema detail whether column or derived |
+| Retry reference [approved, D15] | `retry_of_request_id`: for a new attempt, the request row of the previous attempt (same source; schema detail: composite foreign key, and whether one attempt can be followed by more than one new attempt); `retry_reason`: why the attempt was made, one of `network_error`, `http_5xx`, `after_rate_limit_wait`, `administrator`. Both set for a new attempt, both empty for a first attempt |
+| Class slot | for classes with a "once per slot" rule (SATCAT: the UTC day), the slot the gate assigned; empty for other classes (schema detail: column or derived) |
 | Records received | number of records in the response, when available, written only in the transition to the final state and never afterwards. The validation and baseline result of a `satcat_full` request is **not** stored here: it is in `external_catalog_import_outcomes` (6.1 A.6), which references the request |
 
 Never stored [approved]: passwords, API keys, cookies, CSRF or session
@@ -898,14 +941,20 @@ sensitive URLs (with credentials or tokens), complete request bodies
 (the login body holds the password) or response bodies, the `whoami`
 `identity`.
 
-Schema details still to review: whether the class slot (below) is a
-column or derived, the list of error categories, whether a
-`possibly_delivered` flag for transport errors is a column or derived
-from the category, a reference from a new attempt to the earlier
-request, response size, whether "records received" is a column at all
-(it may be left to the outcome table and the run counters), and
-whether a request row also records the account scope it was gated
-under (open, 7.3).
+Decided in the eighth step (D15, 17.11), no longer open: the request
+records its account scope; a new attempt references the previous one
+with a reason from the approved list; the error categories are the run
+categories plus `unknown_error`; the class-slot backstop is keyed on
+the account scope (below).
+
+Schema details still to review in the implementation design: column
+types and exact constraint definitions; whether the class slot and
+"possibly delivered" are columns or derived; the exact lifecycle
+checks per status; response size; whether "records received" is a
+column at all (it may be left to the outcome table and the run
+counters); indexes; the mapping of individual HTTP-client exception
+types to `transport_error` with or without "possibly delivered" (the
+principle is fixed: when in doubt, possibly delivered, 7.2 item 10).
 
 **State machine** [approved]:
 
@@ -932,7 +981,8 @@ Rules [approved]:
 * Once `sending` is recorded, the row can **never** become `not_sent`.
 * Recovery of a dead process: `planned` → `not_sent`; `sending` →
   `unknown`. Recovery runs only for runs that are no longer alive (the
-  existing stale-run rule), never for a live process.
+  existing stale-run rule, or runs that have already ended), never for
+  a live process ("Recovery" below).
 * `unknown` requests are **never** repeated automatically: neither the
   client nor recovery resends the request of an `unknown` row. Whether a
   later run may request the same data is a source rule: for Space-Track
@@ -947,7 +997,22 @@ Rules [approved]:
 * Final statuses (`completed`, `transport_error`, `unknown`, `not_sent`)
   are immutable. The implementation must enforce the allowed transitions
   transactionally, in the database (constraints and an update trigger,
-  as for `import_runs`), not only in application code.
+  as for `import_runs`), not only in application code. Allowed
+  transitions: `planned` → `sending` or `not_sent`; `sending` →
+  `completed`, `transport_error` or `unknown`; nothing else. The
+  identity of a row (source, run, account scope, class, type,
+  parameters, retry reference) never changes.
+* **Append-only protection** [approved]: rows are never deleted;
+  DELETE and TRUNCATE are refused in the database (as for the immutable
+  foundation tables), not only by the absence of a delete path.
+* **No unfinished registrations** [approved, D15]: every request that
+  reached `sending` is finalised by the client, also when an unexpected
+  error occurs between sending and recording the outcome (for example
+  in a `finally` path): `completed` when a response was received,
+  otherwise `transport_error`, counted as possibly delivered when it is
+  not certain that nothing was delivered. A row the client could not
+  finalise (process killed) is left to recovery, which makes it
+  `unknown`.
 
 `failed` is **not** a request status: it is the status of an
 `ImportRun`. A run that fails can contain requests in any final state.
@@ -996,7 +1061,29 @@ in this order [approved]:
    all sources of the scope in a counting state whose start of sending
    lies within each configured window (for Space-Track 60 s and
    3,600 s) of the time read in step 3, and refuse if any row of the
-   scope is in an unresolved state that makes the count unreliable (7).
+   scope is **unresolved**, because that makes the count unreliable (7).
+
+   **Definition of an unresolved request** [approved, D16]: a request
+   row in `sending` whose `ImportRun`
+   * is no longer `running` (it ended, or was failed, while the row
+     stayed `sending`), or
+   * is still `running` but has a **stale heartbeat**: its last
+     heartbeat is older than the stale threshold, or it has **no
+     heartbeat at all** (a missing heartbeat counts as stale).
+
+   The stale threshold is the **same threshold `ingestion fail-stale`
+   uses** to decide that a run is stale, so the gate and recovery never
+   disagree about whether a run is alive. A `sending` row of a healthy
+   running run (recent heartbeat) is **in flight**: it counts towards
+   the account windows like every counting row, but it does **not**
+   block other requests. Two healthy runs in one scope (for example the
+   two LL2 development sources) can therefore send in turn without
+   refusing each other. A `planned` row is never unresolved: it does not
+   count and blocks nothing until recovery or its run moves it to
+   `not_sent`. How the gate reads the run status and heartbeat (join in
+   the gate query) is an implementation detail; it is read in the gate
+   transaction after the scope lock and evaluated against the time of
+   step 3.
 6. Set the request from `planned` to `sending`, with that time as its
    start of sending.
 7. Commit.
@@ -1012,16 +1099,75 @@ serialises competing processes, also across sources of the same
 scope. A refused gate leaves the row `planned` (or the run moves it to
 `not_sent` when it gives up), never `sending`.
 
+**Run lock and register transactions** [approved, D16]. The register
+writes its rows (planning, gate, finalisation) in short transactions of
+its own, separate from the importer's data transaction (step 2). Each
+insert of a request row checks its foreign key to `import_runs`, and in
+PostgreSQL that check takes a `FOR KEY SHARE` lock on the run row.
+Fact from the current code: the existing
+`ExternalDataSourceService._lock_import_run` locks the run row with
+`FOR UPDATE` and keeps it until the importer commits, and the LL2
+importer makes HTTP calls after `register_payload` /
+`register_failed_record` without committing first (lookup batches, the
+scope check). `FOR UPDATE` conflicts with `FOR KEY SHARE`, so the
+register's separate session would wait for the importer's own
+transaction: a hang that PostgreSQL cannot detect as a deadlock.
+Decided:
+
+* `_lock_import_run` locks the run row with **`FOR NO KEY UPDATE`**
+  instead of `FOR UPDATE` (in SQLAlchemy `with_for_update(key_share=True)`,
+  an implementation detail). This is a change to existing generic
+  service code, not to any table.
+* `FOR NO KEY UPDATE` conflicts with itself, so writers of the **same**
+  `ImportRun` (payload registration, failed records, heartbeat,
+  completion, failure, `fail-stale`) stay serialised exactly as before.
+* It does not conflict with `FOR KEY SHARE`, so registering requests
+  from a separate session never waits for the run lock. The run's key
+  is never updated, so nothing that `FOR UPDATE` protected is lost.
+* The LL2 commit pattern (one commit per window or lookup batch) is not
+  changed for this.
+
+**Recovery** [approved, D16]. `ingestion fail-stale` recovers request
+rows together with their run:
+
+1. Find a stale run and its account scope (through the source's link,
+   7.3) without taking locks.
+2. Lock the **account-scope row** first, then the **`ImportRun`** row
+   (with `SKIP LOCKED`, as today), and check again under the locks that
+   the run is still stale.
+3. In the same transaction: fail the run (category `interrupted`, as
+   today), move its `planned` rows to `not_sent` and its `sending` rows
+   to `unknown`, and commit.
+
+The lock order is **account scope → `ImportRun`**: any transaction that
+needs both locks takes the scope lock first, and the gate itself takes
+only the scope lock, so recovery and the gate cannot deadlock.
+
+**Recovery backstop**: request rows that are still `planned` or
+`sending` although their run has **already ended** (`completed`,
+`completed_with_warnings` or `failed`, for example because a process
+died between finalising the run and finalising a request row) are
+recovered the same way, under the scope lock: `planned` → `not_sent`,
+`sending` → `unknown`. Until then such a `sending` row is unresolved
+(step 5) and blocks its scope. Whether the backstop runs as part of
+`ingestion fail-stale` or as its own command, and whether it also
+records a summary, is an implementation detail. Recovered requests are
+**never** resent automatically (6.6).
+
 Account-wide windows and class rules are checked **separately**: the
 account windows count all request classes of the account scope (except
 classes a source explicitly configures as not counting, 7.2); a class
 rule only looks at its own class. Per-object rules (GP_HISTORY) are not
 windows and belong to D3.
 
-**Database backstop for class slots** (schema detail, principle
-approved): a partial unique index on (source, class slot) restricted to
-rows in a counting state, with the slot defined per UTC day for SATCAT
-(both `satcat_full` and `satcat_delta` use the same slot). It only
+**Database backstop for class slots** [approved, D15; exact index
+definition a schema detail]: a partial unique index on (**account
+scope, request class, class slot**) restricted to rows in a counting
+state, with the slot defined per UTC day for SATCAT (both
+`satcat_full` and `satcat_delta` use the same class and slot). It is
+keyed on the account scope, not on the source, because the Space-Track
+frequency rules apply per account; while Space-Track has one source in
+its scope the result is the same. It only
 covers classes with a "once per slot" rule; it is never used for the
 sliding account windows, so it cannot block all requests in a time
 window. The sliding-window check itself stays the transactional gate
@@ -1038,8 +1184,12 @@ these volumes.
 **Status** [approved, D10, 17.7]: from phase 3.5.3 the existing Launch
 Library 2 integration ([ll2-ingestion-design.md](ll2-ingestion-design.md))
 uses the request register. LL2 is **not** exempt and is not a temporary
-exception: the LL2 adaptation is part of phase 3.5.3 (12.1). The
-concrete schema, configuration names and code are not approved.
+exception: the LL2 adaptation is part of phase 3.5.3 (12.1). The request
+classes, types and parameter allowlist, the absence of LL2 windows in
+3.5.3, the treatment of `/api-throttle/`, the conservative handling of
+uncertain HTTP-client errors and the retry references are approved
+(D15, 17.11). The concrete schema, configuration names and code are not
+approved, and none of this is implemented yet.
 
 **Principle: register, do not redesign.** The LL2 import semantics and
 functionality stay as they are: source keys and their hosts, run kinds
@@ -1058,40 +1208,73 @@ maximum). Only what is needed to register requests correctly changes:
    retry or of a request repeated after a 429 wait. Each gets its own
    row, committed as `planned`, then moved to `sending` by the gate
    before any byte is sent, then finalised (`completed` with the HTTP
-   status, including 429 and 5xx, or `transport_error`).
-2. **Request classes and types for LL2** are LL2-specific (proposed
-   grouping: launch listing, launch detail, throttle status; names
-   open). Parameters hold the validated filters, `limit`/`offset` and
-   the launch id only, never the API key, the `Authorization` header or
-   a `next` URL.
-3. **LL2 limits are LL2 configuration**: LL2 account-scope windows and
-   any LL2 class rules are configured separately from Space-Track. The
-   values, and whether LL2 starts with registration and the generic
-   gate rules only (relying, as now, on LL2's own 429 responses), are
-   **open** (17.7). Whatever is configured must not tighten LL2 beyond
-   what is needed for correct registration without a separate decision.
-   Whether `/api-throttle/` requests count towards LL2 windows is an LL2
-   setting (per the LL2 FAQ they do not count against LL2's limit);
-   they are registered either way.
+   status, including 429 and 5xx, or `transport_error`). Every new
+   attempt references the previous attempt (`retry_of_request_id`) with
+   its reason (`retry_reason`: `network_error`, `http_5xx` or
+   `after_rate_limit_wait`; 7.1) [approved, D15]. The number of
+   attempts, the backoff and the waits stay as they are.
+2. **Request classes, types and parameters for LL2** [approved, D15]:
+   two classes, **`ll2_api`** (every launch request) and
+   **`ll2_throttle_status`** (`/api-throttle/`), and seven types. The
+   parameters of each type are validated against this allowlist; any
+   other key is refused:
+
+   | Type | Class | Code path (current client and importer) | Parameters stored |
+   | --- | --- | --- | --- |
+   | `launch_window_list` | `ll2_api` | window listing | `mode`, `limit`, the scope fields, `last_updated__gte` / `last_updated__lte` |
+   | `launch_count` | `ll2_api` | count request (`mode=list`, `limit=1`) | `mode`, `limit`, the scope fields, the filter used |
+   | `launch_next_page` | `ll2_api` | followed `next` page | `limit` and `offset` parsed from the validated `next` URL, plus the original filters |
+   | `launch_id_lookup` | `ll2_api` | lookup of launches by id (batch) | `mode`, `limit`, the list of launch ids |
+   | `launch_scope_check` | `ll2_api` | scope check for candidates | `mode`, `limit`, the scope fields, the list of launch ids |
+   | `launch_detail` | `ll2_api` | detail request | `launch_id`, `mode` |
+   | `throttle_status` | `ll2_throttle_status` | `/api-throttle/` | none |
+
+   Launch ids are the **public LL2 launch UUIDs** and are stored as
+   such (no hash or count instead). **Never stored**: the API key, the
+   `Authorization` header, credentials, the base URL or host, the
+   complete `next` URL or raw query string, response bodies (including
+   the `ident` field and the other fields of `/api-throttle/`).
+3. **No LL2 windows in phase 3.5.3** [approved, D15]: LL2 is
+   introduced with registration and the generic gate rules only (the
+   account-scope lock, refusal while a request in the scope is
+   unresolved, refusal when the register is unreliable). No LL2
+   account-scope windows and no LL2 class rules are configured; LL2
+   keeps relying, as now, on its own 429 responses and the per-run
+   request budget. Introducing LL2 windows later needs its own decision;
+   whatever is configured then must not tighten LL2 beyond what is
+   needed without that decision. **`/api-throttle/`** requests are
+   registered and gated, but they do **not** count towards the existing
+   per-run request budget (as today), and, if LL2 windows are ever
+   configured, the class `ll2_throttle_status` does not count towards
+   them (per the LL2 FAQ they do not count against LL2's limit).
 4. **Waiting**: a 429 wait in the LL2 client stays a wait before a
    **new** request; the request answered with 429 is final (`completed`,
-   HTTP 429). A gate that defers because an LL2 account window is full
-   is the deferral of 7 and stays within the existing maximum wait.
-5. **Transactions**: LL2 commits imported data per window. Request rows
-   are written in their own transactions (7.1 step 2), so rolling back a
-   window never removes request rows, and the LL2 importer does not hold
-   its source lock (or the scope lock) in an open data transaction while
-   calling the gate.
+   HTTP 429). Because no LL2 windows exist in 3.5.3 (item 3), the gate
+   never defers an LL2 request for a full window; should LL2 windows be
+   introduced later, such a deferral is the deferral of 7 and stays
+   within the existing maximum wait.
+5. **Transactions**: LL2 commits imported data per window or lookup
+   batch, unchanged. Request rows are written in their own transactions
+   (7.1 step 2), so rolling back a window never removes request rows,
+   and the LL2 importer does not hold its source lock (or the scope
+   lock) in an open data transaction while calling the gate. The run
+   lock the importer may hold in its open data transaction is taken
+   `FOR NO KEY UPDATE` (7.1, "Run lock and register transactions",
+   D16), so it does not block the register's inserts.
 6. **Failure of the register**: if a request row cannot be written or
    the gate cannot determine the register state, no request is sent
    and the LL2 run fails with the existing category for database errors
    (`database_error`). Together with item 8 this is one of the two
    intended changes in failure behaviour.
 7. **Recovery**: `ingestion fail-stale` recovers LL2 request rows as for
-   every source (6.6); a stuck LL2 `sending` row blocks new requests of
-   every source in the same account scope until then (for the shared
-   development scope of 7.3: both development sources), as a stale LL2
-   run already blocks new runs of its own source.
+   every source (6.6, 7.1 "Recovery"), including the backstop for rows
+   of runs that have already ended. An **unresolved** LL2 `sending` row
+   (7.1 step 5: its run is no longer `running` or has a stale or missing
+   heartbeat) blocks new requests of every source in the same account
+   scope until then (for the shared development scope of 7.3: both
+   development sources), as a stale LL2 run already blocks new runs of
+   its own source. A `sending` row of a healthy running LL2 run blocks
+   nothing, so the two development sources can run at the same time.
 8. **Gate refusal because of an unresolved request** [approved, D13,
    decision 46, 17.9]: when the generic request gate refuses an LL2
    request because a request in the same account scope is still
@@ -1142,20 +1325,36 @@ maximum). Only what is needed to register requests correctly changes:
    consecutive-429 counter and every other part of the LL2 import
    semantics. Item 6 (register cannot be written or read) is not
    changed by D14.
+10. **Uncertain HTTP-client errors are handled conservatively**
+    [approved, D15]: for every LL2 attempt that reached `sending`, the
+    client records a final state, also when an unexpected error occurs
+    (7.1, "No unfinished registrations"). An error raised before a
+    response was received whose delivery status is not certain (also
+    errors that are not transport errors in the HTTP library, such as a
+    decoding error) is recorded as `transport_error` that **may have been
+    delivered**, so it counts. Only an error that provably happened
+    before any byte was sent may be recorded as not delivered. The
+    in-client handling of these errors (which errors are retried, the
+    run category) does not change; only their registration is added.
+    The exact mapping of individual exception types is a detail of the
+    implementation design.
 
 **Never applied to LL2**: the Space-Track account values (20/min,
-200/h), class slots, schedule windows, authentication block and events
-(8.1), one login per run, `unknown_error` → `internal_error` mapping and
-the "no automatic retries" rule of 6.6. LL2 requests never count
+200/h), class slots and the class-slot backstop, schedule windows,
+authentication block and events (8.1), one login per run,
+`unknown_error` → `internal_error` mapping and the "no automatic
+retries" rule of 6.6. LL2 requests never count
 towards Space-Track windows, and Space-Track requests never towards
 LL2 windows.
 
-**Account scopes of LL2** (D12, 7.3): the two development sources
-(`launch_library_2_dev`, `launch_library_2_dev_historical`) share one
-account scope for now, as a conservative interim configuration; the
-scope of the production source (`launch_library_2`) is open. Assigning
-LL2 sources to scopes changes no LL2 functionality and no LL2 limit
-setting.
+**Account scopes of LL2** (D12, D17, 7.3): the two development sources
+(`launch_library_2_dev`, `launch_library_2_dev_historical`) share the
+scope `launch_library_2_development` for now, as a conservative interim
+configuration; the production source (`launch_library_2`) gets its own
+scope `launch_library_2_production`, provisionally. Both are technical
+interim assignments, not a statement about LL2 account identities.
+Assigning LL2 sources to scopes changes no LL2 functionality and no LL2
+limit setting.
 
 **Future sources** [approved]: every new external data source must use
 the register and the gate from its first request, and is assigned to
@@ -1170,10 +1369,15 @@ table name, its role, the storage of the source–scope relation in a
 separate link table, the database invariant and its enforcement with
 one deferred constraint trigger on `external_data_sources` (decision
 45), the locking rule, the creation and migration rules and the
-interim LL2 configuration below are approved.
+interim LL2 configuration below are approved, together with the
+eighth-step decisions (D17, 17.11): the scope keys `spacetrack`,
+`launch_library_2_production` and `launch_library_2_development`, the
+provisional own scope of `launch_library_2`, and the required
+`account_scope_key` at source registration.
 The concrete schema (final columns, types, constraints, indexes,
 trigger code, migration code) is **not** approved; it is reviewed with
-the complete schema. Everything marked "open" is still to be decided.
+the complete schema in the implementation design. Everything marked
+"open" is still to be decided.
 
 **Purpose.** An account scope represents one external rate budget: the
 provider-side account (or anonymous client) whose limits are shared by
@@ -1185,15 +1389,29 @@ holds no credentials or secrets.
 
 1. **Separate table** `external_api_account_scopes`: one row per account
    scope, with its own INTEGER primary key and a stable, unique,
-   human-readable identification (exact columns open). Rows are created
-   explicitly by an administrator or a migration, never derived from a
-   URL or host.
+   human-readable **key** (approved keys below; other columns open).
+   Rows are created explicitly by an administrator or a migration, never
+   derived from a URL or host.
+
+   **Approved scope keys** [approved, D17]:
+
+   | Scope key | Sources | Nature |
+   | --- | --- | --- |
+   | `spacetrack` | the Space-Track source(s) (`spacetrack`, created by its own registration) | own scope (rule 7) |
+   | `launch_library_2_production` | `launch_library_2` | provisional own scope of the production LL2 source |
+   | `launch_library_2_development` | `launch_library_2_dev`, `launch_library_2_dev_historical` | interim shared scope (below) |
+
+   This division is a **technical, provisional** assignment. It is not a
+   determination of which external accounts the sources use: no scope
+   records or implies an account identity.
 2. **Every `ExternalDataSource` belongs to exactly one account scope**,
    required for every source (also for a source without external API
    requests, such as the future bulk-file source of 6.5, where the
    assignment has no effect on limits). The relation is stored in a
-   **separate link table**, provisional name
-   **`external_data_source_account_scopes`** (decision 44, below);
+   **separate link table**
+   **`external_data_source_account_scopes`** (decision 44, below; the
+   name, provisional in decision 44, is confirmed in the eighth step,
+   17.11);
    `external_data_sources` keeps its table structure, columns, keys,
    constraints, data and existing triggers; only one deferred
    constraint trigger is added to it (decision 45). A scope that has
@@ -1303,13 +1521,28 @@ open]:
 link are created in **one transaction**. The only creation path is the
 generic `ExternalDataSourceService.create_data_source`, used today by
 `ll2-register-source`. It must insert the link in the same transaction
-(otherwise the commit fails on the deferred trigger). The scope is chosen
-explicitly per source key from a fixed assignment, never derived from
-a URL or host. A key without an assignment is refused, and there is no
-default scope. The LL2 registration command keeps its arguments, checks
-and results; the only change is the extra link row. Where the
-key-to-scope assignment lives (source registry, configuration, or an
-explicit argument) is open.
+(otherwise the commit fails on the deferred trigger).
+
+**Required `account_scope_key`** [approved, D17]: `create_data_source`
+gets a **required** argument `account_scope_key`, without a default. In
+the caller's transaction it inserts the source, looks up the scope by
+that key (refusing an unknown key, so nothing is committed), and inserts
+the link. Callers choose the scope explicitly, never derived from a URL
+or host:
+
+* `ll2-register-source` keeps its own arguments, checks and results; it
+  passes the scope key from a fixed LL2 assignment per source key (the
+  three LL2 keys to the two LL2 scopes above). An LL2 key without an
+  assignment is refused. The only visible change is the extra link row;
+* the Space-Track source registration passes `spacetrack`;
+* generic tests that create sources with arbitrary keys pass a test
+  scope explicitly.
+
+There is no default scope. Where the fixed LL2 assignment is kept in
+code or configuration, and the exact error a caller sees for an unknown
+key, are implementation details. Because `create_data_source` is
+existing service code, the new argument is a change to its signature;
+the `external_data_sources` table itself is not changed by it.
 
 **Migration** [approved, decisions 44 and 45; code and downgrade
 open]: one migration, in one transaction. The backfill of existing
@@ -1318,15 +1551,16 @@ migration**:
 
 1. create `external_api_account_scopes` and
    `external_data_source_account_scopes`;
-2. create the scope rows whose assignment is decided: one for
-   Space-Track (its own scope, rule 7) and one interim shared scope for
-   the LL2 development sources (below). No account identity is recorded
-   or assumed for either;
+2. create the three scope rows `spacetrack`,
+   `launch_library_2_production` and `launch_library_2_development`
+   (D17). No account identity is recorded or assumed for any of them;
 3. **backfill**: link every existing data source **explicitly**, by
-   key, to its decided scope. An existing source whose key has no
-   decided assignment (for example `launch_library_2`, whose scope is
-   open) makes the migration fail. There is **no default scope** and
-   nothing is assigned silently;
+   key: `launch_library_2` → `launch_library_2_production`;
+   `launch_library_2_dev` and `launch_library_2_dev_historical` →
+   `launch_library_2_development`; `spacetrack`, if it already exists,
+   → `spacetrack`. An existing source with any other key makes the
+   migration fail. There is **no default scope** and nothing is
+   assigned silently;
 4. **completeness check**: verify that no data source is left without a
    link, and fail the migration otherwise;
 5. create the triggers: the one deferred constraint trigger on
@@ -1341,6 +1575,21 @@ row is created by the migration, and the source and its link are
 created later by the Space-Track source registration, in one
 transaction.
 
+The **downgrade** is open. Recommendation, not yet approved: follow
+the foundation's rule and refuse while any of the new tables contains
+rows (in practice on every installation with a registered source,
+because every source has a link). It is decided in the implementation
+design.
+
+**Test databases** [approved, D17]: the new tables are PostgreSQL-
+specific (constraint triggers, partial unique indexes, JSONB, row-lock
+modes). They are **excluded** from the SQLite database of the API tests,
+in the same way as the two tables excluded there today; the behaviour
+of the new tables is tested only against PostgreSQL. Because the
+PostgreSQL tests create their schema with `create_all` and not with the
+migration, the scope rows those tests need are created by the test
+setup (implementation detail).
+
 **Consistency of migration, registration and gate**: the migration
 links every source that exists before it runs. Registration links every
 source created afterwards, in the same transaction, guarded by the
@@ -1353,10 +1602,11 @@ the scope row without a race. Once a move procedure exists, it must
 lock the link row and both scope rows in a fixed order so that the gate
 never locks a scope that is no longer current (open).
 
-**Interim LL2 configuration** [approved, conservative, D12]:
+**Interim LL2 configuration** [approved, conservative, D12 and D17]:
 
 * `launch_library_2_dev` and `launch_library_2_dev_historical` are
-  assigned to the **same** account scope for now.
+  assigned to the **same** account scope, `launch_library_2_development`,
+  for now.
 * It is **not established** whether the two sources use the same
   external LL2 account. Their account identity is treated as
   **unknown**; the design does **not** assume two separate limit
@@ -1368,57 +1618,68 @@ never locks a scope that is no longer current (open).
 * Only after the account identity has been verified may the sources be
   moved to separate scopes, by an explicit, recorded administrative
   decision (procedure open).
-* The assignment changes no LL2 functionality and no LL2 limit setting:
-  the LL2 window values stay as decided for 7.2 (open); without
-  configured windows the shared scope only means shared serialisation
-  at the gate and shared refusal while a request of the scope is
-  unresolved.
-* The scope of the production source `launch_library_2` (its own scope,
-  or shared with the development sources) is open; it is decided with
-  the same verification. Until then it must not be assumed to share a
-  budget with Space-Track (rule 7). If that source exists in a database
-  when the migration runs, its scope must be decided first; otherwise
-  the migration fails by design (no default scope).
+* The assignment changes no LL2 functionality and no LL2 limit setting.
+  No LL2 windows are configured in 3.5.3 (7.2 item 3), so the shared
+  scope only means shared serialisation at the gate and shared refusal
+  while a request of the scope is unresolved (7.1 step 5; a request in
+  flight of a healthy run does not block).
+* The production source `launch_library_2` gets its **own** scope
+  `launch_library_2_production`, provisionally [approved, D17]. This is
+  a technical choice, not a finding that production and development use
+  different accounts or budgets; LL2 account identities stay
+  unverified. Should verification show a shared budget, moving the
+  source needs the move procedure (open). It never shares a scope with
+  Space-Track (rule 7).
 
 **Effects.**
 
 * Two runs of different sources in one scope may still run at the same
   time (the one-active-run rule is per source and unchanged); their
   requests are serialised and counted together at the gate.
-* An unresolved request (`sending` of a dead process, not yet
+* An unresolved request (7.1 step 5: `sending` while its run is no
+  longer `running` or has a stale or missing heartbeat, not yet
   recovered) of one source blocks new requests of every source in the
-  scope until `ingestion fail-stale` has recovered it (7.1 step 5).
+  scope until `ingestion fail-stale` has recovered it. A request in
+  flight of a healthy run counts but blocks nothing.
 
 **Open schema and implementation decisions** (not decided here):
 
-* columns of `external_api_account_scopes` (identifier, provider,
-  description, lifecycle flags) and their constraints and indexes;
+* columns of `external_api_account_scopes` other than the key (name,
+  provider, description, lifecycle flags) and their constraints and
+  indexes;
 * where account-window values are kept: configuration per scope in the
   environment, columns of the scope row, or a separate structure;
 * final columns, types, constraints and indexes of
-  `external_data_source_account_scopes` (the name is provisional), and
-  the code of its triggers;
+  `external_data_source_account_scopes`, and the code of its triggers;
 * the exact code, function and name of the deferred constraint trigger
   on `external_data_sources` (its existence is decided, decision 45),
   and of the guard and TRUNCATE triggers on the link table; whether
   `external_data_sources` is already protected against TRUNCATE by the
   existing foundation objects (if not, adding such protection would be
-  a further change to that table and needs its own decision);
-* where the fixed key-to-scope assignment lives, and how registration
-  passes it to `create_data_source`;
-* the downgrade procedure of the migration (the foundation's downgrade
-  refuses while its tables contain rows);
-* whether `external_api_requests` also stores the scope a request was
-  gated under (a snapshot, so that moving a source later does not
-  re-attribute past requests), or derives it through the source;
+  a further change to that table and needs its own decision).
+  [assumption, not verified]: a plain TRUNCATE is refused because other
+  tables reference it, and `TRUNCATE … CASCADE` would reach the payload
+  and observation tables, whose TRUNCATE triggers abort it; to be
+  confirmed by a PostgreSQL test;
+* where the fixed LL2 key-to-scope assignment is kept in code or
+  configuration (the required `account_scope_key` argument itself is
+  decided, D17);
+* the downgrade procedure of the migration (recommendation above);
+* how a failure of the deferred trigger at commit is reported to the
+  caller (it surfaces as an integrity error at commit, outside the
+  service's own conflict errors);
 * the procedure and audit for moving a source to another scope
   (actor, reason, not while a run of the source is active, effect on
-  windows that contain earlier requests, lock order with the gate);
-  until it exists, links cannot be changed;
+  windows that contain earlier requests, lock order with the gate, and
+  the effect on requests that already reference the old link); until it
+  exists, links cannot be changed;
 * whether the gate additionally locks the source row;
-* the scope of `launch_library_2` (to be decided before the migration
-  runs on a database that contains that source) and the verification of
-  LL2 account identities.
+* the verification of LL2 account identities (it no longer blocks the
+  migration, because every LL2 key has a decided scope).
+
+Decided since the earlier version of this list (D15, D17, 17.11):
+requests store the scope they were gated under (7.1); the scope keys
+and the scope of `launch_library_2`; the required `account_scope_key`.
 
 ## 8. Authentication
 
@@ -1485,8 +1746,9 @@ answers above):
 
 **Status** [approved]: procedure, outcome classes, blocking rules and
 the generic table name **`external_api_auth_events`**, its
-responsibilities and retention are approved; the concrete schema is
-**not** approved yet (schema details below).
+responsibilities and retention are approved, and so is the actor
+reference to `users.id` (D17, 17.11); the concrete schema is **not**
+approved yet (schema details below).
 
 **Procedure per run** (every HTTP step is a row in
 `external_api_requests`, 7.1):
@@ -1550,19 +1812,39 @@ Further event types would need a separate decision.
   `auth_block_cleared`;
 * every event references the source and, where applicable, the import
   run and the request in `external_api_requests` that caused it;
-* every event records an **actor**: `system` (or another recognisable
-  system actor) for automatic events; for administrative actions the
-  administrator given explicitly to the CLI. An unknown or missing actor
-  is never recorded as an administrator: the command refuses instead;
-* a reason category for failures and blocks, and a mandatory, redacted
-  free-text reason for `auth_block_cleared`;
+* every event records an **actor**: `system` for automatic events; for
+  administrative actions an **existing user**, recorded as a reference
+  to **`users.id`** [approved, D17]. The command resolves the
+  administrator given explicitly to the CLI to an existing user and
+  refuses when no such user exists; an unknown or missing actor is never
+  recorded as an administrator, and the actor is never stored as free
+  text;
+* a reason category for failures and blocks, and a mandatory, redacted,
+  non-empty free-text reason for every administrative action
+  (`auth_block_cleared`);
 * never stored: credentials, the `whoami` `identity`, cookies, tokens,
   headers, response bodies.
 
+**Existing user and authorization architecture** (fact, corrected in
+the eighth step): the application already has a `users` table with
+roles (`backend/app/models/user.py`, migration
+`b9e4c1d7a2f3_add_users_and_sessions`): an INTEGER primary key, a
+unique normalised email, an Argon2id password hash, a `role` limited by
+`ck_users_role` to the roles of `UserRole` (currently only `admin`),
+and an `is_active` flag. Administrators are created with the CLI command
+`create-admin`; admin-only API endpoints use these accounts with
+sessions and CSRF protection. The earlier statement that the foundation
+has no admin user table was wrong. The actor reference of
+`external_api_auth_events` uses this table (foreign key `ON DELETE
+RESTRICT`); it does not introduce a separate user model. Whether the
+command also requires the user to be active and to have the `admin`
+role, and how the CLI identifies the user (for example by email), are
+implementation details to be decided with the command's options.
+
 Schema details still to review: column list and types, the set of
-reason categories, whether the actor is free text or a reference to a
-future user model (there is no admin user table in the foundation),
-indexes.
+reason categories, the actor columns (a `system`/administrator
+distinction plus the nullable reference to `users.id`, required for
+administrative events) and their checks, indexes.
 
 **Check and concurrency.** The block status and the series are read in
 the gate transaction under the account-scope lock (7.1, 7.3; before
@@ -1577,8 +1859,9 @@ lock only serialises.
 action, the CLI command **`spacetrack-auth-unblock`** (name approved; the
 exact options and implementation are part of phase 3.5.3), which:
 
-* requires a recorded actor (the administrator, given explicitly) and a
-  mandatory reason; without either it refuses;
+* requires a recorded actor (the administrator, given explicitly and
+  resolved to an existing user in `users`) and a mandatory reason;
+  without either it refuses;
 * refuses when no block is active;
 * appends one `auth_block_cleared` event under the account-scope lock
   (7.3);
@@ -1701,7 +1984,7 @@ scope, historical GP only after a separately approved design) is
 | Phase | Content | Acceptance criteria |
 | --- | --- | --- |
 | **3.5.2a Verification** (no code) — **done 2026-12-21, partly resolved** | Resolve V1–V13 using the login-gated documentation (operator logged in through the browser) and, if granted, the test server; consult the `satcat`/`satcat_debut` model definitions; confirm citation wording | Result in section 15; follow-up in section 16 (model definitions, `satcat` response: V1 and V7 field list resolved, V4 resolved for `satcat` only). Completion: D1, D2, D4, D6 and D7 approved (schema details not approved), D5 approved as future architecture, D3 open for 3.5.5 (section 17) |
-| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, account scopes `external_api_account_scopes` and the link table `external_data_source_account_scopes` (7.3), `external_api_auth_events` and `external_catalog_import_outcomes` (after schema approval), gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending (`database_error`); a gate refusal because of an unresolved request in the account scope sends nothing and ends the LL2 run `failed` with `rate_limit` and an error summary that names the internal request gate, states that it is not an HTTP 429 from LL2, names an unresolved `sending` request as a possible cause and points to `ingestion fail-stale`, while real HTTP 429 handling is unchanged; a gate refusal of an `/api-throttle/` request after an HTTP 429 does not end the run: the client treats the throttle status as unavailable, waits the existing default wait, and the next actual LL2 request passes the gate again (and, if refused because of an unresolved request, ends the run with `rate_limit` as above), with retries, request budget and 429 counter unchanged; LL2 rows are recovered by `fail-stale` like Space-Track rows; every data source has exactly one link in `external_data_source_account_scopes` (existing LL2 sources linked explicitly by the migration, without changing LL2 behaviour or limit settings; the migration fails on any source without a decided assignment and verifies that none is left unlinked); `external_data_sources` keeps its table structure, columns, keys, constraints, data and existing triggers, with exactly one new deferred constraint trigger (decision 45); a source and its link inserted one after the other in one transaction commit successfully, and a transaction that creates a source without its link fails at commit (7.3); `create_data_source` and `ll2-register-source` create the source and its link in one transaction with unchanged arguments and results; links cannot be deleted or changed; the gate refuses a source without a link; Space-Track has its own scope and shares it with no LL2 source; `launch_library_2_dev` and `launch_library_2_dev_historical` are in one shared scope; the gate locks the scope row and reads `clock_timestamp()` after the lock; with two concurrent processes on two sources of one scope, requests are serialised and counted together in the scope's account windows, while source- and class-specific rules of one source are never applied to the other; an unrecovered `sending` row of one source blocks the other sources of its scope until `fail-stale`; requests in different scopes do not wait for each other's lock; authentication events and block lifting take the same scope lock; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the account-scope lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
+| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, account scopes `external_api_account_scopes` and the link table `external_data_source_account_scopes` (7.3), `external_api_auth_events`, `external_catalog_import_outcomes` and `external_catalog_rejected_records` (after schema approval), the run-lock change to `FOR NO KEY UPDATE` and the extension of `ingestion fail-stale`, gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate, with class `ll2_api` or `ll2_throttle_status`, one of the seven approved LL2 types and only allowlisted parameters (public launch UUIDs stored, no API key, header, host or URL); every LL2 retry attempt references its previous attempt with an approved `retry_reason`; no LL2 windows are configured and `/api-throttle/` still does not count against the per-run request budget; an unexpected or uncertain HTTP-client error leaves no `sending` row behind and is recorded as possibly delivered unless non-delivery is certain; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending (`database_error`); a gate refusal because of an unresolved request in the account scope sends nothing and ends the LL2 run `failed` with `rate_limit` and an error summary that names the internal request gate, states that it is not an HTTP 429 from LL2, names an unresolved `sending` request as a possible cause and points to `ingestion fail-stale`, while real HTTP 429 handling is unchanged; a gate refusal of an `/api-throttle/` request after an HTTP 429 does not end the run: the client treats the throttle status as unavailable, waits the existing default wait, and the next actual LL2 request passes the gate again (and, if refused because of an unresolved request, ends the run with `rate_limit` as above), with retries, request budget and 429 counter unchanged; LL2 rows are recovered by `fail-stale` like Space-Track rows; `fail-stale` locks the account scope before the `ImportRun`, moves `planned` to `not_sent` and `sending` to `unknown` in the transaction that fails the run, also recovers `planned`/`sending` rows of runs that have already ended, and never resends a recovered request; with `_lock_import_run` taking `FOR NO KEY UPDATE`, a request row can be inserted from a separate session while the importer holds the run lock in an open data transaction (no wait), and writers of the same `ImportRun` are still serialised; every data source has exactly one link in `external_data_source_account_scopes` (existing LL2 sources linked explicitly by the migration, without changing LL2 behaviour or limit settings; the migration fails on any source without a decided assignment and verifies that none is left unlinked); `external_data_sources` keeps its table structure, columns, keys, constraints, data and existing triggers, with exactly one new deferred constraint trigger (decision 45); a source and its link inserted one after the other in one transaction commit successfully, and a transaction that creates a source without its link fails at commit (7.3); `create_data_source` requires `account_scope_key` (no default; an unknown key commits nothing) and creates the source and its link in one transaction; `ll2-register-source` keeps its arguments, checks and results and links each LL2 key to its fixed scope; links cannot be deleted or changed; the gate refuses a source without a link; exactly the scopes `spacetrack`, `launch_library_2_production` and `launch_library_2_development` are created by the migration; Space-Track has its own scope `spacetrack` and shares it with no LL2 source; `launch_library_2` is linked to `launch_library_2_production`; `launch_library_2_dev` and `launch_library_2_dev_historical` are in the shared scope `launch_library_2_development`; the gate locks the scope row and reads `clock_timestamp()` after the lock; with two concurrent processes on two sources of one scope, requests are serialised and counted together in the scope's account windows, while source- and class-specific rules of one source are never applied to the other; an unresolved `sending` row of one source (run no longer `running`, or stale or missing heartbeat by the `fail-stale` threshold) blocks the other sources of its scope until `fail-stale`, while a `sending` row of a healthy running run counts towards windows but blocks nothing (two healthy LL2 development runs do not refuse each other); requests in different scopes do not wait for each other's lock; authentication events and block lifting take the same scope lock; an administrative auth event references an existing `users.id` and has a non-empty reason, and the command refuses an unknown user; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the account-scope lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records, registers each of them in `external_catalog_rejected_records` and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes, rejected records and auth events are never updated after their final state or deleted; request error categories are limited to the run categories plus `unknown_error`; the class-slot backstop is unique per account scope, request class and slot; the new PostgreSQL-specific tables are excluded from the SQLite API-test database and tested against PostgreSQL; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
 | **3.5.4 Current GP (explicit scope)** | gp parser and fingerprint v1, `spacetrack-import gp`, random minute, scope in configuration | Guard refuses a second GP run within 60 minutes and outside minutes 10–20 / 40–50; one data request per run; repeated element sets are `unchanged`; current-orbit query follows section 5; missing EPOCH/CREATION_DATE produce warnings |
 | **3.5.5 Per-object history** (separate approval) | `gp_history` for a small object set, ledger, `trigger_type = historical` | No object is downloaded twice; historical observations never become current over regular ones; same `GP_ID` from `gp` and `gp_history` yields one record (if V3 holds) |
 | **Later, separate design** | baseline comparison and `external_catalog_comparisons` (6.7), bulk-file path (6.5), bulk registration service, orbital read model, identification candidates and approved identifications | Each with its own audit and approval |
@@ -1718,9 +2001,16 @@ In scope:
    integration and for every future source. This item includes the
    **adaptation of the existing Launch Library 2 integration** to the
    register and the gate (7.2): every LL2 HTTP request and attempt
-   registered and gated, LL2-specific classes, parameters and limits,
-   LL2 import semantics and functionality unchanged, existing LL2 tests
-   kept green plus tests for the registration.
+   registered and gated with its own row and retry reference, the
+   approved LL2 classes, types and parameter allowlist, no LL2 windows,
+   `/api-throttle/` outside the per-run budget, conservative
+   registration of uncertain HTTP-client errors, LL2 import semantics
+   and functionality unchanged, existing LL2 tests kept green plus
+   tests for the registration. It also includes the generic changes
+   the register needs: `_lock_import_run` taking `FOR NO KEY UPDATE`
+   (D16) and the extension of `ingestion fail-stale` with request
+   recovery under the lock order account scope → run, including the
+   backstop for runs that have already ended (D16).
 4. Rate limiting and concurrency protection: gate, PostgreSQL clock,
    account windows per account scope, SATCAT class slot (7, 7.1); the
    Space-Track policy configured for the Space-Track sources only. This
@@ -1728,22 +2018,24 @@ In scope:
    approval of their schema: the tables `external_api_account_scopes`
    and `external_data_source_account_scopes`, the database invariant
    "exactly one link per source", source creation together with its
-   link in one transaction, the migration that explicitly links every
-   existing source, the gate lock on the scope row, a Space-Track scope
-   of its own and the interim shared scope of the two LL2 development
-   sources, without changes to LL2 functionality or LL2 limit
-   settings.
+   link in one transaction with the required `account_scope_key`, the
+   migration that creates the scopes `spacetrack`,
+   `launch_library_2_production` and `launch_library_2_development` and
+   explicitly links every existing source, the gate lock on the scope
+   row, without changes to LL2 functionality or LL2 limit settings.
 5. Authentication events `external_api_auth_events` and block
    management, including the unblock command (8.1), after approval of
-   its schema.
+   its schema; administrative actors reference the existing `users`
+   table.
 6. SATCAT parser and fingerprint (16.4, 16.6).
 7. Full SATCAT import: first baseline and operator control imports
    (6.1 A).
 8. Validation of the full catalog: the eight rules, the levels and the
    outcome cases (6.1 A.3–A.5); the immutable import outcome table
    `external_catalog_import_outcomes` (6.1 A.6, D11) and the individual,
-   durable registration of rejected SATCAT rows (6.1 A.7), both after
-   approval of their schema.
+   durable registration of rejected SATCAT rows in
+   `external_catalog_rejected_records` (6.1 A.7), both after approval of
+   their schema.
 9. Daily delta import according to the approved rules (6.1 C).
 10. Error handling (6.6); no automatic retries of Space-Track requests,
     new attempts only by an explicit administrator action (LL2 keeps its
@@ -1751,7 +2043,9 @@ In scope:
 11. CLI integration (register source, `satcat` full/control and delta,
     unblock, recovery through the existing stale-run command).
 12. Tests against a controlled environment or mocks (fake Space-Track,
-    MockTransport); no production requests in tests.
+    MockTransport); no production requests in tests. The new
+    PostgreSQL-specific tables are excluded from the SQLite API-test
+    database (D17), which is a change to the test setup only.
 13. PostgreSQL tests for the database concurrency and the invariants
     (two processes at the gate, `clock_timestamp()` after the lock, slot
     backstop, immutable final states, append-only events, rejected rows
@@ -1759,7 +2053,11 @@ In scope:
     run in the same transaction, LL2 and Space-Track requests at the
     gate concurrently without affecting each other's limits, two sources
     of one account scope serialised and counted together at the scope
-    lock, recovery and authentication writes under the scope lock).
+    lock, recovery and authentication writes under the scope lock,
+    the unresolved-request definition including a missing heartbeat,
+    request inserts from a separate session while the run lock is held
+    `FOR NO KEY UPDATE`, recovery lock order and backstop, the
+    class-slot backstop per account scope).
 14. Documentation.
 
 Out of scope (not implemented in phase 3.5.3):
@@ -1781,10 +2079,15 @@ Out of scope (not implemented in phase 3.5.3):
   column is added (decision 44). The **only** addition is the one
   deferred constraint trigger of 7.3 (decision 45), which serves only
   to enforce that every new source has its account-scope link at
-  commit. The source–scope relation lives in the new link table;
+  commit. The source–scope relation lives in the new link table. (Not
+  table changes, and in scope under items 3 and 4: the lock mode of
+  `_lock_import_run`, the required `account_scope_key` of
+  `create_data_source`, and the extension of `ingestion fail-stale`.);
 * any change to LL2 import semantics or functionality beyond the
   register integration of 7.2 (no new LL2 features, no change of LL2
   identities, windows, checkpoints, findings or outcomes);
+* LL2 rate-limit windows (7.2 item 3);
+* the procedure for moving a source to another account scope (7.3);
 * outcome rows for SATCAT deltas (open, 6.1 A.6).
 
 ## 13. Open assumptions to verify
@@ -1864,13 +2167,48 @@ Where the design accepts an unknown, the decision is in section 17.
   (7.3): sources in different scopes never wait for each other.
   Accepted within a scope: sources that share a scope share its
   windows, wait for one lock, and are blocked together by an
-  unrecovered request of any of them.
-* **Interim LL2 scope too strict or mistaken for evidence** (D12): the
-  two LL2 development sources share a scope although their account
-  identity is unknown. This can only count or serialise more than
-  needed, never less; it is documented as conservative and never as
-  proof of a shared account (7.3). Moving them apart requires
-  verification first.
+  unresolved request (7.1 step 5) of any of them.
+* **Interim LL2 scopes too strict, too lenient or mistaken for
+  evidence** (D12, D17): the two LL2 development sources share
+  `launch_library_2_development` although their account identity is
+  unknown; this can only count or serialise more than needed, never
+  less. The production source has its own provisional scope
+  `launch_library_2_production`; if production and development in fact
+  share one LL2 budget, their requests are not serialised together.
+  Accepted for 3.5.3 because no LL2 windows are configured (LL2 relies
+  on its own 429 handling, 7.2 item 3), so the scopes do not undercount
+  any configured limit. Both assignments are documented as technical
+  and provisional, never as proof about accounts (7.3). Moving a source
+  requires verification and the move procedure first.
+* **Register session hangs on the run lock** (D16): with the existing
+  `FOR UPDATE` run lock, inserting a request row from the register's
+  separate session would wait for the importer's own open transaction,
+  a hang PostgreSQL cannot detect. Mitigated by changing
+  `_lock_import_run` to `FOR NO KEY UPDATE` (7.1); to be proven by a
+  PostgreSQL test before the LL2 integration is accepted. Residual
+  risk: any future code that locks run rows `FOR UPDATE` in an open
+  transaction across HTTP calls reintroduces the hang.
+* **Spurious refusals within a shared scope** (D13, D16): if every
+  `sending` row blocked the scope, two healthy runs in one scope would
+  fail each other with `rate_limit`. Mitigated by the definition of an
+  unresolved request (7.1 step 5): only `sending` rows of runs that are
+  no longer `running` or have a stale or missing heartbeat block.
+  Residual risk: a run whose heartbeat lapses (for example a process
+  that hangs or is suspended) blocks its scope until it heartbeats
+  again or is recovered; the threshold is the one `fail-stale` already
+  uses.
+* **Leftover request rows of ended runs** (D16): a process that dies
+  after finalising its run but before finalising a request row leaves
+  a `sending` row that blocks its scope. Mitigated by the recovery
+  backstop (7.1); there is no database guard on `import_runs` for
+  this, because that would change an existing table.
+* **Database clock in tests** [recommendation]: the gate uses
+  `clock_timestamp()`, which tests cannot set, so time-dependent rules
+  (17:00 UTC, the UTC-day slot, sliding windows, heartbeat staleness)
+  are hard to test end to end. Recommended for the implementation
+  design: a pure decision function (time plus relevant rows → decision)
+  tested with arbitrary times, plus PostgreSQL tests for "clock read
+  after the lock" and concurrency.
 * **Wrong or missing scope assignment** (D12, decision 44): a source
   assigned to the wrong scope would be counted against the wrong
   budget; a source without a link could not be gated. Mitigated by
@@ -2395,9 +2733,8 @@ section 16 (first step), approved a set of refinements in preparation of
 phase 3.5.3 (second step, 17.5), finalised the remaining open points
 (third step, 17.6), took decisions D10 and D11 on 2026-12-22 (fourth
 step, 17.7), decision D12 on the same day (fifth step, 17.8), and
-decision D13 (sixth step, 17.9) and decision D14 (seventh step,
-17.10). This
-section records the
+decision D13 (sixth step, 17.9), decision D14 (seventh step, 17.10)
+and decisions D15–D17 (eighth step, 17.11). This section records the
 decisions and their status; the design itself is in the sections
 referenced. Nothing is implemented. Table names and functional
 requirements are approved; **no concrete schema or migration is
@@ -2414,13 +2751,16 @@ approved**.
 | D5 | Comparison of validated baselines, `missing_from_latest_baseline`, generic table `external_catalog_comparisons` | **Approved as future architecture**; outside phase 3.5.3; no data model decided | 6.7 |
 | D6 | Errors and retries: `unknown_error` on the request, `internal_error` on the run (existing constraint unchanged), stop immediately, **no automatic retries at all in phase 3.5.3**, new attempts only by an explicit administrator action with a new request row | **Approved, final** (third step); scope clarified by D10: applies to Space-Track requests, not to LL2 (17.7) | 6.6 |
 | D7 | Scope of phase 3.5.3 | **Approved**; unchanged in the third step apart from the supporting records D8 and D9 within item 8 of 12.1; extended in the fourth step by the LL2 register adaptation (item 3, D10) and the outcome table (item 8, D11) | 12.1 |
-| D8 | Individual, durable registration of every rejected SATCAT row, separate from `ExternalRecord` observations | **Approved** (third step); additional schema needed, name and columns not decided | 6.1 A.7 |
+| D8 | Individual, durable registration of every rejected SATCAT row, separate from `ExternalRecord` observations | **Approved** (third step); additional schema needed; table name `external_catalog_rejected_records` decided by D17, columns not decided | 6.1 A.7 |
 | D9 | Durable baseline record per `satcat_full` request (rule results, baseline flag, counts, metadata values), so a baseline is recognisable after a restart | **Approved** (third step); storage decided by D11 | 6.1 A.6 |
-| D10 | Request register mandatory for **all** external data sources from phase 3.5.3, including the existing Launch Library 2 integration (adapted in 3.5.3, semantics and functionality unchanged) and every future source; generic registration, gate and account-window mechanism shared; source- and class-specific limits configured separately; Space-Track rules never applied to LL2 | **Approved** (fourth step, 2026-12-22). LL2 limit values and LL2 class names open; account-scope model decided by D12; schema not approved | 3, 7, 7.1, 7.2, 12.1 |
+| D10 | Request register mandatory for **all** external data sources from phase 3.5.3, including the existing Launch Library 2 integration (adapted in 3.5.3, semantics and functionality unchanged) and every future source; generic registration, gate and account-window mechanism shared; source- and class-specific limits configured separately; Space-Track rules never applied to LL2 | **Approved** (fourth step, 2026-12-22). Account-scope model decided by D12; LL2 classes, types, parameters and the absence of LL2 windows in 3.5.3 decided by D15; schema not approved | 3, 7, 7.1, 7.2, 12.1 |
 | D11 | Full SATCAT import outcomes in a separate, append-only, immutable table, proposed name `external_catalog_import_outcomes`, referencing the request and the run, written in the transaction that finalises the run; request rows never updated for it | **Approved** (fourth step, 2026-12-22); concrete schema and the open details of 6.1 A.6 not approved | 6.1 A.4, A.6, C.1 |
-| D12 | Explicit account scopes in a separate table `external_api_account_scopes`; every `ExternalDataSource` belongs to exactly one scope; several sources may share a scope; the request gate locks the scope row (not only the source row) and reads `clock_timestamp()` after the lock; account-wide limits shared within a scope, source- and API-class-specific limits applied separately; Space-Track has its own scope, independent of LL2; interim: `launch_library_2_dev` and `launch_library_2_dev_historical` share one scope, conservatively, with their account identity treated as unknown | **Approved** (fifth step, 2026-12-22); relation stored in the link table `external_data_source_account_scopes` (decision 44), enforced with one deferred constraint trigger on `external_data_sources` (decision 45, option A, final); final columns, constraints, indexes, exact trigger code, downgrade procedure and the scope of `launch_library_2` open | 7, 7.1, 7.2, 7.3, 8.1, 12.1 |
+| D12 | Explicit account scopes in a separate table `external_api_account_scopes`; every `ExternalDataSource` belongs to exactly one scope; several sources may share a scope; the request gate locks the scope row (not only the source row) and reads `clock_timestamp()` after the lock; account-wide limits shared within a scope, source- and API-class-specific limits applied separately; Space-Track has its own scope, independent of LL2; interim: `launch_library_2_dev` and `launch_library_2_dev_historical` share one scope, conservatively, with their account identity treated as unknown | **Approved** (fifth step, 2026-12-22); relation stored in the link table `external_data_source_account_scopes` (decision 44), enforced with one deferred constraint trigger on `external_data_sources` (decision 45, option A, final); scope keys, the scope of `launch_library_2` and the required `account_scope_key` decided by D17; final columns, constraints, indexes, exact trigger code and downgrade procedure open | 7, 7.1, 7.2, 7.3, 8.1, 12.1 |
 | D13 | When the generic request gate refuses an LL2 request because a request in the same account scope is still unresolved, the LL2 import run ends `failed` with error category `rate_limit`; the error summary names the internal request gate, states that it is not an HTTP 429 from Launch Library 2, names an unresolved `sending` request as a possible cause and points to `ingestion fail-stale`. Real HTTP 429 handling, waits, retries and LL2 run semantics unchanged | **Approved** (sixth step, 2026-12-22); exact message wording an implementation detail; handling of a refused `/api-throttle/` request decided by D14 | 7.2 item 8, 12, 14 |
 | D14 | A gate refusal of an LL2 `/api-throttle/` request means "throttle status unavailable": the client uses the existing default wait as the fallback, the refusal does not end the `ImportRun` by itself, the next actual LL2 request passes the normal gate again, and if that request is refused because of an unresolved request, D13 applies. Default wait, HTTP 429 handling, retries, request budget, rate-limit counters and other LL2 import semantics unchanged | **Approved** (seventh step, 2026-12-22) | 7.2 item 9, 12 |
+| D15 | Request-register details for all sources: every request stores the account scope it was gated under; every new attempt is its own row with `retry_of_request_id` and `retry_reason` (`network_error`, `http_5xx`, `after_rate_limit_wait`, `administrator`); request error categories are the run categories plus `unknown_error`; append-only protection and the allowed transitions enforced in the database; no unfinished registrations (uncertain outcomes recorded conservatively as possibly delivered); class-slot backstop unique per account scope, request class and slot. LL2: classes `ll2_api` and `ll2_throttle_status`, seven request types, the approved parameter allowlist with public launch UUIDs stored, no LL2 windows in 3.5.3, `/api-throttle/` registered but outside the per-run budget, existing LL2 retry, wait, 429, checkpoint and import semantics unchanged | **Approved** (eighth step, 2026-12-22); exact columns, constraints, exception-type mapping and code open | 6.6, 7.1, 7.2, 12, 12.1 |
+| D16 | Concurrency and recovery: `_lock_import_run` uses `FOR NO KEY UPDATE` instead of `FOR UPDATE`, keeping writers of the same `ImportRun` serialised while request rows can be inserted from a separate session; an unresolved request is a `sending` row whose run is no longer `running` or has a stale heartbeat (a missing heartbeat is stale; same threshold as `fail-stale`); requests in flight of healthy runs count but do not block; `fail-stale` locks account scope → `ImportRun`, moves `planned` to `not_sent` and `sending` to `unknown`, and also recovers leftover rows of runs that have already ended; recovered requests are never resent automatically | **Approved** (eighth step, 2026-12-22); SQL, query shape and command placement of the backstop open | 6.6, 7, 7.1, 7.2, 7.3, 12, 12.1, 14 |
+| D17 | Account scopes, naming, actors and tests: scope keys `spacetrack`, `launch_library_2_production` (provisional own scope of `launch_library_2`) and `launch_library_2_development` (the two development sources), a technical, provisional division that determines no account identity; `create_data_source` requires `account_scope_key`, without a default; rejected SATCAT rows in `external_catalog_rejected_records`; the actor of administrative auth events is a reference to `users.id`, administrative actions require an existing user and a reason; the new PostgreSQL-specific tables are excluded from the SQLite API tests | **Approved** (eighth step, 2026-12-22); columns, constraints and the location of the fixed LL2 assignment open | 6.1 A.7, 7.3, 8.1, 12, 12.1, 14 |
 
 ### 17.2 Kinds of statements after this step
 
@@ -2430,13 +2770,23 @@ approved**.
   16.11 full `metadata/true` response). They describe those responses,
   not guarantees.
 * **Approved design decisions**: D1, D2, D4, D5 (future), D6, D7, D8,
-  D9, D10, D11, D12, D13, D14, marked [approved] in 3, 6.1, 6.6, 6.7, 7,
-  7.1, 7.2, 7.3, 8.1 and 12.1.
+  D9, D10, D11, D12, D13, D14, D15, D16, D17, marked [approved] in 3,
+  6.1, 6.6, 6.7, 7, 7.1, 7.2, 7.3, 8.1 and 12.1.
+* **Recommendations, not approved**: the migration downgrade rule
+  (7.3) and the pure decision function for testing the database clock
+  (14). They are proposals for the implementation design.
+* **Facts from the repository** (read, not changed): the existing
+  `FOR UPDATE` run lock and the LL2 commit pattern (7.1), the `users`
+  table with roles (8.1), the SQLite API-test exclusion list (7.3).
 * **Unconfirmed assumptions**: that the metadata keeps the structure
   observed once and that `Total` is the full match count; that a
   `FILE > N` delta returns the records of the uploads since N
   (completeness not stated); that HTTP 401/403 on login means rejection
-  ([example] only).
+  ([example] only); that `external_data_sources` is already protected
+  against TRUNCATE by the existing foreign keys and triggers (7.3, to be
+  confirmed by a test); that `FOR NO KEY UPDATE` does not block the
+  foreign-key checks of request inserts as described in 7.1 (documented
+  PostgreSQL behaviour, to be confirmed by a test in this code base).
 * **Future functionality outside phase 3.5.3**: baseline comparison
   (6.7), GP (3.5.4), GP_HISTORY and D3 (3.5.5), bulk files (6.5),
   orbital read model, identification and review (11, 12).
@@ -2444,12 +2794,18 @@ approved**.
   the implementation design and approved with the schema): the schema
   details listed in 7.1 and 8.1, the open technical details of
   `external_catalog_import_outcomes` (6.1 A.6; its storage as a separate
-  table is decided by D11), the table, columns and constraints of the
-  rejected-row registration (6.1 A.7), the exact options of
-  `spacetrack-auth-unblock`, for D10 the LL2 limit values, LL2 request
-  class and type names and the location and interface of the shared
-  register component (3, 7.2), and for D12 the schema and
-  implementation questions listed at the end of 7.3. The
+  table is decided by D11), the columns and constraints of
+  `external_catalog_rejected_records` (6.1 A.7; its name is decided by
+  D17), the exact options of
+  `spacetrack-auth-unblock` (including how the CLI identifies the
+  user), the location and interface of the shared register component
+  (3), the exact mapping of HTTP-client exception types (7.1, 7.2 item
+  10), the query shape of the unresolved check and the placement of the
+  recovery backstop (7.1), and for D12 the schema and implementation
+  questions listed at the end of 7.3. The exact DDL, final trigger
+  code, SQLAlchemy implementation, handling of deferred-trigger errors
+  and the test implementation are worked out in the separate
+  implementation design. The
   second-step proposals (no automatic retries, `auth_block_cleared`
   restarting the series, `auth_failure_confirmed`, the command name)
   are final since the third step (17.6).
@@ -2459,7 +2815,7 @@ approved**.
 
 | Phase | Resolved now | Still open |
 | --- | --- | --- |
-| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D14 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, `external_catalog_import_outcomes`), worked out in the implementation design, before the migration is written. (2) Decision on the LL2 limit configuration (7.2). (3) Approval of the D12 schema: the columns, constraints and indexes of `external_api_account_scopes` and `external_data_source_account_scopes` and the exact code of their triggers, including the one deferred constraint trigger on `external_data_sources` whose existence is decided (7.3, decision 45), the downgrade procedure, and the scope of `launch_library_2` if that source exists when the migration runs. (4) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
+| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D17 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10); register details, LL2 classes, types, allowlist and no LL2 windows (D15), run lock, unresolved requests and recovery (D16), scope keys including `launch_library_2`, `account_scope_key`, rejected-row table name, auth actor and SQLite exclusion (D17) decided (17.11) | (1) A separate **implementation design** for review: exact DDL of the new tables (`external_api_account_scopes`, `external_data_source_account_scopes`, `external_api_requests`, `external_api_auth_events`, `external_catalog_import_outcomes`, `external_catalog_rejected_records`), the final code of all triggers including the one deferred constraint trigger on `external_data_sources` (decision 45), the transaction sequences, the migration with backfill and downgrade, the SQLAlchemy implementation, the handling of deferred-trigger errors and the test plan. (2) Approval of that implementation design, before the migration is written. (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
 | **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
 | **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
 | **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
@@ -2688,7 +3044,8 @@ No contradiction was found between D10/D11 and the verified Space-Track
 facts or the earlier approved Space-Track decisions; the open
 verification points (13, 16.9) are unchanged.
 
-**Open after this step** (not decided here): LL2 limit values and
+**Open after this step** (not decided here; the LL2 items since
+decided by D15, 17.11): LL2 limit values and
 whether LL2 starts without its own windows; LL2 request class and type
 names; whether LL2 `/api-throttle/` requests count towards LL2 windows;
 the account-scope model and the serialisation of shared scopes (since
@@ -2797,6 +3154,9 @@ migration downgrade; whether requests record their scope; the
 procedure for moving a source; whether the gate also locks the source
 row; the scope of `launch_library_2` and the verification of LL2
 account identities), together with the items still open from 17.7.
+Since decided by D15 and D17 (17.11): requests record their scope, the
+scope of `launch_library_2`, and where the scope is passed at
+registration (`account_scope_key`).
 
 ### 17.9 Sixth step: LL2 run outcome on a request-gate refusal (D13, 2026-12-22)
 
@@ -2825,7 +3185,10 @@ request class and type names and the stored parameters (7.2); the
 final state and "possibly delivered" mapping of `httpx` errors; whether
 a new attempt references the previous one; the scope of
 `launch_library_2`; and every other item listed as open in 7.3, 17.7
-and 17.8.
+and 17.8. (Since decided by D15 and D17, 17.11: LL2 windows, the
+counting of `/api-throttle/`, LL2 class and type names and parameters,
+the conservative principle for `httpx` errors, the retry reference and
+the scope of `launch_library_2`.)
 
 ### 17.10 Seventh step: gate refusal of `/api-throttle/` (D14, 2026-12-22)
 
@@ -2845,4 +3208,96 @@ the client and only adds the gate refusal as one more cause for it.
 and the stored parameters; the final state and "possibly delivered"
 mapping of `httpx` errors; whether a new attempt references the
 previous one; the scope of `launch_library_2`; and every other item
-listed as open in 7.3, 17.7, 17.8 and 17.9.
+listed as open in 7.3, 17.7, 17.8 and 17.9. (All of these except the
+exact exception-type mapping since decided by D15 and D17, 17.11.)
+
+### 17.11 Eighth step: remaining decisions for phase 3.5.3 (D15–D17, 2026-12-22)
+
+After a read-only audit of the remaining design questions, the project
+owner approved the recommendations O1–O9 and confirmed the decisions
+of the earlier steps that were approved but not yet recorded here.
+They are grouped as D15 (request register and LL2), D16 (concurrency
+and recovery) and D17 (account scopes, naming, actors and tests).
+Numbering continues from 47. Nothing is implemented; no code, schema,
+migration, configuration or test was changed.
+
+| # | Approved decision | Group | Processed in |
+| --- | --- | --- | --- |
+| 48 | Scope keys: `spacetrack` (Space-Track), `launch_library_2_production` (provisional own scope of `launch_library_2`), `launch_library_2_development` (shared by `launch_library_2_dev` and `launch_library_2_dev_historical`). A technical, provisional division; it determines no account identity (O8) | D17 | 7.2, 7.3 |
+| 49 | The tables `external_api_account_scopes` and `external_data_source_account_scopes` (link-table name confirmed) with the deferred constraint trigger on `external_data_sources` (decision 45); the migration creates these three scopes and backfills every existing source explicitly by key; any other key makes it fail; no default scope | D17 | 7.3 |
+| 50 | `create_data_source` requires `account_scope_key`, without a default; LL2 registration passes a fixed assignment per LL2 key, Space-Track passes `spacetrack`, generic tests pass a test scope (O7) | D17 | 7.3, 12, 12.1 |
+| 51 | Every request row records the source, the `ImportRun` and the account scope it was gated under | D15 | 7.1 |
+| 52 | Every HTTP attempt is its own request row; a new attempt references the previous one with `retry_of_request_id` and a `retry_reason` | D15 | 6.6, 7.1, 7.2 item 1 |
+| 53 | Request error categories: the run categories plus `unknown_error`; retry reasons: `network_error`, `http_5xx`, `after_rate_limit_wait`, `administrator` (O4) | D15 | 6.6, 7.1 |
+| 54 | Safe parameter allowlist per request type; append-only protection (no DELETE or TRUNCATE) and the allowed status transitions enforced in the database | D15 | 7.1 |
+| 55 | No unfinished registrations: every request that reached `sending` is finalised by the client, uncertain outcomes as possibly delivered `transport_error`; uncertain HTTP-client errors are handled conservatively | D15 | 7.1, 7.2 item 10 |
+| 56 | The class-slot backstop is unique per account scope, request class and slot (O5) | D15 | 7.1 |
+| 57 | LL2 classes `ll2_api` and `ll2_throttle_status`; types `launch_window_list`, `launch_count`, `launch_next_page`, `launch_id_lookup`, `launch_scope_check`, `launch_detail`, `throttle_status`; the approved parameter allowlist; public launch UUIDs are stored | D15 | 7.2 item 2 |
+| 58 | No LL2 rate-limit windows in phase 3.5.3; `/api-throttle/` is registered and gated but does not count against the per-run request budget; all existing LL2 retry, wait, 429, checkpoint and import semantics stay | D15 | 7.2 items 3–5 |
+| 59 | `_lock_import_run` uses `FOR NO KEY UPDATE` instead of `FOR UPDATE`, so request registration from a separate session does not wait for the run lock, while writers of the same `ImportRun` stay serialised (O1) | D16 | 7.1, 7.2 item 5, 12.1 |
+| 60 | An unresolved request is a `sending` row whose run is no longer `running` or has a stale heartbeat; a missing heartbeat is stale; the threshold is the one `fail-stale` uses; requests in flight of healthy runs count for limits but block nothing (O2) | D16 | 7, 7.1 step 5, 7.2 item 7, 7.3 |
+| 61 | `fail-stale` takes the locks in the order account scope → `ImportRun`; `planned` → `not_sent`, `sending` → `unknown` in the transaction that fails the run; uncertain requests are never retried automatically | D16 | 6.6, 7.1 |
+| 62 | Recovery backstop: leftover `planned`/`sending` rows of runs that have already ended are recovered the same way (O9) | D16 | 6.6, 7.1 |
+| 63 | `external_api_auth_events` records administrative actors as a reference to `users.id`; administrative actions require an existing user and a reason; events are append-only and the current block status is derived from them (O3) | D17 | 8.1 |
+| 64 | Rejected SATCAT rows are stored in `external_catalog_rejected_records` (O8) | D17 | 6.1 A.7 |
+| 65 | The new PostgreSQL-specific tables are excluded from the SQLite API-test database (O6) | D17 | 7.3, 12.1 |
+| 66 | SATCAT, confirmed unchanged: at most one SATCAT request (full or delta) per UTC day after 17:00 UTC; a manual full control import replaces that day's delta; the eight validation rules; `external_catalog_import_outcomes`; only a fully validated import establishes a baseline; individually valid records of a failed full import may be stored as observations; a failed import does not replace the previous baseline; `missing_from_latest_baseline` is only a comparison term; no automatic `Satellite` records | (D1, D11) | 6.1, 6.7 |
+
+**Contradictions and outdated statements removed:**
+
+1. **Scope of `launch_library_2` open** (7.2, 7.3 interim configuration
+   and open list, 12.1, 14, 17.1 D12, 17.3, 17.8, 17.9, 17.10), with the
+   migration failing on that source by design: replaced by its own
+   provisional scope `launch_library_2_production` (decision 48); the
+   migration no longer fails on an existing production source.
+2. **LL2 limit configuration, class and type names and parameters open**
+   (7.1, 7.2 items 2 and 3, 17.1 D10, 17.2, 17.3 blocker 2, 17.7):
+   replaced by decisions 57 and 58.
+3. **Whether a request records its scope and whether a new attempt
+   references the previous one open** (7.1 schema details, 7.3 open
+   list, 17.9, 17.10): decided by decisions 51 and 52.
+4. **Class-slot backstop on (source, class slot)** (7.1): changed to
+   (account scope, request class, class slot), decision 56. Identical in
+   effect while Space-Track has one source.
+5. **"Every `sending` row blocks the scope"** (7, 7.1 step 5, 7.2 item 7,
+   7.3 effects, 12, 14): narrowed to the definition of an unresolved
+   request (decision 60). D13 is unchanged; it now applies only to
+   requests that are really unresolved.
+6. **Recovery taking only the run lock** (the current `fail-stale`
+   behaviour) versus the scope lock of D12: the order is now account
+   scope → `ImportRun` (decision 61), and recovery also covers ended
+   runs (decision 62).
+7. **"`create_data_source` … with unchanged arguments"** (12
+   acceptance criteria, 7.3 creation, 17.8 contradiction 9): the
+   service gets the required `account_scope_key` (decision 50); only
+   `ll2-register-source` keeps its arguments, checks and results.
+8. **"There is no admin user table in the foundation"** (8.1): wrong. A
+   `users` table with roles exists; the actor references it (decision
+   63, 8.1).
+9. **Rejected-row table without a name** (6.1 A.7, 12.1, 17.1 D8, 17.2):
+   named `external_catalog_rejected_records` (decision 64).
+10. **Gate deferral for full LL2 windows** (7.2 item 4): no LL2 windows
+    exist in 3.5.3, so this only applies if windows are introduced later.
+
+Earlier decision records (17.5–17.10) are annotated where a point is
+now decided, not rewritten. No contradiction was found with the
+verified Space-Track facts or with D1–D14.
+
+**Still open after this step** (for the separate implementation design,
+not decided here): the exact DDL of all new tables (columns, types,
+constraints, indexes); the final code of all triggers, including the
+deferred constraint trigger on `external_data_sources`; the exact
+SQLAlchemy implementation (lock calls, sessions, DDL events); how a
+deferred-trigger failure at commit is reported; the mapping of
+individual HTTP-client exception types; the query shape of the
+unresolved check and the placement of the recovery backstop; the
+location of the fixed LL2 scope assignment; how
+`spacetrack-auth-unblock` identifies the user and whether it requires
+an active `admin` user; the migration downgrade (recommendation in
+7.3); the open technical details of `external_catalog_import_outcomes`
+(6.1 A.6); the procedure for moving a source to another scope; whether
+the gate also locks the source row; the verification of LL2 account
+identities; and the test implementation. Unverified assumptions that
+need a PostgreSQL test: the indirect TRUNCATE protection of
+`external_data_sources` and the lock compatibility of `FOR NO KEY
+UPDATE` with the foreign-key checks of request inserts (17.2).
