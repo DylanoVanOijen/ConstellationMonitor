@@ -22,9 +22,11 @@ D12 (section 17.8, 2026-12-22) introduces explicit account scopes in a
 table `external_api_account_scopes`: every data source belongs to
 exactly one scope, and the request gate locks the scope row (7.3).
 Decision 44 (17.8) stores that relation in a separate link table
-`external_data_source_account_scopes`, enforced by the database;
-`external_data_sources` keeps its columns, keys, constraints and data
-(see 7.3 for the one trigger that still needs confirmation). Where
+`external_data_source_account_scopes`, enforced by the database.
+Decision 45 (17.8, option A of contradiction 8) confirms how: the
+existing table structure, columns, keys, constraints, data and
+existing triggers of `external_data_sources` stay unchanged; only one
+new deferred constraint trigger is added to it (7.3). Where
 earlier text speaks of the gate taking the source lock, 7.3 and 17.8
 take precedence.
 
@@ -833,7 +835,10 @@ request metadata only; the source data itself stays in the existing
 immutable ingestion tables (`external_records`, payloads,
 observations), and the validation outcome of a full catalog import in
 `external_catalog_import_outcomes` (6.1 A.6). Existing tables and
-`Source` relations are not changed.
+`Source` relations are not changed; the one exception is the deferred
+constraint trigger added to `external_data_sources` (7.3, decision 45),
+which leaves its structure, columns, keys, constraints, data and
+existing triggers unchanged.
 
 **Mandatory for every external source** [approved, D10]. From phase
 3.5.3 on, **no** external API request of **any** data source is sent
@@ -1137,8 +1142,10 @@ holds no credentials or secrets.
    assignment has no effect on limits). The relation is stored in a
    **separate link table**, provisional name
    **`external_data_source_account_scopes`** (decision 44, below);
-   `external_data_sources` keeps all its columns, keys, constraints and
-   data. A scope that has sources is never deleted.
+   `external_data_sources` keeps its table structure, columns, keys,
+   constraints, data and existing triggers; only one deferred
+   constraint trigger is added to it (decision 45). A scope that has
+   sources is never deleted.
 3. **Several sources may share one scope.** A scope without sharing has
    exactly one source.
 4. **The gate locks the account-scope row** (`SELECT … FOR UPDATE`), not
@@ -1164,11 +1171,13 @@ holds no credentials or secrets.
    other's lock.
 
 **Link table `external_data_source_account_scopes`** [approved,
-decision 44; final columns, constraints and indexes open]:
+decisions 44 and 45; final columns, constraints and indexes open]:
 
-* `external_data_sources` stays **unchanged**: no new column, no change
-  to its keys, constraints or data. `external_api_account_scopes`
-  stays the table of account scopes.
+* `external_data_sources`: the existing table structure, columns, keys,
+  constraints, data and existing triggers stay **unchanged**. No column
+  is added. Only **one new deferred constraint trigger** is added to it
+  (decision 45, below). `external_api_account_scopes` stays the table
+  of account scopes.
 * Conceptual content: `external_data_source_id`, the **primary key** of
   the link table and a foreign key to `external_data_sources`; and
   `account_scope_id`, **required** (NOT NULL), a foreign key to
@@ -1179,54 +1188,60 @@ decision 44; final columns, constraints and indexes open]:
   same scope (no uniqueness on `account_scope_id`).
 
 **Database invariant: every data source has exactly one link**
-[approved principle, decision 44; trigger code open]:
+[approved, decisions 44 and 45 (option A, final); exact trigger code
+open]:
 
 * **At most one** link per source: the primary key on
   `external_data_source_id`.
-* **Only valid targets**: the two foreign keys; the scope is required.
-* **At least one** link per source: a primary key, foreign key or CHECK
-  cannot express this, and PostgreSQL has no `CREATE ASSERTION`.
-  Proposed solution: a **deferred constraint trigger**, `CREATE
-  CONSTRAINT TRIGGER … AFTER INSERT ON external_data_sources DEFERRABLE
-  INITIALLY DEFERRED FOR EACH ROW`, whose function checks at the end of
-  the transaction (at commit) that a link row exists for the new
-  source and raises an exception otherwise. The whole transaction is
-  then rolled back, so a source without a link is never committed.
-  Because the check is deferred, the source and its link can be
-  inserted one after the other in the same transaction (source first,
-  because the link's foreign key needs it). If a session switches the
-  trigger to immediate (`SET CONSTRAINTS … IMMEDIATE`), the check fires
-  right after the source insert and fails; that fails closed.
-* **Staying true afterwards**: links are not deleted and their
-  `external_data_source_id` never changes (a BEFORE UPDATE OR DELETE
-  trigger on the link table, plus a TRUNCATE block, as for the
-  immutable foundation tables). Changing `account_scope_id` means
-  moving a source to another scope; until the move procedure is
-  designed and approved, that is refused too, so the link table is
-  effectively immutable. Because a link cannot be deleted, its
+* **Valid scope**: `account_scope_id` is required (NOT NULL) and a
+  foreign key to `external_api_account_scopes`; the link's
+  `external_data_source_id` is a foreign key to `external_data_sources`.
+* **At least one** link for every new source: a primary key, foreign
+  key or CHECK cannot express this, and PostgreSQL has no `CREATE
+  ASSERTION`. The solution is **one deferred constraint trigger on
+  `external_data_sources`** (decision 45): `CREATE CONSTRAINT TRIGGER …
+  AFTER INSERT ON external_data_sources DEFERRABLE INITIALLY DEFERRED
+  FOR EACH ROW`. Its function checks at the end of the transaction (at
+  commit) that a link row exists for the inserted source, and raises an
+  exception otherwise.
+* **Source without a link at commit**: the transaction fails and is
+  rolled back as a whole, so a source without a link is never
+  committed.
+* **Source and link in one transaction**: because the check is
+  deferred, the application first inserts the `external_data_sources`
+  row and then the link row (the link's foreign key needs the source),
+  in the same transaction. The check only runs at commit. If a session
+  switches the trigger to immediate (`SET CONSTRAINTS … IMMEDIATE`),
+  the check fires right after the source insert, before the link
+  exists, and fails; that fails closed.
+* **Staying true afterwards**: as long as no explicit, controlled move
+  procedure exists, links can be neither deleted nor changed (a BEFORE
+  UPDATE OR DELETE trigger on the link table, plus a TRUNCATE block, as
+  for the immutable foundation tables; these are new objects on the new
+  table). Changing `account_scope_id` would move a source to another
+  scope and is refused too, so the link table is effectively
+  immutable. Because a link cannot be deleted, its
   `ON DELETE RESTRICT` foreign key also keeps the source from being
   deleted. Sources have no delete path anyway.
 * **Existing sources** are covered by the migration (below): it links
   every existing source and verifies that none is left without a link
   before it commits. The insert trigger only fires for sources created
   afterwards.
-* **Consequence for `external_data_sources`**: the at-least-one check
-  needs a trigger that fires on inserts into `external_data_sources`.
-  A trigger on the link table cannot notice a source inserted without a
-  link. In PostgreSQL a constraint trigger is a database object
-  attached to that table (with its own `pg_constraint` entry). Its
-  columns, keys, existing constraints, existing triggers and data stay
-  unchanged, but strictly the table gets one extra trigger. This needs
-  explicit confirmation (17.8, contradiction 8). If it is not
-  accepted, the invariant cannot be enforced in the database: what
-  remains is the single creation path, the migration check and a gate
-  that refuses a source without a link (fail closed), which is weaker.
+* **Why the trigger is on `external_data_sources`** (decision 45): the
+  at-least-one check must fire when a source is inserted, and a trigger
+  on the link table cannot notice a source inserted without a link. In
+  PostgreSQL a constraint trigger is a database object attached to that
+  table (with its own `pg_constraint` entry of type trigger). It is the
+  **only** addition to `external_data_sources`; it serves this check
+  only, and the table structure, columns, keys, existing constraints,
+  data and existing triggers stay unchanged. Enforcing the invariant
+  only outside the database (option B of contradiction 8) is rejected.
 
 **Creating a data source** [approved, decision 44]: a data source and its
 link are created in **one transaction**. The only creation path is the
 generic `ExternalDataSourceService.create_data_source`, used today by
 `ll2-register-source`. It must insert the link in the same transaction
-(otherwise the commit fails on the deferred check). The scope is chosen
+(otherwise the commit fails on the deferred trigger). The scope is chosen
 explicitly per source key from a fixed assignment, never derived from
 a URL or host. A key without an assignment is refused, and there is no
 default scope. The LL2 registration command keeps its arguments, checks
@@ -1234,20 +1249,29 @@ and results; the only change is the extra link row. Where the
 key-to-scope assignment lives (source registry, configuration, or an
 explicit argument) is open.
 
-**Migration** [approved, decision 44; code open]: one migration, in one
-transaction:
+**Migration** [approved, decisions 44 and 45; code and downgrade
+open]: one migration, in one transaction. The backfill of existing
+sources and the check for complete linking are **part of the
+migration**:
 
 1. create `external_api_account_scopes` and
    `external_data_source_account_scopes`;
-2. create the scope rows: one for Space-Track (its own scope, rule 7)
-   and one shared scope for the LL2 development sources (interim, below),
-   plus the scope of `launch_library_2` once decided;
-3. **explicitly** link every existing data source by key to its scope.
-   An existing source whose key has no decided assignment makes the
-   migration fail; there is no default scope;
-4. create the triggers (deferred insert check on `external_data_sources`
-   if confirmed, guard and TRUNCATE block on the link table);
-5. verify that no data source is without a link, and fail otherwise.
+2. create the scope rows whose assignment is decided: one for
+   Space-Track (its own scope, rule 7) and one interim shared scope for
+   the LL2 development sources (below). No account identity is recorded
+   or assumed for either;
+3. **backfill**: link every existing data source **explicitly**, by
+   key, to its decided scope. An existing source whose key has no
+   decided assignment (for example `launch_library_2`, whose scope is
+   open) makes the migration fail. There is **no default scope** and
+   nothing is assigned silently;
+4. **completeness check**: verify that no data source is left without a
+   link, and fail the migration otherwise;
+5. create the triggers: the one deferred constraint trigger on
+   `external_data_sources` (decision 45), and the guard and TRUNCATE
+   block on the link table. The deferred trigger only fires for sources
+   inserted afterwards, so existing sources are covered by steps 3 and
+   4.
 
 The existing LL2 sources keep their behaviour and limit settings; they
 only get a link. The `spacetrack` source does not exist yet: its scope
@@ -1258,9 +1282,10 @@ transaction.
 **Consistency of migration, registration and gate**: the migration
 links every source that exists before it runs. Registration links every
 source created afterwards, in the same transaction, guarded by the
-deferred check. The gate therefore always finds exactly one link and so
-exactly one scope row to lock. If it finds no link (only possible
-without the confirmed trigger), it refuses the request (fail closed).
+deferred trigger. The gate therefore always finds exactly one link and
+so exactly one scope row to lock. If it ever found no link, which the
+invariant excludes, it would refuse the request (defensive, fail
+closed).
 Because links cannot change, the gate can read the link and then lock
 the scope row without a race. Once a move procedure exists, it must
 lock the link row and both scope rows in a fixed order so that the gate
@@ -1311,13 +1336,15 @@ never locks a scope that is no longer current (open).
 * final columns, types, constraints and indexes of
   `external_data_source_account_scopes` (the name is provisional), and
   the code of its triggers;
-* **confirmation of the deferred constraint trigger on
-  `external_data_sources`** (17.8, contradiction 8) and, if confirmed,
-  its function and name; whether a TRUNCATE block on
-  `external_data_sources` is needed or already present;
+* the exact code, function and name of the deferred constraint trigger
+  on `external_data_sources` (its existence is decided, decision 45),
+  and of the guard and TRUNCATE triggers on the link table; whether
+  `external_data_sources` is already protected against TRUNCATE by the
+  existing foundation objects (if not, adding such protection would be
+  a further change to that table and needs its own decision);
 * where the fixed key-to-scope assignment lives, and how registration
   passes it to `create_data_source`;
-* the downgrade behaviour of the migration (the foundation's downgrade
+* the downgrade procedure of the migration (the foundation's downgrade
   refuses while its tables contain rows);
 * whether `external_api_requests` also stores the scope a request was
   gated under (a snapshot, so that moving a source later does not
@@ -1327,8 +1354,9 @@ never locks a scope that is no longer current (open).
   windows that contain earlier requests, lock order with the gate);
   until it exists, links cannot be changed;
 * whether the gate additionally locks the source row;
-* the scope of `launch_library_2` and the verification of LL2 account
-  identities.
+* the scope of `launch_library_2` (to be decided before the migration
+  runs on a database that contains that source) and the verification of
+  LL2 account identities.
 
 ## 8. Authentication
 
@@ -1611,7 +1639,7 @@ scope, historical GP only after a separately approved design) is
 | Phase | Content | Acceptance criteria |
 | --- | --- | --- |
 | **3.5.2a Verification** (no code) — **done 2026-12-21, partly resolved** | Resolve V1–V13 using the login-gated documentation (operator logged in through the browser) and, if granted, the test server; consult the `satcat`/`satcat_debut` model definitions; confirm citation wording | Result in section 15; follow-up in section 16 (model definitions, `satcat` response: V1 and V7 field list resolved, V4 resolved for `satcat` only). Completion: D1, D2, D4, D6 and D7 approved (schema details not approved), D5 approved as future architecture, D3 open for 3.5.5 (section 17) |
-| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, account scopes `external_api_account_scopes` and the link table `external_data_source_account_scopes` (7.3), `external_api_auth_events` and `external_catalog_import_outcomes` (after schema approval), gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending; LL2 rows are recovered by `fail-stale` like Space-Track rows; every data source has exactly one link in `external_data_source_account_scopes` (existing LL2 sources linked explicitly by the migration, without changing LL2 behaviour or limit settings; the migration fails on any source without a decided assignment and verifies that none is left unlinked); `external_data_sources` has no new column and unchanged keys, constraints and data; a transaction that creates a source without its link is rejected at commit (if the deferred check is confirmed, 7.3); `create_data_source` and `ll2-register-source` create the source and its link in one transaction with unchanged arguments and results; links cannot be deleted or changed; the gate refuses a source without a link; Space-Track has its own scope and shares it with no LL2 source; `launch_library_2_dev` and `launch_library_2_dev_historical` are in one shared scope; the gate locks the scope row and reads `clock_timestamp()` after the lock; with two concurrent processes on two sources of one scope, requests are serialised and counted together in the scope's account windows, while source- and class-specific rules of one source are never applied to the other; an unrecovered `sending` row of one source blocks the other sources of its scope until `fail-stale`; requests in different scopes do not wait for each other's lock; authentication events and block lifting take the same scope lock; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the account-scope lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
+| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, account scopes `external_api_account_scopes` and the link table `external_data_source_account_scopes` (7.3), `external_api_auth_events` and `external_catalog_import_outcomes` (after schema approval), gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending; LL2 rows are recovered by `fail-stale` like Space-Track rows; every data source has exactly one link in `external_data_source_account_scopes` (existing LL2 sources linked explicitly by the migration, without changing LL2 behaviour or limit settings; the migration fails on any source without a decided assignment and verifies that none is left unlinked); `external_data_sources` keeps its table structure, columns, keys, constraints, data and existing triggers, with exactly one new deferred constraint trigger (decision 45); a source and its link inserted one after the other in one transaction commit successfully, and a transaction that creates a source without its link fails at commit (7.3); `create_data_source` and `ll2-register-source` create the source and its link in one transaction with unchanged arguments and results; links cannot be deleted or changed; the gate refuses a source without a link; Space-Track has its own scope and shares it with no LL2 source; `launch_library_2_dev` and `launch_library_2_dev_historical` are in one shared scope; the gate locks the scope row and reads `clock_timestamp()` after the lock; with two concurrent processes on two sources of one scope, requests are serialised and counted together in the scope's account windows, while source- and class-specific rules of one source are never applied to the other; an unrecovered `sending` row of one source blocks the other sources of its scope until `fail-stale`; requests in different scopes do not wait for each other's lock; authentication events and block lifting take the same scope lock; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the account-scope lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
 | **3.5.4 Current GP (explicit scope)** | gp parser and fingerprint v1, `spacetrack-import gp`, random minute, scope in configuration | Guard refuses a second GP run within 60 minutes and outside minutes 10–20 / 40–50; one data request per run; repeated element sets are `unchanged`; current-orbit query follows section 5; missing EPOCH/CREATION_DATE produce warnings |
 | **3.5.5 Per-object history** (separate approval) | `gp_history` for a small object set, ledger, `trigger_type = historical` | No object is downloaded twice; historical observations never become current over regular ones; same `GP_ID` from `gp` and `gp_history` yields one record (if V3 holds) |
 | **Later, separate design** | baseline comparison and `external_catalog_comparisons` (6.7), bulk-file path (6.5), bulk registration service, orbital read model, identification candidates and approved identifications | Each with its own audit and approval |
@@ -1685,12 +1713,13 @@ Out of scope (not implemented in phase 3.5.3):
 * changes to existing `Source` relations or to existing ingestion tables
   and constraints (including the `import_runs.error_category` CHECK
   constraint); the new tables are additions next to them. Existing
-  ingestion tables and their constraints stay unchanged; in particular
-  `external_data_sources` gets **no** scope column (decision 44). The
-  source–scope relation lives in the new link table. The deferred
-  insert check of 7.3 is a trigger added to `external_data_sources`, not
-  a change to its columns, keys or existing constraints. It is only
-  created if confirmed (17.8, contradiction 8);
+  ingestion tables and their constraints stay unchanged. For
+  `external_data_sources` the table structure, columns, keys,
+  constraints, data and existing triggers stay unchanged, and no scope
+  column is added (decision 44). The **only** addition is the one
+  deferred constraint trigger of 7.3 (decision 45), which serves only
+  to enforce that every new source has its account-scope link at
+  commit. The source–scope relation lives in the new link table;
 * any change to LL2 import semantics or functionality beyond the
   register integration of 7.2 (no new LL2 features, no change of LL2
   identities, windows, checkpoints, findings or outcomes);
@@ -1780,8 +1809,9 @@ Where the design accepts an unknown, the decision is in section 17.
   assigned to the wrong scope would be counted against the wrong
   budget; a source without a link could not be gated. Mitigated by
   explicit assignment per key (never derived from a URL, no default
-  scope), the link table with its database invariant, a migration that
-  fails on any unassigned source, links that cannot change until an
+  scope), the link table with its database invariant (including the
+  deferred constraint trigger, decision 45), a migration that backfills
+  explicitly and fails on any unassigned or unlinked source, links that cannot change until an
   explicit, recorded move procedure exists (open, 7.3), and a gate that
   refuses when no link is found.
 * **Baseline inferred from the wrong evidence** (D11): stored valid
@@ -2320,7 +2350,7 @@ approved**.
 | D9 | Durable baseline record per `satcat_full` request (rule results, baseline flag, counts, metadata values), so a baseline is recognisable after a restart | **Approved** (third step); storage decided by D11 | 6.1 A.6 |
 | D10 | Request register mandatory for **all** external data sources from phase 3.5.3, including the existing Launch Library 2 integration (adapted in 3.5.3, semantics and functionality unchanged) and every future source; generic registration, gate and account-window mechanism shared; source- and class-specific limits configured separately; Space-Track rules never applied to LL2 | **Approved** (fourth step, 2026-12-22). LL2 limit values and LL2 class names open; account-scope model decided by D12; schema not approved | 3, 7, 7.1, 7.2, 12.1 |
 | D11 | Full SATCAT import outcomes in a separate, append-only, immutable table, proposed name `external_catalog_import_outcomes`, referencing the request and the run, written in the transaction that finalises the run; request rows never updated for it | **Approved** (fourth step, 2026-12-22); concrete schema and the open details of 6.1 A.6 not approved | 6.1 A.4, A.6, C.1 |
-| D12 | Explicit account scopes in a separate table `external_api_account_scopes`; every `ExternalDataSource` belongs to exactly one scope; several sources may share a scope; the request gate locks the scope row (not only the source row) and reads `clock_timestamp()` after the lock; account-wide limits shared within a scope, source- and API-class-specific limits applied separately; Space-Track has its own scope, independent of LL2; interim: `launch_library_2_dev` and `launch_library_2_dev_historical` share one scope, conservatively, with their account identity treated as unknown | **Approved** (fifth step, 2026-12-22); relation stored in the link table `external_data_source_account_scopes` (decision 44); final columns, constraints, indexes, trigger code, the confirmation of the deferred trigger on `external_data_sources` and the scope of `launch_library_2` open | 7, 7.1, 7.2, 7.3, 8.1, 12.1 |
+| D12 | Explicit account scopes in a separate table `external_api_account_scopes`; every `ExternalDataSource` belongs to exactly one scope; several sources may share a scope; the request gate locks the scope row (not only the source row) and reads `clock_timestamp()` after the lock; account-wide limits shared within a scope, source- and API-class-specific limits applied separately; Space-Track has its own scope, independent of LL2; interim: `launch_library_2_dev` and `launch_library_2_dev_historical` share one scope, conservatively, with their account identity treated as unknown | **Approved** (fifth step, 2026-12-22); relation stored in the link table `external_data_source_account_scopes` (decision 44), enforced with one deferred constraint trigger on `external_data_sources` (decision 45, option A, final); final columns, constraints, indexes, exact trigger code, downgrade procedure and the scope of `launch_library_2` open | 7, 7.1, 7.2, 7.3, 8.1, 12.1 |
 
 ### 17.2 Kinds of statements after this step
 
@@ -2359,7 +2389,7 @@ approved**.
 
 | Phase | Resolved now | Still open |
 | --- | --- | --- |
-| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D11 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, `external_catalog_import_outcomes`), worked out in the implementation design, before the migration is written. (2) Decision on the LL2 limit configuration (7.2). (3) Approval of the D12 schema: the columns, constraints and indexes of `external_api_account_scopes` and `external_data_source_account_scopes` and their trigger code, the confirmation of the deferred insert check on `external_data_sources` (7.3, 17.8 contradiction 8), and the scope of `launch_library_2` if that source exists when the migration runs. (4) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
+| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D12 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, `external_catalog_import_outcomes`), worked out in the implementation design, before the migration is written. (2) Decision on the LL2 limit configuration (7.2). (3) Approval of the D12 schema: the columns, constraints and indexes of `external_api_account_scopes` and `external_data_source_account_scopes` and the exact code of their triggers, including the one deferred constraint trigger on `external_data_sources` whose existence is decided (7.3, decision 45), the downgrade procedure, and the scope of `launch_library_2` if that source exists when the migration runs. (4) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
 | **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
 | **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
 | **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
@@ -2642,27 +2672,34 @@ limit setting, and no code, configuration or database.
    `external_data_sources` would change an existing ingestion table.
    **Resolved by decision 44**: the relation is stored in the separate
    link table `external_data_source_account_scopes`;
-   `external_data_sources` gets no column and keeps its keys,
-   constraints and data (7.3, 12.1). The remaining point about the
-   trigger is contradiction 8.
+   `external_data_sources` gets no column and keeps its table
+   structure, keys, constraints, data and existing triggers (7.3,
+   12.1). The remaining point about the trigger was contradiction 8,
+   resolved by decision 45.
 6. **Two development sources, each with its own run lock**: the
    one-active-run rule per source still lets both run at once. No
    conflict: their requests are serialised and counted together at the
    scope lock; the run rule is unchanged (7.3, effects).
 7. **Risk "per-source locks"** (14): updated to one lock per account
    scope, with the accepted coupling of sources within a scope.
-8. **"`external_data_sources` fully unchanged" versus "the database
+8. **No change at all to `external_data_sources` versus "the database
    enforces exactly one link"** (decision 44, rules 1 and 7). The
    primary key only gives "at most one". "At least one" needs a check
    that runs when a source is inserted, and that can only be a trigger
    on `external_data_sources`; a trigger on the link table cannot see a
-   source inserted without a link. **Open, needs the owner's
-   confirmation**: (A, recommended) accept one deferred constraint
-   trigger on `external_data_sources` as its only addition (columns,
-   keys, existing constraints, existing triggers and data unchanged).
-   (B) add nothing to that table and enforce through the single
-   creation path, the migration check and a fail-closed gate; then
-   "exactly one" is not enforced by the database (7.3).
+   source inserted without a link. Two options were considered: (A)
+   one deferred constraint trigger on `external_data_sources` as its
+   only addition, with columns, keys, existing constraints, existing
+   triggers and data unchanged; (B) nothing added to that table,
+   enforcement only through the single creation path, the migration
+   check and a fail-closed gate, so "exactly one" would not be enforced
+   by the database. **Resolved by decision 45: option A is confirmed,
+   option B is rejected** (7.3, 12.1). The original wording of decision
+   44 (no change at all to `external_data_sources`) is corrected
+   accordingly: the
+   existing table structure, columns, keys, constraints, data and
+   existing triggers stay unchanged, and only one new deferred
+   constraint trigger is added.
 9. **Source registration changes**: `create_data_source`, used by
    `ll2-register-source`, must also insert the link. This is an extra
    row in the same transaction, without changing the command's
@@ -2673,18 +2710,19 @@ No contradiction was found with the verified Space-Track facts, with
 D10 (Space-Track rules never apply to LL2; the scopes make this
 structural) or with D11.
 
-**Decision 44** (added after the D12 table above; numbering continues
-from 43):
+**Decisions 44 and 45** (added after the D12 table above; numbering
+continues from 43):
 
 | # | Approved decision | Processed in |
 | --- | --- | --- |
-| 44 | The source–account-scope relation is stored in a separate link table, provisional name `external_data_source_account_scopes`. `external_data_sources` stays fully unchanged; `external_api_account_scopes` stays the table of account scopes. Every data source has exactly one link; several sources may link to the same scope. Conceptually `external_data_source_id` is the primary key and the foreign key to `external_data_sources`, and a required `account_scope_id` is the foreign key to `external_api_account_scopes`. The database enforces that every data source has exactly one link; a primary key alone only guarantees at most one, so a PostgreSQL solution is added, such as a deferred constraint trigger that checks at the end of the transaction that every data source has a link. A data source and its link are created in the same transaction. The migration explicitly links every existing data source to an account scope. The existing LL2 development sources stay linked to the same account scope for now; the Space-Track source gets its own scope | 7.1, 7.3, 12.1, 17.8 |
+| 44 | The source–account-scope relation is stored in a separate link table, provisional name `external_data_source_account_scopes`. `external_data_sources` gets no column; its existing table structure, columns, keys, constraints, data and existing triggers stay unchanged (wording corrected by decision 45, which adds only one deferred constraint trigger); `external_api_account_scopes` stays the table of account scopes. Every data source has exactly one link; several sources may link to the same scope. Conceptually `external_data_source_id` is the primary key and the foreign key to `external_data_sources`, and a required `account_scope_id` is the foreign key to `external_api_account_scopes`. The database enforces that every data source has exactly one link; a primary key alone only guarantees at most one, so a PostgreSQL solution is added, such as a deferred constraint trigger that checks at the end of the transaction that every data source has a link. A data source and its link are created in the same transaction. The migration explicitly links every existing data source to an account scope. The existing LL2 development sources stay linked to the same account scope for now; the Space-Track source gets its own scope | 7.1, 7.3, 12.1, 17.8 |
+| 45 | **Option A of contradiction 8 is confirmed; option B is rejected.** The separate link table `external_data_source_account_scopes` stays. No column is added to `external_data_sources`, and its existing columns, keys, constraints, data and existing triggers are not changed. **One** PostgreSQL deferred constraint trigger is added to `external_data_sources` (`AFTER INSERT … DEFERRABLE INITIALLY DEFERRED FOR EACH ROW`), solely to enforce that every newly created data source has exactly one account scope at the end of the transaction: at most one link through the link table's primary key on `external_data_source_id`; a valid scope through the required foreign key to `external_api_account_scopes`; at least one link through the deferred trigger, which checks at commit that the link exists, so a transaction that leaves a source without a link fails. The source and its link are created in the same transaction (source row first, then link row; the check runs at commit). Existing sources are linked explicitly by the migration's backfill, followed by a completeness check in the same migration, without any default scope. Links can be neither deleted nor changed as long as no explicit, controlled move procedure exists. Exact trigger code, final schema and index choices and the downgrade procedure stay open for the schema and implementation phase | 7.3, 12, 12.1, 14, 17.8 |
 
 **Open after this step**: the list at the end of 7.3 (columns,
 constraints and indexes of `external_api_account_scopes` and
-`external_data_source_account_scopes`; trigger code; confirmation of
-the deferred insert check on `external_data_sources`, contradiction 8;
-where window values live; where the key-to-scope assignment lives;
+`external_data_source_account_scopes`; exact trigger code, including
+the deferred constraint trigger on `external_data_sources` whose
+existence decision 45 fixes; where window values live; where the key-to-scope assignment lives;
 migration downgrade; whether requests record their scope; the
 procedure for moving a source; whether the gate also locks the source
 row; the scope of `launch_library_2` and the verification of LL2
