@@ -74,7 +74,8 @@ still open. Section 17.16 (2026-12-22) records a proposed measurement
 plan for SATCAT storage batching (O-19, O-32g); it decides nothing.
 Section 17.17 records the pre-investigations for that plan (locks,
 test data, savepoints, measurement environment); it decides nothing
-either.
+either. Section 17.18 orders the remaining open points of phase 3.5.3
+by decision moment; it decides nothing.
 Everything in this
 document is design: no code, schema, migration, configuration or test
 has been changed for it.
@@ -3107,7 +3108,7 @@ approved**.
 
 | Phase | Resolved now | Still open |
 | --- | --- | --- |
-| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D24 decided, direction D25 for the heartbeat gap decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10); register details, LL2 classes, types, allowlist and no LL2 windows (D15), run lock, unresolved requests and recovery (D16), scope keys including `launch_library_2`, `account_scope_key`, rejected-row table name, auth actor and SQLite exclusion (D17) decided (17.11); stale threshold, missing heartbeat, database clock and `fail-stale` locks (D18), outcome classification, linear retry chain and own-run refusal (D19), unblock, auth reason categories and downgrade (D20) decided (17.12); run timestamps and heartbeat visibility (D21), own-run refusal, `completed` on received headers, retry rules in the database and LL2 types (D22), active administrator, final reason categories and locked downgrade check (D23) decided (17.13); the implementation design exists ([phase-3-5-3-implementation-design.md](phase-3-5-3-implementation-design.md)) | (1) The separate **implementation design** (written, under review; its remaining open points are listed in its section 13 and in 17.12): exact DDL of the new tables (`external_api_account_scopes`, `external_data_source_account_scopes`, `external_api_requests`, `external_api_auth_events`, `external_catalog_import_outcomes`, `external_catalog_rejected_records`), the final code of all triggers including the one deferred constraint trigger on `external_data_sources` (decision 45), the transaction sequences, the migration with backfill and downgrade, the SQLAlchemy implementation, the handling of deferred-trigger errors and the test plan. (2) Approval of that implementation design, before the migration is written. The PostgreSQL proofs it lists (lock compatibility of `FOR NO KEY UPDATE` with foreign-key checks, the TRUNCATE assumption, the `fail-stale` lock order, the database clock, the heartbeat visibility of D21, the XID sentinel, the atomic unblock of D24, the header deadline, lock timeouts and transaction budget of D25) stay open until they pass; they are the first implementation step and gate the register and the LL2 integration.  (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
+| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D24 decided, direction D25 for the heartbeat gap decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10); register details, LL2 classes, types, allowlist and no LL2 windows (D15), run lock, unresolved requests and recovery (D16), scope keys including `launch_library_2`, `account_scope_key`, rejected-row table name, auth actor and SQLite exclusion (D17) decided (17.11); stale threshold, missing heartbeat, database clock and `fail-stale` locks (D18), outcome classification, linear retry chain and own-run refusal (D19), unblock, auth reason categories and downgrade (D20) decided (17.12); run timestamps and heartbeat visibility (D21), own-run refusal, `completed` on received headers, retry rules in the database and LL2 types (D22), active administrator, final reason categories and locked downgrade check (D23) decided (17.13); the implementation design exists ([phase-3-5-3-implementation-design.md](phase-3-5-3-implementation-design.md)) | (1) The separate **implementation design** (written, under review; its remaining open points are listed in its section 13 and in 17.12): exact DDL of the new tables (`external_api_account_scopes`, `external_data_source_account_scopes`, `external_api_requests`, `external_api_auth_events`, `external_catalog_import_outcomes`, `external_catalog_rejected_records`), the final code of all triggers including the one deferred constraint trigger on `external_data_sources` (decision 45), the transaction sequences, the migration with backfill and downgrade, the SQLAlchemy implementation, the handling of deferred-trigger errors and the test plan. (2) Approval of that implementation design, before the migration is written. The PostgreSQL proofs it lists (lock compatibility of `FOR NO KEY UPDATE` with foreign-key checks, the TRUNCATE assumption, the `fail-stale` lock order, the database clock, the heartbeat visibility of D21, the XID sentinel, the atomic unblock of D24, the header deadline, lock timeouts and transaction budget of D25) stay open until they pass; they are the first implementation step and gate the register and the LL2 integration.  (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations. *Annotation (2026-12-22):* the remaining open points are ordered by decision moment in 17.18 and in the implementation design, 13.1 |
 | **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
 | **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
 | **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
@@ -4026,3 +4027,47 @@ they change no approved lock order. The service still does not commit.
 **Still open after this step:** O-19 and O-32g (no batch size, time
 limit or savepoint strategy chosen); the questions Q2 and Q5–Q10 of the
 implementation design 10.8.11; O-32a … O-32f and O-32h.
+
+### 17.18 Ordering of the remaining open points of phase 3.5.3 (no decision, 2026-12-22)
+
+**No decision.** The open points of phase 3.5.3 were ordered read-only
+(HEAD `6d41bef`) by the moment at which they can responsibly be
+decided; the full ordering, with options, evidence, dependencies and a
+proposed order, is in the implementation design, section 13.1. No
+approved decision is changed; no value, strategy or mechanism is
+chosen; no decision number is assigned (numbering stays at 94). The
+"pilot" named below is a proposed term for phases 1 and 2 of the
+implementation design 10.8.12.4 (isolated, disposable, WSL2; logical
+results and indicative timings only); capacity conclusions need its
+phase 3 in a production-like environment.
+
+| Group | Points (primary entry in the implementation design 13.1) |
+| --- | --- |
+| A, before the pilot: safety conditions | A1 permission and conditions for an isolated pilot (Docker, image fetch, harness outside the repository, code export without `.env`, no credentials, verified teardown); A2 storage location and a disk-space stop rule (drive `C:` was 99 % full, about 9.7 GB free, on 2026-12-22) |
+| A, before the pilot: basis and scope (provisional, labelled) | A3 pre-WP1 reference or wait for WP1 (which needs the approvals of 17.3, blockers 2 and 3); A4 measurement-only SATCAT adapter spec and the fingerprint used (Q2, Q11); A5 scenarios, strategies and the *changed* modification of the mixed scenario (Q6); A6 when the decision thresholds are fixed (Q5); A7 phasing and status of WSL2 results (Q1) |
+| B, after the pilot (capacity after phase 3) | B1 O-19 = O-32g batch strategy; B2 O-32f transaction budget; B3 O-32h and the start-up acceptance of the gap (decision 93); B4 O-32a/b/c header deadline (HTTP tests, parallel); B5 O-32d/e lock timeout including run creation (Q9); B6 savepoint strategy (Q7); B7 valid rows that cannot be stored (Q8); B8 existing storage service or a separate bulk path; B9 description of the production environment (Q10); B10 the PostgreSQL proofs and client tests listed in the implementation design, section 13 |
+| C, real Space-Track data or external confirmation | C1 which SATCAT fields change and representative changed records (the one sample shows no change and is not evidence of one); C2 `FILE` and delta behaviour (V7, §6.1 C); C3 completeness and metadata stability (V7; the import already fails closed, D1); C4 future response size (V6); C5 throttling, retry counting and authentication details (V12, V10, V2; handled conservatively by D4, D6 and decision 72); C6 frequency of rows that cannot be canonicalised |
+
+**New open point:** the `satcat` fingerprint v1 ("the complete content",
+section 4) is marked as a proposal and was never approved; it is now
+recorded as question Q11 of the implementation design 10.8.11. Whether
+provenance such as `FILE` belongs in it decides what a `FILE`-only
+difference means; a final answer needs group C evidence.
+
+**No longer separate questions:** Q3 (merged into the savepoint
+strategy, Q7), Q4 (answered from the code; only proofs remain), Q1
+(investigated; remaining parts A7 and B9); O-1, O-7, O-25 and O-29 are
+approved together with the implementation design; V2 is accepted under
+D4; V4 is confirmed for `satcat`; the figures of 1,000 and 100 rows per
+batch are withdrawn as values and are neither proposals nor decisions.
+
+**Unchanged:** every approved decision D1–D25 and decisions 1–94; the
+open status of O-19 = O-32g, O-32a … O-32f and O-32h; the separation of
+WSL2 results from capacity conclusions; the absence of any guaranteed
+heartbeat gap while the whole transaction and the Python work are not
+demonstrably bounded.
+
+**Still open after this step:** as listed in groups A, B and C; outside
+phase 3.5.3: O-18, the scope move procedure, outcome rows for deltas,
+D3, V3, V5, V9, V11, V13, the Space Fence analyst range and the design
+of baseline comparisons.

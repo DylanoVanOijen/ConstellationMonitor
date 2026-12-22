@@ -15,7 +15,8 @@ document 17.15, D25: header deadline, scope-lock timeout, bounded
 database phases, section 6.11), and after the read-only investigation
 of SATCAT batching with a proposed measurement plan and its
 pre-investigations (sections 10.7, 10.8 and 10.8.12, O-19 and O-32g
-still open); see the change history in section 16. **No PostgreSQL test
+still open), and after ordering the remaining open points by decision
+moment (section 13.1, no decision); see the change history in section 16. **No PostgreSQL test
 mentioned in this document has been run.**
 
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
@@ -3554,20 +3555,23 @@ decided value.
 #### 10.8.11 Open questions arising from this plan [To decide]
 
 Status after the pre-investigations of 10.8.12 (read-only; nothing
-decided):
+decided). The column "Ordered in" refers to the primary entry in 13.1,
+which orders all open points by decision moment; Q3 and Q4 are no
+longer separate questions (13.1.5).
 
-| # | Question | Status |
-| --- | --- | --- |
-| Q1 | Is the WSL2 development host acceptable as measuring machine? | **investigated** (10.8.12.4): acceptable for logical and correctness results and for indicative timings; not for capacity conclusions. Still to decide: the phasing, and what "production-like" means, because no production environment is documented |
-| Q2 | May the harness register a measurement-only SATCAT adapter spec before WP8? | open, not investigated |
-| Q3 | Does the SATCAT importer wrap each row in its own savepoint? | **investigated** (10.8.12.3): not required by any approved rule, under conditions; the choice stays open (Q7) |
-| Q4 | Can a storage transaction wait for a concurrent run-creation attempt through the source row? | **answered from the code** (10.8.12.1): yes, in both directions, without a deadlock cycle in the existing paths; 6.1–6.3 completed; the PostgreSQL behaviour still to be proven (PG-L13, PG-L14 proposed) |
-| Q5 | Thresholds of 10.8.9 (`f`, `T_store`, load criteria) and their owner | open |
-| Q6 | Which modification produces the *changed* class of scenario C? | **new** (10.8.12.2): `FILE` lowering only as a labelled synthetic difference, a rename variant, or wait for a second genuine response; owner choice |
-| Q7 | Savepoint strategy of the SATCAT importer (S0, S1, S2 of 10.8.12.3) | **new**; open |
-| Q8 | How is a validated row handled that cannot be stored, e.g. a NUL character or a non-finite number that rules 1–8 do not catch (10.8.12.3)? | **new**; no approved rule covers it; extending the rejection categories would change the approved rule set and the proposed CHECK list of 3.7 |
-| Q9 | Does run creation (L-source) get a lock timeout or `NOWAIT`, and which message and category does a timeout produce instead of the "active run" refusal (10.8.12.1)? | **new**; 6.11.2 does not list run creation |
-| Q10 | Description of the target production environment (host, storage, PostgreSQL configuration, client placement) | **new** (10.8.12.4); missing in the repository |
+| # | Question | Status | Ordered in |
+| --- | --- | --- | --- |
+| Q1 | Is the WSL2 development host acceptable as measuring machine? | **investigated** (10.8.12.4): acceptable for logical and correctness results and for indicative timings; not for capacity conclusions. Still to decide: the phasing, and what "production-like" means, because no production environment is documented | A7, B9 |
+| Q2 | May the harness register a measurement-only SATCAT adapter spec before WP8? | open, not investigated | A4 |
+| Q3 | Does the SATCAT importer wrap each row in its own savepoint? | **investigated** (10.8.12.3): not required by any approved rule, under conditions; the choice stays open (Q7) | B6 (as Q7) |
+| Q4 | Can a storage transaction wait for a concurrent run-creation attempt through the source row? | **answered from the code** (10.8.12.1): yes, in both directions, without a deadlock cycle in the existing paths; 6.1–6.3 completed; the PostgreSQL behaviour still to be proven (PG-L13, PG-L14 proposed) | B5 (proofs only) |
+| Q5 | Thresholds of 10.8.9 (`f`, `T_store`, load criteria) and their owner | open | A6 |
+| Q6 | Which modification produces the *changed* class of scenario C? | **new** (10.8.12.2): `FILE` lowering only as a labelled synthetic difference, a rename variant, or wait for a second genuine response; owner choice | A5; C1 |
+| Q7 | Savepoint strategy of the SATCAT importer (S0, S1, S2 of 10.8.12.3) | **new**; open | B6 |
+| Q8 | How is a validated row handled that cannot be stored, e.g. a NUL character or a non-finite number that rules 1–8 do not catch (10.8.12.3)? | **new**; no approved rule covers it; extending the rejection categories would change the approved rule set and the proposed CHECK list of 3.7 | B7; C6 |
+| Q9 | Does run creation (L-source) get a lock timeout or `NOWAIT`, and which message and category does a timeout produce instead of the "active run" refusal (10.8.12.1)? | **new**; 6.11.2 does not list run creation | B5 |
+| Q10 | Description of the target production environment (host, storage, PostgreSQL configuration, client placement) | **new** (10.8.12.4); missing in the repository | B9 |
+| Q11 | Definition of the `satcat` fingerprint v1: the design document (§4) proposes "the complete content", which was never approved; whether provenance such as `FILE` belongs in it decides what a `FILE`-only difference means (Q6) | **new** (13.1, 2026-12-22); open; a final decision needs group C evidence (C1, C2) | A4 (provisional); C1, C2 |
 
 #### 10.8.12 Pre-investigations before the benchmarks (read-only, 2026-12-22) [Existing analysis unless marked]
 
@@ -4219,7 +4223,9 @@ test `decision.decide` with explicit times (section 6.7).
 
 ## 13. Status of the design points
 
-Status after the twelfth step of the design document (17.15, D25). **No PostgreSQL test in this table has been run.**
+Status after the twelfth step of the design document (17.15, D25); no
+decision has been added since (17.16–17.18 decide nothing). The open
+points are ordered by decision moment in 13.1. **No PostgreSQL test in this table has been run.**
 "Decided" means approved by the owner; "covered" means already settled
 by an earlier approved decision; "implementation detail" means it is
 approved together with this implementation design and needs no
@@ -4251,7 +4257,7 @@ the decision does not replace it.
 | O-16 | LL2 request types in reconciliation | **Decided**: types by HTTP operation; scope pass `launch_window_list`; no reconciliation type (9.3) | D22, decision 84 | — (LL2-18) | no |
 | O-17 | `records_received` for LL2 | Implementation detail: NULL (design doc 7.1: "when available") | D15 | — | no |
 | O-18 | LL2 account identities | Outside 3.5.3; provisional scopes stay | D17, decision 48 | — | not for 3.5.3 |
-| O-19 | SATCAT storage batch size | **To decide**: no approved value; the earlier "1,000 rows per commit" was never a decision and is withdrawn; same question as O-32g; findings and options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations (locks, test data, savepoints, environment) in 10.8.12 with open questions Q1–Q10 (10.8.11); stays open until the results of 10.8.10 exist and the owner has assessed them | D1, decision 66 (partial storage), D25 (gap bound) | — (measurements, 10.8); PG-L13, PG-L14 proposed (10.8.12.1) | **yes** |
+| O-19 | SATCAT storage batch size | **To decide**: no approved value; the earlier "1,000 rows per commit" was never a decision and is withdrawn; same question as O-32g; findings and options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations (locks, test data, savepoints, environment) in 10.8.12 with open questions Q1–Q11 (10.8.11); ordered as B1 in 13.1; stays open until the results of 10.8.10 exist and the owner has assessed them | D1, decision 66 (partial storage), D25 (gap bound) | — (measurements, 10.8); PG-L13, PG-L14 proposed (10.8.12.1) | **yes** |
 | O-20 | `not_validated` outcome requires a failed run | **Covered**: outcome cases 1–3 end `failed` | decision 23, design doc 6.1 A.5 | PG-S3 | no |
 | O-21 | SQLSTATEs of trigger errors | Implementation detail | — | PG-T2, PG-R1 | no |
 | O-22 | Dedicated register session per run | **Covered** by separate register transactions; the second session is an implementation detail | D2, design doc 7.1 step 2 | PG-L3 | no |
@@ -4271,7 +4277,7 @@ the decision does not replace it.
 | O-32d | Lock timeout `L` and where it applies | **To decide**: proposal 10 s, per acquisition, in register, recovery, unblock and importer transactions (6.11.2) | D25, decision 94 | PG-G1, PG-G2, PG-G10, PG-G12 | **yes** |
 | O-32e | Effect of a lock timeout | **To decide** (new failure cause): run `database_error` with `account_scope_lock_timeout` / `import_run_lock_timeout`, no HTTP; alternative: retry the gate transaction for the same row (6.11.2) | D25, decision 94 | PG-G1, PG-G3, PG-G4 | **yes** |
 | O-32f | Time bound of database phases | **To decide** (new failure cause): client-side transaction budget `W` (≤ 162 s with the defaults); alternatives fixed `statement_timeout`, no hard bound; commit boundaries unchanged (6.11.3) | D25 | PG-G9, PG-G11 | **yes** |
-| O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations in 10.8.12; stays open until the results of 10.8.10 exist and the owner has assessed them | D25 | PG-G5, PG-G6 (independent of the value); measurements of 10.8 | **yes** |
+| O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations in 10.8.12; ordered as B1 in 13.1 (one question with O-19); stays open until the results of 10.8.10 exist and the owner has assessed them | D25 | PG-G5, PG-G6 (independent of the value); measurements of 10.8 | **yes** |
 | O-32h | Python work that cannot be interrupted (JSON decoding, per-row validation) | **To decide**: accept with declared allowance and monitor, or refuse until bounded (body-size limit, streaming parser) (6.11.4, 6.11.5) | D25, decision 93 | U-G1, PG-G11 | **yes** |
 | O-33 | Throttle request when the own run has ended | **Decided**: always `LL2ImportRunNotRunningError`, never D14 (9.5) | D24, decision 87 | — (LL2-15, LL2-15b) | no |
 | O-34 | Race between the active-administrator check and the unblock event | **Decided**: one transaction, scope lock then `FOR SHARE` on the user row (8.3) | D24, decision 88 | **PG-A13 … PG-A17** | no |
@@ -4294,6 +4300,129 @@ Not decided here and not invented: the account identities behind the
 LL2 scopes; the real behaviour of PostgreSQL locks in this code base;
 the per-type exception mapping; the extra TRUNCATE protection of
 existing tables.
+
+### 13.1 Open points ordered by decision moment [Ordering, 2026-12-22; no decision]
+
+**Status.** This subsection only **orders** the points that are still
+open, by the moment at which they can responsibly be decided. It
+decides nothing, changes no approved decision, and chooses no value,
+strategy or mechanism. It was prepared read-only from both documents
+at HEAD `6d41bef` (working tree clean). Every open point has **one
+primary entry** below; other places refer to it. Neither 100 nor 1,000
+rows per batch is approved: both earlier figures are withdrawn as
+values (10.7) and may at most appear as measurement points. No
+guaranteed heartbeat gap is claimed (6.11.4, 10.8.6).
+
+**Terms used here** [Proposal]: the **pilot** is the isolated technical
+measurement of phases 1 and 2 of 10.8.12.4 (WSL2, disposable
+environment of 10.8.2; logical results and indicative timings). The
+**definitive measurement** is phase 3 (production-like environment).
+"After the pilot" therefore means "after the pilot, and for capacity
+questions after phase 3". The WP1 PostgreSQL proofs of section 13 are
+implementation tests, not part of the pilot.
+
+Markers: **[Existing]** fact from code or documents; **[Approved]**
+decision of the owner; **[Proposal]**; **[Assumption]** not proven.
+
+#### 13.1.1 Group A: decide before the pilot
+
+*A-safety: necessary before anything is run.*
+
+| # | What has to be decided | Why before the pilot | Options and consequences | Kind |
+| --- | --- | --- | --- | --- |
+| A1 | Whether an isolated pilot may be prepared and run at all, with the conditions of 10.8.2: Docker on the development host, fetching the PostgreSQL image (a network action, no Space-Track or LL2 request), a measurement harness written **outside** the repository, a code export without `.env` (F-M12), no credentials, teardown verified | nothing in the plan may run without it; every task so far excluded harnesses, containers and databases | (a) approve as in 10.8.2: pilot possible; (b) approve with changes: 10.8.2 to be revised first; (c) postpone: no measurement, O-19/O-32g stay open without evidence | safety condition |
+| A2 | Storage location and a stop rule for disk space | the Windows drive `C:` was 99 % full (about 9.7 GB free) on 2026-12-22 and holds the sample; where the Docker data lives is unverified (10.8.12.4) [Existing] | (a) Docker data and scratch files only on the WSL2 Linux file system, verified before starting; (b) another location chosen by the owner; in both cases a minimum free space below which the pilot does not start (value for the owner); (c) without verification: no pilot | safety condition |
+
+*A-basis and A-scope: needed to define the pilot; may be decided
+provisionally and labelled, and investigated during the pilot.*
+
+| # | What has to be decided | Why before the pilot | Options and consequences | Kind |
+| --- | --- | --- | --- | --- |
+| A3 | Code basis of the pilot | the statements per row and the run-lock mode differ before and after WP1 (10.8.1, 10.8.3) [Existing]; WP1 requires approval of this design and of the start of phase 3.5.3 (design document 17.3, blockers 2 and 3) [Approved rule] | (a) pre-WP1 reference on the existing code: possible earlier, results labelled "reference", to be repeated after WP1; (b) wait for WP1: representative code, but blocked by the approvals | practical condition, depends on the approvals of 17.3 |
+| A4 | SATCAT adapter spec and fingerprint used in the pilot (**Q2**; fingerprint: **Q11**, primary entry in 10.8.11) | without a spec the service skips the fingerprint and entity checks (F-M9), so the changed-row path would be measured too cheaply | (a) measurement-only spec reproducing §4 with the **proposed** fingerprint v1 (complete content), labelled, never an approval of v1; (b) wait for WP8 | architecture-related; provisional choice possible |
+| A5 | Scope of the pilot: scenarios, batch strategies, savepoint strategies to compare, and the *changed* modification of scenario C (**Q6**, primary entry in 10.8.11) | the harness and the data preparation depend on it | scenarios A, B, D1–D4 are possible now; D5 only after WP2 [Existing, 10.8.3]; batch strategies A–D of 10.8.5 (C only as a recorded duration while O-32f has no mechanism); savepoint strategies S0 and S1 of 10.8.12.3 as **measurement variants**, not as a choice of Q7; for the changed class: (i) lower `FILE`, labelled synthetic; (ii) a rename with synthetic values, labelled; (iii) no changed class in the pilot; (iv) wait for real data (group C). (i) and (ii) depend on Q11: if a future fingerprint excluded the modified field, the class would measure the `unchanged` path instead | practical; investigation choice |
+| A6 | When the thresholds of 10.8.9 are fixed (**Q5**) | 10.8.9 requires thresholds before the measurements that are assessed against them | (a) before the pilot: strict pre-registration; pilot results can feed the assessment; (b) after the pilot, before phase 3: the pilot results are then only orientation and not used for the decision. The thresholds can be stated as fractions of `W` while O-32f is open | methodological condition |
+| A7 | Phasing and the status of WSL2 results (remaining part of **Q1**) | the pilot must not be read as a capacity result | (a) accept the phasing of 10.8.12.4 (WSL2 indicative, phase 3 definitive); (b) the owner declares another environment representative (explicitly, with its limits) | methodological condition |
+
+#### 13.1.2 Group B: decide after the pilot (and, for capacity, after phase 3)
+
+| # | Primary question | Evidence needed | Scenarios / tests | Criteria to fix beforehand | Decision possible only then |
+| --- | --- | --- | --- | --- | --- |
+| B1 | **O-19 = O-32g**: SATCAT storage batch strategy and value(s) | 10.8.10 items 1–7: per-row duration per outcome and its trend in a batch, maximum transaction and commit durations, total storage time, database load, peak memory, observed gaps | scenarios A, B, C, D1–D4 (D5 after WP2) over the grid of 10.8.8; capacity values from phase 3 | 10.8.9 thresholds (A6), `W` (B2) | choice of strategy A–D of 10.8.5 and of any value |
+| B2 | **O-32f**: transaction budget (maximum transaction duration): mechanism and `W` | statement, commit and Python-overshoot durations (10.8.6); PG-G9 (budget cancels at the remaining budget), PG-G11 (observed gap) | PG-G9, PG-G11; scenarios A–C for commit cost (phase 3) | the admissible maximum from 6.11.4, which depends on `D_h` (B4) and `L` (B5) | whether a budget exists (a new failure cause) and its value |
+| B3 | **O-32h** and the start-up acceptance of the gap (O-32, decision 93): what to do with work that cannot be interrupted | decoding and validation times of the sample (S4, S5) as indicators; PG-G11; U-G1 | pilot phase 1/2 for indicators; phase 3 for values | the allowance `T/2 − B_bounded` (6.11.5) | accept with declared and monitored allowance, or refuse until bounded; **no guaranteed gap** while `P` and the commit are not bounded |
+| B4 | **O-32a, O-32b, O-32c**: header deadline mechanism, value, classification | HT-1 … HT-5 (watchdog interrupts every phase; no expiry after headers; retry rules unchanged) | HTTP tests, independent of the SATCAT pilot | — | mechanism (O-32a) after HT-1/2/4; value (O-32b) and confirmation (O-32c) can be decided in parallel, the value influences `W`'s admissible maximum |
+| B5 | **O-32d, O-32e** (including **Q9**, run creation): lock timeout `L`, where it applies, and the effect of a timeout | PG-G1, PG-G2, PG-G3, PG-G4, PG-G10, PG-G12; PG-L13, PG-L14 if accepted (10.8.12.1); how often legitimate waits occur (pilot contention variants) | PG tests; pilot variants with a concurrent run-creation attempt | which waits are acceptable as failures (a new failure cause) | value and scope of `L`, behaviour on timeout, message for run creation |
+| B6 | **Q7** (Q3 merged into it): savepoint strategy of the SATCAT importer | S0 versus S1: per-row overhead, subtransaction ids, overflow effects with concurrent reads, commit cost (10.8.7) | scenarios A and B with both variants; concurrent read workload | depends on **B7** (whether a row may be skipped) | S0, S1, S2 or another strategy |
+| B7 | **Q8**: a validated row that cannot be stored (NUL character, non-finite number) | whether the sample contains such rows (count in pilot phase 1, read only); future frequency from group C (C6) | phase 1 logical check | — | run-fatal handling, or a change of the approved rejection categories (a change of §6.1 A.7 and of the proposed CHECK list of 3.7, owner approval) |
+| B8 | Whether the existing storage service stays suitable, or a bulk path (10.7.6 option F) must be designed | criteria 4 and 5 of 10.8.9 | as B1 | 10.8.9 | keep `register_payload`, or start a separate design for a bulk path that keeps the approved semantics |
+| B9 | Description of the target production environment (**Q10**) | input from the owner (host, storage, PostgreSQL configuration, client placement), not a measurement | — | — | defining phase 3; without it B1, B2 and B3 cannot be closed on capacity grounds (10.8.12.4) |
+| B10 | Implementation proofs of section 13 (O-4, O-9, O-10, O-3/O-26, O-27/O-35, O-30/O-31, O-34, O-11a, O-8a, PG-T2/PG-T7), the per-exception-type mapping (decision 72, LL2-13) and the unit test of the write and pool timeouts (6.10) | the listed tests | WP1 and the client tests, not the pilot | — | a decision is needed only if a proof fails (redesign) |
+
+Database load and commit cost are evidence for B1 and B2, not separate
+decisions.
+
+#### 13.1.3 Group C: waiting for real Space-Track data or external confirmation
+
+| # | Question | Established from the one sample (16.11) [Existing] | Hypothesis only [Assumption] | Evidence still missing |
+| --- | --- | --- | --- | --- |
+| C1 | Which SATCAT fields change, and what a representative changed record looks like (feeds A5/Q6 and Q11) | shape of one response; 24 fields; one row per NORAD; aliases equal in every row; `FILE` values 9552–9693 and their distribution; null counts; numbers as strings | which fields change and how often; that renames occur in SATCAT rows (documented only as a kind of name change, 16.7); the "15 %" of changed records (a documented best-practice statement, not measured) | a second genuine full response of a later day (and preferably several), obtained within the one-request-per-day rule; the sample shows **no** change and is not used as evidence of one |
+| C2 | Whether every change raises `FILE`, whether `FILE` rises per object, whether unchanged rows are delivered again with a new `FILE`; removals | — | all of it (§6.1 C, V7) | genuine delta responses and full responses of several days |
+| C3 | Completeness of every full request; stability and meaning of `Total`, `Limit`, `LimitOffset` (V7) | one response with `ReturnedRows` = `Total` = array length | completeness and stability in general | more responses or documentation; the import already fails closed (D1, approved), so this blocks nothing |
+| C4 | Future response size (V6; input for B3/O-32h) | 33,643,402 bytes, 71,702 rows on 2026-12-21 | growth | later responses |
+| C5 | Throttling and maintenance responses (V12), retry counting (V10), authentication details (V2) | — | — | real account use; the design already treats them conservatively (D4, D6, decision 72), so they block nothing |
+| C6 | Frequency of rows that cannot be canonicalised in future responses (feeds B7/Q8) | not checked in the sample (16.11 did not check NUL characters) | — | the pilot's phase-1 check of the sample (B7) and later responses |
+
+**Outside phase 3.5.3** (listed for completeness, not grouped): LL2
+account identities (O-18); the procedure for moving a source to another
+scope; outcome rows for deltas; D3, V3, V5, V9, V11 (phases 3.5.4 and
+3.5.5); the citation wording V13 (any public display); reuse of the
+Space Fence analyst range; the design of baseline comparisons (6.7 of
+the design document).
+
+#### 13.1.4 Dependencies and proposed order of decisions [Proposal]
+
+| Point | Requires first | Can run in parallel with | Remains dependent on |
+| --- | --- | --- | --- |
+| A1, A2 | — | — | — |
+| A3 | A1; for option (b) the approvals of design document 17.3 | A4–A7 | — |
+| A4 (Q2, Q11 provisional) | A1 | A3, A5–A7 | Q11 final: C1, C2 |
+| A5 (Q6) | A4 | A6, A7 | C1 for a realistic changed class |
+| A6 (Q5) | — | A3–A5 | `W` (B2) for absolute thresholds |
+| A7 (Q1) | — | A3–A6 | B9 for phase 3 |
+| B4 (O-32a/b/c) | — | everything in group A and the pilot | — |
+| B10 (proofs) | WP1 (approvals of 17.3) | the pilot | — |
+| B7 (Q8) | pilot phase 1 | B4, B10 | C6 |
+| B6 (Q7) | B7, pilot | B5 | — |
+| B5 (O-32d/e, Q9) | PG-G tests; pilot contention variants | B4 | — |
+| B2 (O-32f) | B4 value, B5 value, phase 3 (B9) | — | — |
+| B1 (O-19 = O-32g) | A6, B2, phase 3 | B6, B8 | — |
+| B8 | B1 evidence | — | — |
+| B3 (O-32h, gap acceptance) | B2, B4, B5 | — | C4 for future body sizes |
+| C1–C6 | real data (operator action) | everything | — |
+
+Proposed order: **A1 → A2** (safety); then **A3, A4, A7** (basis);
+then **A5, A6** (scope and criteria); the pilot (phases 1 and 2);
+meanwhile **B4** and, once WP1 starts, **B10**; after phase 1 **B7**,
+then **B6**; **B9** before phase 3; after phase 3 **B5 → B2 → B1 → B8
+→ B3**; group C whenever real data becomes available, followed by a
+review of A5/Q6 and Q11.
+
+#### 13.1.5 Points no longer open as separate questions
+
+| Point | Status |
+| --- | --- |
+| Q3 (per-row savepoint) | analysed (10.8.12.3); the remaining choice is Q7 (B6) |
+| Q4 (wait through the source row) | answered from the code (10.8.12.1); only the proofs remain (B5) |
+| Q1 (WSL2 as measuring machine) | investigated (10.8.12.4); remaining: A7 and B9 |
+| O-1 (setting name), O-7 (syntax), O-25, O-29 (column and mechanism) | not separate decisions: approved together with this design |
+| V2 | unknowns accepted under D4 [Approved]; observations remain welcome (C5) |
+| V4 for `satcat` | confirmed by the sample (16.11) |
+| "1,000 rows per commit" (O-19), "100 rows per batch" (O-32g) | withdrawn as values (10.7); neither is a proposal or a decision |
+
+Kept deliberately open: O-19 = O-32g; O-32a … O-32f and O-32h; Q2 and
+Q5–Q11; the PostgreSQL proofs; group C. No point of this subsection is
+a decision of the owner.
 
 ---
 
@@ -4362,3 +4491,4 @@ SQLAlchemy and Alembic are present).
 | 2026-12-22 | SATCAT batch processing investigated (read-only): new section 10.7 with the existing storage path and its statements per row, the approved constraints, the open proposals, the unknowns, whether a fixed batch size is necessary, options A–F and risks; O-19 and O-32g marked undecided and recognised as one question; the earlier figures 1,000 rows per commit (O-19) and 100 rows per batch (O-32g) withdrawn as values; 6.11.3, 6.11.6, 10.2 steps 7 and 8 adjusted. No other design choice changed. |
 | 2026-12-22 | Measurement plan for SATCAT storage and batching (read-only investigation at HEAD `3444cce`, nothing measured): new section 10.8 with the existing storage route and its transactions (facts F-M1 … F-M16, approved rules, assumptions A-M1 … A-M8), a disposable PostgreSQL 16 measurement environment, availability of the 71,702-row sample (outside the repository, SHA-256 recorded) and what is missing (SATCAT adapter, WP1, WP2, budget mechanism), scenarios A–D, comparison of batch strategies A–D, which parts of a storage transaction can be bounded (no gap bound calculated), savepoints and subtransaction-cache overflow, measurement protocol, decision criteria and the results needed before O-19 and O-32g can be closed. All values and configurations are proposals; no batch size or time limit chosen; O-19 and O-32g stay open. References in 10.7, 6.11.3, 6.11.6 and section 13 updated. |
 | 2026-12-22 | Pre-investigations before the SATCAT benchmarks (read-only, HEAD `44765a9`; nothing run, no database, container or API action): new section 10.8.12 with (1) locks per code path, a lock matrix and the finding that a storage transaction and a run-creation attempt of the same source wait for each other through KS-source/L-source without a deadlock cycle in the existing paths, documented versus to-verify PostgreSQL behaviour, proposed proofs PG-L13/PG-L14 (not added to the test plan); (2) classification of the 24 `satcat` fields and the assessment that lowering `FILE` is only a synthetic content difference, no realistic change scenario being established from the repository; (3) where `register_payload` can fail relative to its writes, which errors need isolation, the gap of valid rows that cannot be canonicalised, and savepoint strategies S0–S2 without a choice; (4) WSL2 versus a production-like environment with a phased approach. 6.1 lock inventory, 6.2 and 6.3 point 9 completed with the existing KS-source, KS-record and KS-payload locks of the ingestion inserts (facts of the code, no decision changed); 10.8.1, 10.8.3, 10.8.7, 10.8.8, 10.8.10 and 10.8.11 (now Q1–Q10) updated; section 13 rows O-19 and O-32g updated. No batch size, time limit or savepoint strategy chosen; O-19 and O-32g stay open. |
+| 2026-12-22 | Remaining open points ordered by decision moment (read-only, HEAD `6d41bef`; no decision, nothing run): new section 13.1 with group A (before an isolated technical pilot: A1–A2 safety conditions, A3–A7 basis and scope), group B (after the pilot and, for capacity, after the production-like phase: B1–B10), group C (real Space-Track data or external confirmation: C1–C6), a dependency table, a proposed order of decisions, and the points that are no longer separate questions; the term "pilot" defined as phases 1 and 2 of 10.8.12.4. New open question Q11 (the `satcat` fingerprint v1 of design document §4 is a proposal that was never approved). 10.8.11 given an "Ordered in" column; section 13 header and rows O-19, O-32g refer to 13.1. No approved decision changed; no value, strategy or mechanism chosen; O-19 and O-32g stay open. |
