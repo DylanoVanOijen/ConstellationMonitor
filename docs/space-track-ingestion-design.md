@@ -12,6 +12,12 @@ over section 15 where they differ. The owner's design decisions D1–D4
 (phase 3.5.2a completion) are recorded in section 17; the approved
 designs are in 6.1 (SATCAT), 7.1 (request register) and 8.1
 (authentication). No schema, migration or code is approved by them.
+Two later decisions (D10, D11, section 17.7, 2026-12-22) extend this:
+from phase 3.5.3 the request register applies to **every** external
+data source, including the existing Launch Library 2 integration (7.2),
+and the outcome of every full SATCAT import is stored in the separate,
+immutable table `external_catalog_import_outcomes` (6.1 A.6). Where
+earlier text in this document differs, 17.7 takes precedence.
 
 The implemented foundation this design builds on is described in
 [data-model.md](data-model.md) ("Ingestion foundation"); the Launch
@@ -146,15 +152,33 @@ Unchanged from 3.5.1 except where section 1 says otherwise.
   `satellite_constellation_memberships`, `satellite_generations`,
   `sources` or `tle_records`. No automatic identification, no DELETE
   endpoints, INTEGER keys, `Source` relations unchanged.
+* **Shared request register for all sources** [approved, D10]: the
+  request register `external_api_requests`, its state machine, the gate,
+  crash recovery and the mechanism for account-wide windows (7.1) are a
+  generic ingestion component, not part of the Space-Track package.
+  Every source client that makes external API requests uses it: the
+  Space-Track client, the existing Launch Library 2 client (adapted in
+  phase 3.5.3, 7.2) and every future source. Source- and class-specific
+  rules (for Space-Track: class slots, schedule windows, authentication
+  block) are configuration and policy of the source, evaluated by the
+  same gate; they never apply to another source. Package location and
+  interface of the shared component are an implementation detail
+  (open).
 
 ```mermaid
 flowchart LR
-    CLI["CLI spacetrack-import"] --> IMP["importer"]
-    IMP --> GUARD["planning step: request register, class slots, auth block"]
-    IMP --> CL["client: auth + rate limiter"]
+    CLI["CLI spacetrack-import"] --> IMP["Space-Track importer"]
+    LLCLI["CLI ll2-import (existing)"] --> LLIMP["LL2 importer (existing semantics)"]
+    IMP --> CL["Space-Track client: auth + Space-Track policy"]
+    LLIMP --> LLCL["LL2 client: existing retries and 429 handling"]
+    CL --> REG["shared request register + gate (7.1): external_api_requests"]
+    LLCL --> REG
     CL -->|"POST ajaxauth/login, GET whoami, GET basicspacedata/query"| ST[("Space-Track")]
+    LLCL -->|"GET launches, next pages, detail, api-throttle"| LL2[("Launch Library 2")]
     IMP --> PAR["parser + fingerprint"]
     IMP -->|"register_payload / register_failed_record"| SVC["ingestion services"]
+    LLIMP --> SVC
+    IMP -->|"full SATCAT import outcome (6.1 A.6)"| OUT[("external_catalog_import_outcomes")]
     SVC --> DB[("external_records / payloads / observations / import_runs")]
 ```
 
@@ -302,17 +326,27 @@ run on one day; nothing else is requested from `satcat` that day.
    `RequestTime` and `DataSize` are not used (strings, meaning not
    documented). `LimitOffset` is checked for presence and type only.
    Extra metadata keys are reported, not rejected.
-4. **Three levels, never confused** [approved]:
-   * **received records**: every element of a usable `data` array
-     (counted in the run and in the request outcome, 7.1);
-   * **individually validated records**: received rows with a valid,
-     unique `NORAD_CAT_ID`; field anomalies such as an unparseable date
-     are warnings on an otherwise valid record (section 4, 16.6). Only
-     these are registered as `ExternalRecord` observations;
+4. **Levels, never confused** [approved; the first level made explicit
+   by D11]. Each level is recorded in a different place, and no level
+   implies the next:
+   * **received response**: the `satcat_full` request reached the final
+     request status `completed` (a response with an HTTP status was
+     received, 7.1). This says nothing about the content: a received
+     response can be an error page or an unusable body. Recorded only in
+     `external_api_requests`;
+   * **received records**: every element of a usable `data` array,
+     counted in the import outcome (A.6) and the run counters;
+   * **individually validated and stored records**: received rows with a
+     valid, unique `NORAD_CAT_ID`; field anomalies such as an unparseable
+     date are warnings on an otherwise valid record (section 4, 16.6).
+     Only these are registered as `ExternalRecord` observations. A stored
+     valid record is **not** evidence of a baseline: a failed full import
+     (cases 2 and 3 below) also stores its valid rows;
    * **validated full baseline**: a `satcat_full` request for which all
      eight rules held and whose run ended `completed` or
      `completed_with_warnings` (field warnings never replace a rule
-     failure), durably recorded as such (A.6). Only a baseline enables
+     failure), recorded as such **only** by an outcome row in
+     `external_catalog_import_outcomes` (A.6). Only a baseline enables
      the delta (C) and only two baselines can be compared (6.7).
 5. **Outcome cases** [approved]. The eight rules decide about the
    baseline; whether individual rows can be processed depends only on
@@ -320,7 +354,7 @@ run on one day; nothing else is requested from `satcat` that day.
 
    | Case | Condition | Individual rows | Baseline | Run |
    | --- | --- | --- | --- | --- |
-   | 1. No usable `data` array | rule 1 or 2 fails (body not a JSON object, no `data`, or `data` not an array) | none can be processed; nothing is registered as an observation or as a rejected row (the request outcome records the failure) | no | `failed` |
+   | 1. No usable `data` array | rule 1 or 2 fails (body not a JSON object, no `data`, or `data` not an array) | none can be processed; nothing is registered as an observation or as a rejected row (the import outcome row, A.6, records the failed rules) | no | `failed` |
    | 2. Usable array, invalid metadata | rules 1 and 2 hold, but rule 3, 4, 5 or 6 fails | validated rows registered as observations; rejected rows registered individually (A.7) | no | `failed` |
    | 3. Usable array with invalid or duplicate rows | rule 7 or 8 fails (possibly together with case 2) | valid, unique rows registered as observations; every rejected row (invalid `NORAD_CAT_ID`, and **every** row whose `NORAD_CAT_ID` occurs more than once) registered individually | no | `failed` |
    | 4. All rules hold | rules 1–8 hold | all rows are validated and registered | **yes**, a new validated baseline | `completed` or `completed_with_warnings` |
@@ -332,27 +366,91 @@ run on one day; nothing else is requested from `satcat` that day.
    about missing, removed, decayed or renamed objects; leaves an earlier
    validated baseline intact. The delta stays blocked only as long as no
    validated baseline exists at all (C.1).
-6. **Durable baseline record** [approved, schema not decided]. Whether a
-   full import produced a validated baseline must be determinable after
-   a restart from the database alone; an `ImportRun` status is not
-   enough (a run can be `completed` for other reasons, and completed
-   runs carry no validation details). For every `satcat_full` request
-   the design records, immutably once final:
-   * which request (`external_api_requests` row) and run performed the
-     full import;
-   * the result of each of the eight rules and whether all passed;
-   * whether the request produced a validated baseline;
-   * the counts of received, validated and rejected rows;
-   * the metadata values needed to re-check the validation afterwards
-     (`Total`, `ReturnedRows`, `Limit`, `LimitOffset`, and the length of
-     `data`).
+6. **Durable import outcome: table `external_catalog_import_outcomes`**
+   [approved, D9 and D11; concrete schema not approved]. Whether a full
+   import produced a validated baseline must be determinable after a
+   restart from the database alone; an `ImportRun` status is not enough
+   (a run can be `completed` for other reasons, and completed runs carry
+   no validation details), and a request row is not the place for it
+   (its final state is immutable, 7.1). The outcome is therefore stored
+   in a **separate, append-only, immutable table**, proposed name
+   **`external_catalog_import_outcomes`** (generic, like
+   `external_catalog_comparisons`, so that other catalog sources can use
+   it later).
 
-   The baseline flag is set in the same transaction that completes the
-   run, after all rows are registered, so no run can carry a baseline
-   while ending `failed`. Where these values live (columns of
-   `external_api_requests`, a separate outcome table, or another
-   structure) is decided in the implementation design, together with
-   their constraints.
+   **Relations** [approved]:
+   * every outcome row references exactly one `external_api_requests`
+     row (`ExternalApiRequest`): the `satcat_full` request whose response
+     was validated; at most one outcome row per request;
+   * every outcome row references the `import_runs` row (`ImportRun`)
+     that performed the import; it must be the run of that request and
+     belong to the same source (schema detail: composite foreign keys or
+     an equivalent constraint, as for observations);
+   * foreign keys `ON DELETE RESTRICT`; INTEGER primary key; existing
+     tables (`import_runs`, `external_api_requests` once created,
+     ingestion foundation tables) are **not** extended with outcome
+     columns.
+
+   **Content per full SATCAT import** [approved]:
+   * the result of each of the eight validation rules (A.3) and whether
+     all passed; a rule that could not be evaluated because an earlier
+     rule failed (for example rules 3–8 when there is no usable `data`
+     array, case 1) is recorded as not evaluated, never as passed;
+   * the baseline status: whether this import produced a validated
+     baseline (case 4) or not (cases 1–3);
+   * the outcome case of A.5 (1–4);
+   * the counts of received, individually validated and rejected rows
+     (equal to what is registered as observations and rejected rows,
+     A.7; empty when no usable `data` array existed);
+   * the metadata values needed to re-check the validation afterwards:
+     `Total`, `ReturnedRows`, `Limit`, `LimitOffset` as received (only
+     when they are valid JSON integers; otherwise recorded as missing or
+     invalid, never coerced) and the length of `data`;
+   * relevant metadata of the import: the kind (`first baseline` or
+     `control import`), the validation rule set version (so later rule
+     changes stay traceable), extra metadata keys reported (names only),
+     and the database time of registration.
+
+   Never stored: the response body, `data` rows (they are observations
+   or rejected rows), credentials, cookies, tokens, headers or URLs.
+
+   **Write moment and immutability** [approved]:
+   * The outcome row is inserted in the **same transaction** in which the
+     importer finalises the `ImportRun` (`completed`,
+     `completed_with_warnings` or `failed`), after all rows have been
+     registered and after the request row reached its final status. A
+     baseline status "validated" is only possible together with a run
+     that ends `completed` or `completed_with_warnings` in that same
+     transaction, so no run can carry a baseline while ending `failed`,
+     and no baseline exists without a finalised run.
+   * The request row is **never** updated afterwards to record the
+     validation or baseline result: it became final (`completed`) when
+     the response was received, and final request states are immutable
+     (7.1).
+   * The outcome table is append-only: no UPDATE, no DELETE, enforced in
+     the database (constraints and a trigger, as for `import_runs` and
+     the request register), not only in application code. A correction
+     is never an update; whether and how a correction is recorded is
+     open.
+
+   **No outcome row** is written when there is nothing to validate or the
+   importer could not finalise the run itself: a `satcat_full` request
+   that ended `not_sent`, `transport_error` or `unknown`, and a run
+   failed by recovery (`ingestion fail-stale`). Such an import is never a
+   baseline: **only an outcome row with a validated baseline status
+   counts as a baseline**; absence of an outcome row means "no
+   baseline". The request register shows why.
+
+   **Open technical details** (to be decided with the schema, not
+   decided here): column list and types; whether the eight rule results
+   are eight columns or a constrained structured value, and the exact
+   value set (passed / failed / not evaluated); whether the outcome case
+   is stored or derived; how the request–run–source consistency and
+   "validated only with a completed run" are enforced (composite foreign
+   key, trigger or both); indexes for "latest validated baseline per
+   source"; whether the delta (`satcat_delta`) also gets an outcome row
+   (not required in 3.5.3); whether a separate outcome row is ever
+   written for recovered or aborted imports; the correction procedure.
 7. **Rejected rows are registered individually and durably** [approved,
    schema not decided]. A counter and a log line are not enough. Every
    rejected SATCAT row, of a full import or a delta, is recorded in
@@ -393,9 +491,12 @@ period between two full imports.
 
 #### C. Daily delta (change feed, not a completeness check)
 
-1. **Precondition** [approved]: a validated full baseline exists. Until
-   then the delta refuses to run. A later failed control import does not
-   remove an existing baseline.
+1. **Precondition** [approved]: a validated full baseline exists, that
+   is, an outcome row in `external_catalog_import_outcomes` with a
+   validated baseline status (A.6); stored observations alone never
+   satisfy it. Until then the delta refuses to run. A later failed
+   control import does not remove an existing baseline (its own outcome
+   row records "no baseline", earlier rows are never changed).
 2. **Request** [approved]: one per UTC day after 17:00 UTC,
    `class/satcat/FILE/>N`, JSON, request type `satcat_delta`, in that
    day's SATCAT slot.
@@ -551,6 +652,14 @@ gap is visible (`retrieved_at`, import runs) and never silently filled.
 
 ### 6.6 Errors, retries and recovery
 
+**Scope** (D10, 17.7): the error and retry rules of this section are
+**Space-Track rules** and apply only to requests of the Space-Track
+sources. Launch Library 2 keeps its existing error mapping and its
+existing in-client retry and 429 behaviour (7.2); only the recovery
+rule at the end of this section and the generic register rules of 7.1
+(a new attempt is a new row, `unknown` is never resent) are shared by
+all sources.
+
 **Error handling** [approved]:
 
 * Every failure is mapped to an internal category. A failure that fits
@@ -583,8 +692,9 @@ gap is visible (`retrieved_at`, import runs) and never silently filled.
   and allowed, for example a new run with `retry_import_run` (identical
   parameters, as in LL2; idempotent through record identity, payload
   hash and the `duplicate` outcome).
-* **Phase 3.5.3 performs no automatic retries at all** [approved, final].
-  A failed request is recorded; a new attempt requires an explicit
+* **Phase 3.5.3 performs no automatic retries of Space-Track requests
+  at all** [approved, final; scope clarified by D10]. A failed request is
+  recorded; a new attempt requires an explicit
   administrator action, gets its own request row, and is subject to all
   rate limits and Space-Track frequency rules. No new attempt may be
   used to get around an uncertain outcome (`unknown`, a possibly
@@ -602,10 +712,11 @@ not deliver it). A GP attempt waits for the next allowed hour slot
 single login attempt (8.1) and is refused while an authentication block
 is active. `gp_history` is never repeated automatically (6.4, D3).
 
-**Recovery**: crashed runs are failed with `ingestion fail-stale`; their
-request rows are recovered as in 7.1 (`planned` → `not_sent`, `sending`
-→ `unknown`). Until that has happened, no new request is sent for the
-source (7).
+**Recovery** (all sources, including LL2): crashed runs are failed with
+`ingestion fail-stale`; their request rows are recovered as in 7.1
+(`planned` → `not_sent`, `sending` → `unknown`), in the same transaction
+that fails the run. Until that has happened, no new request is sent for
+the source (7). No outcome row (6.1 A.6) is written by recovery.
 
 **Nothing is deleted**: element sets or catalog objects that disappear
 are never removed; for SATCAT the only future meaning of absence is
@@ -617,7 +728,10 @@ are never removed; for SATCAT the only future meaning of absence is
 architecture. It is **not implemented in phase 3.5.3**; neither the
 comparison logic nor any of its tables. Phase 3.5.3 only has to keep
 what such a comparison will need: validated baselines recognisable as
-such (6.1 A.4), and every row stored as an immutable observation.
+such (6.1 A.4, through `external_catalog_import_outcomes`, A.6), and
+every row stored as an immutable observation. How a future comparison
+references its two baselines (for example through their outcome rows)
+is part of its own design [future].
 
 Approved principles for the future design:
 
@@ -643,10 +757,15 @@ designed and approved in their own phase.
 
 ## 7. Rate limiting
 
-The strictest applicable limit wins. All limits below are documented
-Space-Track rules (section 2, 15); no limit is invented here.
+The strictest applicable limit wins. All limits in the table below are
+documented Space-Track rules (section 2, 15); no limit is invented here.
+They are the **Space-Track policy** and apply only to requests of the
+Space-Track sources; they are never applied to Launch Library 2 or any
+other source (D10, 7.2). The generic part, shared by all sources, is the
+request register, the gate and the counting rules of 7.1; every source
+configures its own account windows and class rules.
 
-| Layer | Rule | Enforcement [approved] |
+| Layer (Space-Track) | Rule | Enforcement [approved] |
 | --- | --- | --- |
 | Account | < 30 requests per minute, < 300 per hour [doc]; configured lower (default 20/min, 200/h) for margin | Sliding windows over `external_api_requests` (7.1), checked under the source lock with `clock_timestamp()` in the transaction that moves a request to `sending` (the gate) |
 | Class | GP 1/hour; SATCAT 1/day; SATCAT_DEBUT 1/day [doc]; `modeldef` once per script run at most [doc-auth] | Class slot and minimum interval in the same transaction (7.1); for 3.5.3 only SATCAT is used |
@@ -674,8 +793,14 @@ Behaviour [approved]:
   not yet recovered, or a failure to read the register), **no new
   request is sent**.
 * The response to exceeding a limit is not documented (V12): any
-  unexpected throttling response ends the run with `rate_limit`; no
-  automatic retry (6.6).
+  unexpected throttling response ends the Space-Track run with
+  `rate_limit`; no automatic retry (6.6). (LL2 keeps its own documented
+  429 handling, 7.2.)
+
+The first two behaviour rules (refuse or defer; no request while the
+register is unreliable) belong to the shared gate and apply to every
+source; the class, schedule and throttling rules are Space-Track
+policy.
 
 There is no scheduler; runs are started by the CLI or an external
 scheduler (cron), which these checks keep within the guidelines however
@@ -693,7 +818,43 @@ reviewed. Nothing exists in the code base yet.
 any source, written before the request is sent. The register holds
 request metadata only; the source data itself stays in the existing
 immutable ingestion tables (`external_records`, payloads,
-observations). Existing tables and `Source` relations are not changed.
+observations), and the validation outcome of a full catalog import in
+`external_catalog_import_outcomes` (6.1 A.6). Existing tables and
+`Source` relations are not changed.
+
+**Mandatory for every external source** [approved, D10]. From phase
+3.5.3 on, **no** external API request of **any** data source is sent
+without a row in this register that passed the gate: Space-Track, the
+existing Launch Library 2 integration (adapted in 3.5.3, 7.2) and every
+future source. There is no exempt source and no exempt request kind:
+auxiliary requests (login, session check, logout, rate-limit status
+queries such as LL2 `/api-throttle/`), pages, follow-up URLs, detail
+requests and every new attempt within a client are registered as well.
+A source that does not make external API requests (for example the
+operator-supplied bulk files of 6.5) has no rows.
+
+**Shared versus source-specific** [approved, D10]:
+
+| Shared by all sources (one implementation) | Configured or implemented per source |
+| --- | --- |
+| the table, its invariants, state machine, recovery and retention; the gate (lock, `clock_timestamp()`, `planned` → `sending`, commit before sending); the counting rules per status; the refusal when the register is unreliable; the mechanism for account-wide sliding windows | the window values of each account scope; request classes and types and their parameter whitelists; class slots, minimum intervals and schedule windows; whether a request class counts towards the account windows; authentication rules; error mapping and in-client retry behaviour |
+
+* **Account scope**: account-wide windows count every request in a
+  counting state of every source that uses the same external account
+  (the provider-side rate budget: one credential or one anonymous
+  client per provider host). Space-Track has one account scope (the
+  `spacetrack` source); its windows count only Space-Track requests.
+  Each LL2 account scope has its own windows, counting only LL2
+  requests of that scope. Requests of one provider never count towards
+  another provider's limits.
+* **Space-Track policy is never applied to another source**: the
+  Space-Track account values, class slots (SATCAT per UTC day, GP per
+  hour), schedule windows (after 17:00 UTC, minutes 10–20/40–50), the
+  authentication block (8.1), one login per run and the "no automatic
+  retries" rule of 6.6 apply only to the Space-Track sources.
+* How a source is assigned to an account scope (configuration, never
+  derived from a URL) and how the gate serialises an account scope
+  shared by several sources are **open** (7.2).
 
 **Required content** [approved]:
 
@@ -702,27 +863,29 @@ observations). Existing tables and `Source` relations are not changed.
 | Identity | own unique INTEGER primary key |
 | Source | reference to `external_data_sources` (NOT NULL, no cascade delete) |
 | Run | reference to the `import_runs` row it belongs to (NOT NULL: every request happens inside a run); the run must belong to the same source (schema detail: composite foreign key as used by observations) |
-| Request class | grouping used by the limits, e.g. `satcat`, `auth` (later `gp`, `gp_history`) |
-| Request type | the specific purpose, e.g. `satcat_full`, `satcat_delta`, `login`, `session_check`, `logout` |
-| Parameters | structured JSON with **safe** values only, validated against a whitelist per request type: NORAD selections, date filters, the SATCAT `FILE` bookmark, mode flags. Never credentials, cookies, tokens, headers, URLs or bodies |
+| Request class | grouping used by the limits, e.g. `satcat`, `auth` (later `gp`, `gp_history`); for LL2 per 7.2 (names open) |
+| Request type | the specific purpose, e.g. `satcat_full`, `satcat_delta`, `login`, `session_check`, `logout`; for LL2 per 7.2 (names open) |
+| Parameters | structured JSON with **safe** values only, validated against a whitelist per request type: NORAD selections, date filters, the SATCAT `FILE` bookmark, mode flags; for LL2 the validated filters, `limit`/`offset` and the launch id. Never credentials, API keys, cookies, tokens, headers, URLs (also not a validated LL2 `next` URL) or bodies |
 | Status | see the state machine below |
 | Timestamps | creation (planning), start of sending, end (outcome known); database clock |
 | HTTP status | the status code when a response was received, else empty |
 | Error category | internal category (below), `unknown_error` when nothing else applies |
 | Error description | short, redacted text through the existing redaction layer; never response bodies |
-| Records received | number of records in the response, when available; for `satcat_full` the full outcome record of 6.1 A.6 (rule results, baseline flag, received/validated/rejected counts, metadata values) |
+| Records received | number of records in the response, when available, written only in the transition to the final state and never afterwards. The validation and baseline result of a `satcat_full` request is **not** stored here: it is in `external_catalog_import_outcomes` (6.1 A.6), which references the request |
 
-Never stored [approved]: passwords, cookies, CSRF or session tokens,
-authentication or `Set-Cookie` headers, sensitive URLs (with
-credentials or tokens), complete request bodies (the login body holds
-the password) or response bodies, the `whoami` `identity`.
+Never stored [approved]: passwords, API keys, cookies, CSRF or session
+tokens, authentication (`Authorization`) or `Set-Cookie` headers,
+sensitive URLs (with credentials or tokens), complete request bodies
+(the login body holds the password) or response bodies, the `whoami`
+`identity`.
 
 Schema details still to review: whether the class slot (below) is a
 column or derived, the list of error categories, whether a
 `possibly_delivered` flag for transport errors is a column or derived
 from the category, a reference from a new attempt to the earlier
-request, response size, and where the `satcat_full` outcome record of
-6.1 A.6 is stored.
+request, response size, whether "records received" is a column at all
+(it may be left to the outcome table and the run counters), and the
+representation of the account scope (7.2).
 
 **State machine** [approved]:
 
@@ -750,8 +913,17 @@ Rules [approved]:
 * Recovery of a dead process: `planned` → `not_sent`; `sending` →
   `unknown`. Recovery runs only for runs that are no longer alive (the
   existing stale-run rule), never for a live process.
-* `unknown` requests are **never** repeated automatically.
+* `unknown` requests are **never** repeated automatically: neither the
+  client nor recovery resends the request of an `unknown` row. Whether a
+  later run may request the same data is a source rule: for Space-Track
+  the class slots, 6.6 and D3 decide; for LL2 a later run, started as
+  before (manually or by an external scheduler), is a new run with new
+  rows, not a repetition, and the `unknown` row keeps counting in the
+  windows.
 * A new attempt is always a **new row**; earlier rows stay as they are.
+  This holds for administrator-started attempts and for the automatic
+  in-client retries a source may still have (LL2, 7.2): each attempt
+  passes the gate separately.
 * Final statuses (`completed`, `transport_error`, `unknown`, `not_sent`)
   are immutable. The implementation must enforce the allowed transitions
   transactionally, in the database (constraints and an update trigger,
@@ -775,19 +947,28 @@ in this order [approved]:
 2. Take the database lock on the source: `SELECT … FOR UPDATE` on its
    `external_data_sources` row (the lock the LL2 importer already uses
    to serialise runs). The lock lives in PostgreSQL, so it holds across
-   processes and after restarts.
+   processes and after restarts. When an account scope covers several
+   sources, the lock must serialise all sources of that scope (open,
+   7.2). The gate runs in its **own** transaction, separate from the
+   importer's data transactions: the importer must not hold the source
+   lock in an open transaction while it calls the gate, and a rollback
+   of imported data never removes or changes request rows.
 3. Read the current time with `clock_timestamp()`, **after** the lock is
    held. Not `now()`: in PostgreSQL `now()` returns the start time of the
    transaction, which can be earlier than the moment the lock was
    obtained and would make the window check too lenient. Never the
    application clock.
-4. Check the account limits and the Space-Track class limits (slot and
-   minimum interval), the schedule window and the authentication block
-   (8.1).
-5. Check the registered requests of the source: count the rows in a
-   counting state whose start of sending lies within 60 s and 3,600 s
-   of the time read in step 3, and refuse if any row is in an
-   unresolved state that makes the count unreliable (7).
+4. Check the limits configured for this source and its account scope:
+   the account windows and, where the source defines them, class limits
+   (slot and minimum interval), schedule windows and an authentication
+   block. For Space-Track these are the rules of 7 and 8.1; for LL2 only
+   the LL2 configuration of 7.2. A source's rules are never evaluated
+   for another source.
+5. Check the registered requests of the account scope: count the rows in
+   a counting state whose start of sending lies within each configured
+   window (for Space-Track 60 s and 3,600 s) of the time read in step 3,
+   and refuse if any row is in an unresolved state that makes the count
+   unreliable (7).
 6. Set the request from `planned` to `sending`, with that time as its
    start of sending.
 7. Commit.
@@ -803,9 +984,10 @@ processes. A refused gate leaves the row `planned` (or the run moves it
 to `not_sent` when it gives up), never `sending`.
 
 Account-wide windows and class rules are checked **separately**: the
-account windows count all request classes; a class rule only looks at
-its own class. Per-object rules (GP_HISTORY) are not windows and belong
-to D3.
+account windows count all request classes of the account scope (except
+classes a source explicitly configures as not counting, 7.2); a class
+rule only looks at its own class. Per-object rules (GP_HISTORY) are not
+windows and belong to D3.
 
 **Database backstop for class slots** (schema detail, principle
 approved): a partial unique index on (source, class slot) restricted to
@@ -814,11 +996,92 @@ rows in a counting state, with the slot defined per UTC day for SATCAT
 covers classes with a "once per slot" rule; it is never used for the
 sliding account windows, so it cannot block all requests in a time
 window. The sliding-window check itself stays the transactional gate
-above.
+above. LL2 request classes have no slot and are not covered by it.
 
-**Growth.** At realistic volumes (tens of requests per day, at most 300
-per hour by guideline) permanent retention and INTEGER keys are not a
-concern.
+**Growth.** Space-Track: tens of requests per day, at most 300 per hour
+by guideline. LL2: bounded by its per-run request budget (default 200)
+and the LL2 rate limits, so at most a few thousand rows per day in
+practice. Permanent retention and INTEGER keys are not a concern at
+these volumes.
+
+### 7.2 Launch Library 2 and future sources in the request register (decision D10)
+
+**Status** [approved, D10, 17.7]: from phase 3.5.3 the existing Launch
+Library 2 integration ([ll2-ingestion-design.md](ll2-ingestion-design.md))
+uses the request register. LL2 is **not** exempt and is not a temporary
+exception: the LL2 adaptation is part of phase 3.5.3 (12.1). The
+concrete schema, configuration names and code are not approved.
+
+**Principle: register, do not redesign.** The LL2 import semantics and
+functionality stay as they are: source keys and their hosts, run kinds
+(initial, incremental, retry), windows and window splitting, tie
+passes with validated `next` URLs, detail requests, checkpoints,
+fingerprints, record identities, findings, run outcomes and error
+categories, the per-run request budget, the clock-skew check, and the
+in-client behaviour (retries of network errors and 502/503/504 up to 3
+attempts, 500 once more, backoff with jitter; 429 handling through
+`Retry-After` or `/api-throttle/` with waiting up to the configured
+maximum). Only what is needed to register requests correctly changes:
+
+1. **Every LL2 HTTP request is registered and gated**: the launch list
+   request, every followed `next` page, every detail request, every
+   `/api-throttle/` status request and **every attempt** of an in-client
+   retry or of a request repeated after a 429 wait. Each gets its own
+   row, committed as `planned`, then moved to `sending` by the gate
+   before any byte is sent, then finalised (`completed` with the HTTP
+   status, including 429 and 5xx, or `transport_error`).
+2. **Request classes and types for LL2** are LL2-specific (proposed
+   grouping: launch listing, launch detail, throttle status; names
+   open). Parameters hold the validated filters, `limit`/`offset` and
+   the launch id only, never the API key, the `Authorization` header or
+   a `next` URL.
+3. **LL2 limits are LL2 configuration**: LL2 account-scope windows and
+   any LL2 class rules are configured separately from Space-Track. The
+   values, and whether LL2 starts with registration and the generic
+   gate rules only (relying, as now, on LL2's own 429 responses), are
+   **open** (17.7). Whatever is configured must not tighten LL2 beyond
+   what is needed for correct registration without a separate decision.
+   Whether `/api-throttle/` requests count towards LL2 windows is an LL2
+   setting (per the LL2 FAQ they do not count against LL2's limit);
+   they are registered either way.
+4. **Waiting**: a 429 wait in the LL2 client stays a wait before a
+   **new** request; the request answered with 429 is final (`completed`,
+   HTTP 429). A gate that defers because an LL2 account window is full
+   is the deferral of 7 and stays within the existing maximum wait.
+5. **Transactions**: LL2 commits imported data per window. Request rows
+   are written in their own transactions (7.1 step 2), so rolling back a
+   window never removes request rows, and the LL2 importer does not hold
+   its source lock in an open data transaction while calling the gate.
+6. **Failure of the register**: if a request row cannot be written or
+   the gate cannot determine the register state, no request is sent
+   and the LL2 run fails with the existing category for database errors
+   (`database_error`). This is the only intended change in failure
+   behaviour.
+7. **Recovery**: `ingestion fail-stale` recovers LL2 request rows as for
+   every source (6.6); a stuck LL2 `sending` row blocks new LL2 requests
+   until then, as a stale LL2 run already blocks new LL2 runs.
+
+**Never applied to LL2**: the Space-Track account values (20/min,
+200/h), class slots, schedule windows, authentication block and events
+(8.1), one login per run, `unknown_error` → `internal_error` mapping and
+the "no automatic retries" rule of 6.6. LL2 requests never count
+towards Space-Track windows, and Space-Track requests never towards
+LL2 windows.
+
+**Account scopes of LL2** (open): the production source
+(`launch_library_2`) and the two development sources
+(`launch_library_2_dev`, `launch_library_2_dev_historical`) use
+different hosts; the two development sources share one host and,
+depending on the credential configuration, one rate budget. The
+assignment of sources to account scopes and the way the gate
+serialises a scope shared by several sources (for example locking all
+source rows of the scope in a fixed order, or a dedicated lock row) are
+decided in the implementation design.
+
+**Future sources** [approved]: every new external data source must use
+the register and the gate from its first request; a source without
+registration is not accepted for implementation. Its limits and rules
+are its own configuration, decided in its own design.
 
 ## 8. Authentication
 
@@ -1098,7 +1361,7 @@ scope, historical GP only after a separately approved design) is
 | Phase | Content | Acceptance criteria |
 | --- | --- | --- |
 | **3.5.2a Verification** (no code) — **done 2026-12-21, partly resolved** | Resolve V1–V13 using the login-gated documentation (operator logged in through the browser) and, if granted, the test server; consult the `satcat`/`satcat_debut` model definitions; confirm citation wording | Result in section 15; follow-up in section 16 (model definitions, `satcat` response: V1 and V7 field list resolved, V4 resolved for `satcat` only). Completion: D1, D2, D4, D6 and D7 approved (schema details not approved), D5 approved as future architecture, D3 open for 3.5.5 (section 17) |
-| **3.5.3 SATCAT** | Scope in 12.1: configuration and authentication, client and request lifecycle, `external_api_requests` and `external_api_auth_events` (after schema approval), gate and rate limiting, SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the source lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries; requests and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
+| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, `external_api_auth_events` and `external_catalog_import_outcomes` (after schema approval), gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending; LL2 rows are recovered by `fail-stale` like Space-Track rows; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the source lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
 | **3.5.4 Current GP (explicit scope)** | gp parser and fingerprint v1, `spacetrack-import gp`, random minute, scope in configuration | Guard refuses a second GP run within 60 minutes and outside minutes 10–20 / 40–50; one data request per run; repeated element sets are `unchanged`; current-orbit query follows section 5; missing EPOCH/CREATION_DATE produce warnings |
 | **3.5.5 Per-object history** (separate approval) | `gp_history` for a small object set, ledger, `trigger_type = historical` | No object is downloaded twice; historical observations never become current over regular ones; same `GP_ID` from `gp` and `gp_history` yields one record (if V3 holds) |
 | **Later, separate design** | baseline comparison and `external_catalog_comparisons` (6.7), bulk-file path (6.5), bulk registration service, orbital read model, identification candidates and approved identifications | Each with its own audit and approval |
@@ -1110,30 +1373,42 @@ In scope:
 1. Space-Track configuration and secure authentication (8, 8.1).
 2. API client and request lifecycle (7.1 state machine).
 3. Persistent request register `external_api_requests` (7.1), after
-   approval of its schema.
+   approval of its schema, as a **shared component for all external
+   sources** (D10): mandatory for Space-Track, for the existing LL2
+   integration and for every future source. This item includes the
+   **adaptation of the existing Launch Library 2 integration** to the
+   register and the gate (7.2): every LL2 HTTP request and attempt
+   registered and gated, LL2-specific classes, parameters and limits,
+   LL2 import semantics and functionality unchanged, existing LL2 tests
+   kept green plus tests for the registration.
 4. Rate limiting and concurrency protection: gate, PostgreSQL clock,
-   account windows, SATCAT class slot (7, 7.1).
+   account windows per account scope, SATCAT class slot (7, 7.1); the
+   Space-Track policy configured for the Space-Track sources only.
 5. Authentication events `external_api_auth_events` and block
    management, including the unblock command (8.1), after approval of
    its schema.
 6. SATCAT parser and fingerprint (16.4, 16.6).
 7. Full SATCAT import: first baseline and operator control imports
    (6.1 A).
-8. Validation of the full catalog: the eight rules, the three levels and
-   the outcome cases (6.1 A.3–A.5); the durable baseline record (6.1 A.6)
-   and the individual, durable registration of rejected SATCAT rows
-   (6.1 A.7), both after approval of their schema.
+8. Validation of the full catalog: the eight rules, the levels and the
+   outcome cases (6.1 A.3–A.5); the immutable import outcome table
+   `external_catalog_import_outcomes` (6.1 A.6, D11) and the individual,
+   durable registration of rejected SATCAT rows (6.1 A.7), both after
+   approval of their schema.
 9. Daily delta import according to the approved rules (6.1 C).
-10. Error handling (6.6); no automatic retries, new attempts only by an
-    explicit administrator action.
+10. Error handling (6.6); no automatic retries of Space-Track requests,
+    new attempts only by an explicit administrator action (LL2 keeps its
+    existing in-client retries, each attempt registered, 7.2).
 11. CLI integration (register source, `satcat` full/control and delta,
     unblock, recovery through the existing stale-run command).
 12. Tests against a controlled environment or mocks (fake Space-Track,
     MockTransport); no production requests in tests.
 13. PostgreSQL tests for the database concurrency and the invariants
     (two processes at the gate, `clock_timestamp()` after the lock, slot
-    backstop, immutable final states, append-only events and rejected
-    rows, baseline record only for completed runs).
+    backstop, immutable final states, append-only events, rejected rows
+    and import outcomes, validated baseline status only with a completed
+    run in the same transaction, LL2 and Space-Track requests at the
+    gate concurrently without affecting each other's limits).
 14. Documentation.
 
 Out of scope (not implemented in phase 3.5.3):
@@ -1148,7 +1423,11 @@ Out of scope (not implemented in phase 3.5.3):
 * automatic identification and the review workflow;
 * changes to existing `Source` relations or to existing ingestion tables
   and constraints (including the `import_runs.error_category` CHECK
-  constraint); the new tables are additions next to them.
+  constraint); the new tables are additions next to them;
+* any change to LL2 import semantics or functionality beyond the
+  register integration of 7.2 (no new LL2 features, no change of LL2
+  identities, windows, checkpoints, findings or outcomes);
+* outcome rows for SATCAT deltas (open, 6.1 A.6).
 
 ## 13. Open assumptions to verify
 
@@ -1211,6 +1490,21 @@ Where the design accepts an unknown, the decision is in section 17.
   mitigated by the request register (7.1).
 * **Analyst numbers reused** (3.5.2a): NORAD 80,000–89,999 can denote
   different objects over time (9.2).
+* **Regression in the existing LL2 import** (D10): integrating the
+  register touches a working importer. Mitigated by the "register, do
+  not redesign" rule (7.2), the unchanged LL2 test suite as an
+  acceptance criterion, and registration in separate transactions.
+  Accepted side effect: a database failure of the register now stops an
+  LL2 run before sending (7.2 item 6).
+* **Cross-source interference** (D10): a shared gate could let one
+  source's rules or traffic block another. Mitigated by per-source
+  policy, per-account-scope windows and per-source locks; the open
+  design for account scopes shared by several sources (7.2) must keep
+  this property.
+* **Baseline inferred from the wrong evidence** (D11): stored valid
+  observations or a `completed` request could be mistaken for a
+  baseline. Mitigated by the levels of 6.1 A.4: only an outcome row with
+  a validated baseline status counts.
 
 ## 15. Verification results (phase 3.5.2a, 2026-12-21)
 
@@ -1719,8 +2013,9 @@ limits listed above remain.
 
 The project owner decided on D1, D2 and D4 after the verification in
 section 16 (first step), approved a set of refinements in preparation of
-phase 3.5.3 (second step, 17.5), and finalised the remaining open points
-(third step, 17.6). This section records the
+phase 3.5.3 (second step, 17.5), finalised the remaining open points
+(third step, 17.6), and took decisions D10 and D11 on 2026-12-22
+(fourth step, 17.7). This section records the
 decisions and their status; the design itself is in the sections
 referenced. Nothing is implemented. Table names and functional
 requirements are approved; **no concrete schema or migration is
@@ -1731,14 +2026,16 @@ approved**.
 | ID | Decision | Status | Design in |
 | --- | --- | --- | --- |
 | D1 | SATCAT: full import with hard-failing validation (first baseline and operator control imports), at most one SATCAT request per UTC day after 17:00 UTC, daily delta via a separate SATCAT `FILE` bookmark only after a validated baseline | **Approved** (first step conditionally, refinements in the second step). Metadata response shape empirically checked for one request (16.11). Stated limits stay: one request is not proven to return the whole catalog; `FILE > N` is not proven to capture every change, removal or timing (no change timestamp); the full-import check and the delta are separate checks | 6.1 |
-| D2 | Persistent request register `external_api_requests` | **Approved**: name, responsibilities, relations, invariants, state machine, retention, concurrency principles, gate order with `clock_timestamp()` after the lock (third step). Schema details, migration and implementation **not approved** | 7, 7.1 |
+| D2 | Persistent request register `external_api_requests` | **Approved**: name, responsibilities, relations, invariants, state machine, retention, concurrency principles, gate order with `clock_timestamp()` after the lock (third step); made mandatory for every external source by D10 (fourth step). Schema details, migration and implementation **not approved** | 7, 7.1 |
 | D3 | `gp_history` download administration and raw response storage | **Open, for phase 3.5.5.** Not worked out. Binding constraint for its design: once a history download may have taken place (any request that is possibly delivered, 7.1), the same history is never downloaded again automatically ("do not download it again" [doc-auth]). The state proposals in 6.4 and 16.8 are input, not decisions | 6.4 (input only) |
 | D4 | Authentication: one login per run, success only on `whoami` `logged_in` JSON `true`, no automatic login retry, `auth_failure_confirmed` (whoami `logged_in: false`, whoami 401/403 after login) blocks immediately, block after two consecutive unclear outcomes, transport errors neither count nor reset, append-only `external_api_auth_events`, lifting only through `spacetrack-auth-unblock` by an explicit actor with a reason, which restarts the series and starts nothing | **Approved, final** (third step); accepts the unknown V2 points under these conditions. Schema details not approved | 8, 8.1 |
 | D5 | Comparison of validated baselines, `missing_from_latest_baseline`, generic table `external_catalog_comparisons` | **Approved as future architecture**; outside phase 3.5.3; no data model decided | 6.7 |
-| D6 | Errors and retries: `unknown_error` on the request, `internal_error` on the run (existing constraint unchanged), stop immediately, **no automatic retries at all in phase 3.5.3**, new attempts only by an explicit administrator action with a new request row | **Approved, final** (third step) | 6.6 |
-| D7 | Scope of phase 3.5.3 | **Approved**; unchanged in the third step apart from the supporting records D8 and D9 within item 8 of 12.1 | 12.1 |
+| D6 | Errors and retries: `unknown_error` on the request, `internal_error` on the run (existing constraint unchanged), stop immediately, **no automatic retries at all in phase 3.5.3**, new attempts only by an explicit administrator action with a new request row | **Approved, final** (third step); scope clarified by D10: applies to Space-Track requests, not to LL2 (17.7) | 6.6 |
+| D7 | Scope of phase 3.5.3 | **Approved**; unchanged in the third step apart from the supporting records D8 and D9 within item 8 of 12.1; extended in the fourth step by the LL2 register adaptation (item 3, D10) and the outcome table (item 8, D11) | 12.1 |
 | D8 | Individual, durable registration of every rejected SATCAT row, separate from `ExternalRecord` observations | **Approved** (third step); additional schema needed, name and columns not decided | 6.1 A.7 |
-| D9 | Durable baseline record per `satcat_full` request (rule results, baseline flag, counts, metadata values), so a baseline is recognisable after a restart | **Approved** (third step); functional requirements only, storage not decided | 6.1 A.6 |
+| D9 | Durable baseline record per `satcat_full` request (rule results, baseline flag, counts, metadata values), so a baseline is recognisable after a restart | **Approved** (third step); storage decided by D11 | 6.1 A.6 |
+| D10 | Request register mandatory for **all** external data sources from phase 3.5.3, including the existing Launch Library 2 integration (adapted in 3.5.3, semantics and functionality unchanged) and every future source; generic registration, gate and account-window mechanism shared; source- and class-specific limits configured separately; Space-Track rules never applied to LL2 | **Approved** (fourth step, 2026-12-22). LL2 limit values, LL2 class names and the account-scope model open; schema not approved | 3, 7, 7.1, 7.2, 12.1 |
+| D11 | Full SATCAT import outcomes in a separate, append-only, immutable table, proposed name `external_catalog_import_outcomes`, referencing the request and the run, written in the transaction that finalises the run; request rows never updated for it | **Approved** (fourth step, 2026-12-22); concrete schema and the open details of 6.1 A.6 not approved | 6.1 A.4, A.6, C.1 |
 
 ### 17.2 Kinds of statements after this step
 
@@ -1748,7 +2045,8 @@ approved**.
   16.11 full `metadata/true` response). They describe those responses,
   not guarantees.
 * **Approved design decisions**: D1, D2, D4, D5 (future), D6, D7, D8,
-  D9, marked [approved] in 6.1, 6.6, 6.7, 7, 7.1, 8.1 and 12.1.
+  D9, D10, D11, marked [approved] in 3, 6.1, 6.6, 6.7, 7, 7.1, 7.2, 8.1
+  and 12.1.
 * **Unconfirmed assumptions**: that the metadata keeps the structure
   observed once and that `Total` is the full match count; that a
   `FILE > N` delta returns the records of the uploads since N
@@ -1759,12 +2057,16 @@ approved**.
   orbital read model, identification and review (11, 12).
 * **Still open by design** (no longer proposals; to be worked out in
   the implementation design and approved with the schema): the schema
-  details listed in 7.1 and 8.1, the storage of the baseline record
-  (6.1 A.6) and the table, columns and constraints of the rejected-row
-  registration (6.1 A.7), and the exact options of
-  `spacetrack-auth-unblock`. The second-step proposals (no automatic
-  retries, `auth_block_cleared` restarting the series,
-  `auth_failure_confirmed`, the command name) are final since the third
+  details listed in 7.1 and 8.1, the open technical details of
+  `external_catalog_import_outcomes` (6.1 A.6; its storage as a separate
+  table is decided by D11), the table, columns and constraints of the
+  rejected-row registration (6.1 A.7), the exact options of
+  `spacetrack-auth-unblock`, and for D10 the LL2 limit values, LL2
+  request class and type names, the account-scope model and the
+  serialisation of a scope shared by several sources, and the location
+  and interface of the shared register component (3, 7.2). The
+  second-step proposals (no automatic retries, `auth_block_cleared`
+  restarting the series, `auth_failure_confirmed`, the command name) are final since the third
   step (17.6).
 * **Open verification points**: section 16.9, unchanged.
 
@@ -1772,7 +2074,7 @@ approved**.
 
 | Phase | Resolved now | Still open |
 | --- | --- | --- |
-| **3.5.3 SATCAT** | D1, D2, D4, D6–D9 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, the baseline record), worked out in the implementation design, before the migration is written. (2) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
+| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D11 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, `external_catalog_import_outcomes`), worked out in the implementation design, before the migration is written. (2) Decision on the LL2 limit configuration and the account-scope model (7.2). (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
 | **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
 | **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
 | **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
@@ -1867,7 +2169,8 @@ step, 17.6):
    from the SATCAT design for 3.5.3 (6.1 D); it never existed in code.
 7. **Every request belongs to a run** (decision 12): the first-step
    design had a nullable run reference. Processed: the run reference is
-   required; every Space-Track request happens inside an import run.
+   required; every Space-Track request happens inside an import run
+   (since D10 this applies to the requests of every source, 17.7).
 8. **Naming of unclear outcomes**: decision 18 uses `unknown_auth_outcome`
    for the outcome and `auth_failure_unknown` as an example event type.
    Processed: the first names the outcome class, the second the event.
@@ -1879,6 +2182,9 @@ step, 17.6):
     "summary" keeps the observed metadata values, but `import_runs` has
     no summary column and completed runs are immutable. Processed: the
     counts belong to the request row (schema detail, 7.1).
+    **Superseded by D11** (17.7): the counts and metadata values of a
+    full SATCAT import belong to `external_catalog_import_outcomes`, not
+    to the request row.
 11. **Table names**: the first step used the working names
     `external_requests` and `external_source_auth_events`; they are
     replaced by the approved `external_api_requests` and
@@ -1895,9 +2201,9 @@ Numbering continues from 17.5.
 | --- | --- | --- |
 | 22 | Every rejected SATCAT row (full import or delta) is registered individually and durably, with request reference, row position, NORAD as found, category, sanitized description, limited row excerpt and timestamps; separate from `ExternalRecord` observations; additional schema needed, details open; INTEGER primary key (D8) | 6.1 A.7 |
 | 23 | Outcome cases of a full import: no usable `data` array, usable array with invalid metadata, usable array with invalid or duplicate rows, all rules passed; only the last yields a new baseline; the eight rules unchanged | 6.1 A.5 |
-| 24 | A validated baseline is durably recognisable after a restart: request, rule results, baseline flag, received/validated/rejected counts, metadata values; `ImportRun` status alone is not enough; storage not decided (D9) | 6.1 A.4, A.6; 7.1 |
+| 24 | A validated baseline is durably recognisable after a restart: request, rule results, baseline flag, received/validated/rejected counts, metadata values; `ImportRun` status alone is not enough; storage not decided (D9; decided later by D11, 17.7) | 6.1 A.4, A.6; 7.1 |
 | 25 | Gate order: transaction, source lock, `clock_timestamp()` after the lock (not `now()`), limit checks, check of registered requests, `planned` → `sending`, commit, then send; status semantics unchanged | 7, 7.1 |
-| 26 | No automatic retries at all in phase 3.5.3; new attempts only by explicit administrator action, each with its own request row, under all limits; `unknown_error` on the request and `internal_error` on the run, existing CHECK constraint unchanged | 6.6 |
+| 26 | No automatic retries at all in phase 3.5.3; new attempts only by explicit administrator action, each with its own request row, under all limits; `unknown_error` on the request and `internal_error` on the run, existing CHECK constraint unchanged (scope: Space-Track requests, clarified by D10, 17.7) | 6.6 |
 | 27 | `auth_failure_confirmed` as its own event, blocking immediately; `whoami` `logged_in: false` and `whoami` HTTP 401/403 after login are confirmed failures; other statuses and invalid bodies are `unknown_auth_outcome`; transport errors neither count nor reset; `auth_success` only after a successful `whoami` | 8.1 |
 | 28 | Lifting a block requires a recorded actor and a mandatory reason, appends `auth_block_cleared`, restarts the series, is never silent; command name `spacetrack-auth-unblock` approved, its implementation part of 3.5.3 | 8.1 |
 
@@ -1927,4 +2233,79 @@ Numbering continues from 17.5.
 The scope of phase 3.5.3 (12.1) is unchanged in content: the baseline
 record and the rejected-row registration are the supporting records of
 the already approved SATCAT validation (item 8). Everything listed as
-out of scope stays out of scope.
+out of scope stays out of scope. (The fourth step, 17.7, extends the
+scope.)
+
+### 17.7 Fourth step: request register for all sources and SATCAT import outcomes (2026-12-22)
+
+| # | Approved decision | Processed in |
+| --- | --- | --- |
+| 29 | **D10.** From phase 3.5.3 every external API request of every data source is registered in `external_api_requests` before it is sent and passes the gate; this explicitly includes the existing Launch Library 2 integration and every future source. No source is exempt, also not temporarily | 3, 7.1, 7.2 |
+| 30 | LL2 is adapted in phase 3.5.3 to use the register; its import semantics and functionality stay; only what the integration needs changes | 7.2, 12, 12.1 |
+| 31 | Generic registration and the account-wide window mechanism are shared; limits per source and per API class are configured separately; Space-Track limits and rules are never applied to LL2 | 7, 7.1, 7.2 |
+| 32 | **D11.** Full SATCAT import outcomes are stored in a separate immutable table, proposed name `external_catalog_import_outcomes`, referencing the `ExternalApiRequest` and the `ImportRun` | 6.1 A.6 |
+| 33 | Per full import: the eight rule results, the baseline status, received/validated/rejected counts and relevant metadata | 6.1 A.6 |
+| 34 | The outcome is written in the same transaction that finalises the `ImportRun`; a final request row is never updated to record it; the table is append-only and immutable | 6.1 A.6, 7.1 |
+| 35 | A received response, individually stored valid records and a fully validated baseline are clearly distinguished | 6.1 A.4, C.1 |
+
+**Contradictions found and how they are resolved:**
+
+1. **D6 "no automatic retries at all in phase 3.5.3" versus LL2.** The
+   existing LL2 client retries network errors and 502/503/504/500
+   automatically and repeats a request after a 429 wait. Applying D6 to
+   LL2 would change LL2 semantics, which D10 forbids, and D6 was decided
+   in the Space-Track context. Resolved: D6 applies to Space-Track
+   requests; LL2 keeps its in-client behaviour, with every attempt as its
+   own registered and gated row (6.6, 7.1, 7.2).
+2. **Section 7 limits read as generic.** The layer table listed
+   Space-Track rules without saying they are source-specific; with a
+   shared gate they could be read as applying to LL2. Resolved: the
+   table is the Space-Track policy; generic and source-specific parts
+   are separated (7, 7.1).
+3. **Gate step 2 locks one source row** while account-wide windows may
+   span several sources sharing one external account (the two LL2
+   development sources share one host). Resolved in principle (the lock
+   must serialise the whole account scope); the mechanism is open (7.2).
+4. **Gate step 5 named fixed windows** (60 s, 3,600 s): those are the
+   Space-Track windows. Resolved: windows are per account scope (7.1).
+5. **"Records received" on the request row** included the full
+   `satcat_full` outcome record, and 7.1 listed "where the outcome record
+   is stored" as open, while final request rows are immutable. Writing
+   validation results onto the request after it became `completed` would
+   update a final row. Resolved by D11: the outcome lives in
+   `external_catalog_import_outcomes`; the request row is never updated
+   for it (6.1 A.6, 7.1). Contradiction 10 of 17.5 is superseded.
+6. **Case 1 of 6.1 A.5** said "the request outcome records the
+   failure". Resolved: the import outcome row records the failed rules;
+   the request row only records that a response was received.
+7. **Baseline evidence**: earlier text allowed reading a baseline from
+   "a run that ended `completed`" plus a flag stored somewhere. Resolved:
+   only an outcome row with a validated baseline status counts (6.1 A.4,
+   A.6, C.1); stored valid observations and a `completed` request never
+   do.
+8. **Data and register transactions**: LL2 commits imported data per
+   window and holds the source lock at run start. Without a rule, the
+   gate could wait on the importer's own lock, or a window rollback could
+   remove request rows. Resolved: the gate uses its own transactions,
+   never inside an open data transaction holding the source lock (7.1,
+   7.2).
+9. **Recovery** said only that request rows are recovered; with LL2 rows
+   blocking LL2 requests until recovery, recovery of the run and of its
+   request rows now happens in one transaction for every source (6.6).
+10. **Scope "unchanged"** in 17.6 and the out-of-scope item "changes to
+    existing ingestion tables": D10 changes LL2 code, not existing
+    tables; the new outcome table is an addition. No conflict; 12.1 and
+    D7 record the extension.
+
+No contradiction was found between D10/D11 and the verified Space-Track
+facts or the earlier approved Space-Track decisions; the open
+verification points (13, 16.9) are unchanged.
+
+**Open after this step** (not decided here): LL2 limit values and
+whether LL2 starts without its own windows; LL2 request class and type
+names; whether LL2 `/api-throttle/` requests count towards LL2 windows;
+the account-scope model and the serialisation of shared scopes;
+location and interface of the shared register component; the open
+technical details of `external_catalog_import_outcomes` (6.1 A.6),
+including outcome rows for deltas, recovered imports and corrections;
+the concrete schema of all new tables.
