@@ -3907,7 +3907,12 @@ alternatives in the implementation design 6.11.6):
 * O-32f: a time budget per database transaction; **new failure cause**
   for a slow but healthy database; splitting existing transactions is
   not proposed and would be its own decision;
-* O-32g: SATCAT storage batch size;
+* O-32g: SATCAT storage batch size. *Correction (2026-12-22):* no
+  batch size has been approved, and the design does not prescribe
+  batching; neither the 1,000 rows per commit (O-19) nor the 100 rows
+  per batch named earlier in the implementation design is a decision.
+  O-19 and O-32g are one open question; findings and options are in
+  the implementation design, section 10.7;
 * O-32h: Python work that cannot be interrupted (decoding a large body,
   per-row validation): accept with a declared, monitored allowance, or
   refuse until it is bounded.
