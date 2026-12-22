@@ -17,7 +17,12 @@ from phase 3.5.3 the request register applies to **every** external
 data source, including the existing Launch Library 2 integration (7.2),
 and the outcome of every full SATCAT import is stored in the separate,
 immutable table `external_catalog_import_outcomes` (6.1 A.6). Where
-earlier text in this document differs, 17.7 takes precedence.
+earlier text in this document differs, 17.7 takes precedence. Decision
+D12 (section 17.8, 2026-12-22) introduces explicit account scopes in a
+table `external_api_account_scopes`: every data source belongs to
+exactly one scope, and the request gate locks the scope row (7.3).
+Where earlier text speaks of the gate taking the source lock, 7.3 and
+17.8 take precedence.
 
 The implemented foundation this design builds on is described in
 [data-model.md](data-model.md) ("Ingestion foundation"); the Launch
@@ -138,8 +143,10 @@ Unchanged from 3.5.1 except where section 1 says otherwise.
 * One data source **`spacetrack`** for all API access, entity types
   `satcat` and `gp`. One account means one shared rate budget; the
   existing rule "at most one active run per data source" (lock on the
-  `external_data_sources` row, as in the LL2 importer) serialises all
-  API traffic.
+  `external_data_sources` row, as in the LL2 importer) serialises the
+  runs of the source. The API traffic itself is serialised by the
+  request gate on the Space-Track **account scope** row (D12, 7.3);
+  Space-Track has its own account scope, independent of LL2.
 * A future bulk-file import is a **separate data source**
   (`spacetrack_gp_history_files`, section 6.4): it makes no API calls,
   must not block hourly GP runs, and has its own entity type if the file
@@ -715,8 +722,10 @@ is active. `gp_history` is never repeated automatically (6.4, D3).
 **Recovery** (all sources, including LL2): crashed runs are failed with
 `ingestion fail-stale`; their request rows are recovered as in 7.1
 (`planned` → `not_sent`, `sending` → `unknown`), in the same transaction
-that fails the run. Until that has happened, no new request is sent for
-the source (7). No outcome row (6.1 A.6) is written by recovery.
+that fails the run, under the lock of the source's account scope (7.3).
+Until that has happened, no new request is sent for any source of that
+account scope (7, 7.3). No outcome row (6.1 A.6) is written by
+recovery.
 
 **Nothing is deleted**: element sets or catalog objects that disappear
 are never removed; for SATCAT the only future meaning of absence is
@@ -767,11 +776,11 @@ configures its own account windows and class rules.
 
 | Layer (Space-Track) | Rule | Enforcement [approved] |
 | --- | --- | --- |
-| Account | < 30 requests per minute, < 300 per hour [doc]; configured lower (default 20/min, 200/h) for margin | Sliding windows over `external_api_requests` (7.1), checked under the source lock with `clock_timestamp()` in the transaction that moves a request to `sending` (the gate) |
+| Account | < 30 requests per minute, < 300 per hour [doc]; configured lower (default 20/min, 200/h) for margin | Sliding windows over `external_api_requests` (7.1) of the Space-Track account scope (7.3), checked under the account-scope lock with `clock_timestamp()` in the transaction that moves a request to `sending` (the gate) |
 | Class | GP 1/hour; SATCAT 1/day; SATCAT_DEBUT 1/day [doc]; `modeldef` once per script run at most [doc-auth] | Class slot and minimum interval in the same transaction (7.1); for 3.5.3 only SATCAT is used |
 | Per object | GP_HISTORY: an object's history is downloaded once ("1 / lifetime") [doc] | Not a time window; part of decision D3 (phase 3.5.5) |
 | Schedule | GP: random fixed minute in 10–20 or 40–50; SATCAT/SATCAT_DEBUT: after 17:00 UTC [doc-auth] | Same transaction; refuses outside the window |
-| Accounts | One account; no use of several accounts to circumvent limits [doc] | One credential pair in the environment; no alternative route |
+| Accounts | One account; no use of several accounts to circumvent limits [doc] | One credential pair in the environment; no alternative route; one Space-Track account scope (7.3) for every Space-Track source |
 | Authentication | No login while an authentication block is active (8.1) | Same transaction |
 
 An import run is not one request: login, the session check (`whoami`),
@@ -837,24 +846,24 @@ operator-supplied bulk files of 6.5) has no rows.
 
 | Shared by all sources (one implementation) | Configured or implemented per source |
 | --- | --- |
-| the table, its invariants, state machine, recovery and retention; the gate (lock, `clock_timestamp()`, `planned` → `sending`, commit before sending); the counting rules per status; the refusal when the register is unreliable; the mechanism for account-wide sliding windows | the window values of each account scope; request classes and types and their parameter whitelists; class slots, minimum intervals and schedule windows; whether a request class counts towards the account windows; authentication rules; error mapping and in-client retry behaviour |
+| the table, its invariants, state machine, recovery and retention; the account scopes `external_api_account_scopes` (7.3); the gate (account-scope lock, `clock_timestamp()` after the lock, `planned` → `sending`, commit before sending); the counting rules per status; the refusal when the register is unreliable; the mechanism for account-wide sliding windows | the window values of each account scope; request classes and types and their parameter whitelists; class slots, minimum intervals and schedule windows; whether a request class counts towards the account windows; authentication rules; error mapping and in-client retry behaviour |
 
-* **Account scope**: account-wide windows count every request in a
-  counting state of every source that uses the same external account
-  (the provider-side rate budget: one credential or one anonymous
-  client per provider host). Space-Track has one account scope (the
-  `spacetrack` source); its windows count only Space-Track requests.
-  Each LL2 account scope has its own windows, counting only LL2
-  requests of that scope. Requests of one provider never count towards
-  another provider's limits.
+* **Account scope** [approved, D12, 7.3]: account-wide windows count
+  every request in a counting state of every source assigned to the
+  same account scope in `external_api_account_scopes`. Every source
+  belongs to exactly one scope; several sources may share one.
+  Space-Track has its own scope; its windows count only Space-Track
+  requests. Each LL2 scope has its own windows (if configured),
+  counting only requests of the LL2 sources in that scope. Requests of
+  one scope never count towards another scope's limits.
 * **Space-Track policy is never applied to another source**: the
   Space-Track account values, class slots (SATCAT per UTC day, GP per
   hour), schedule windows (after 17:00 UTC, minutes 10–20/40–50), the
   authentication block (8.1), one login per run and the "no automatic
   retries" rule of 6.6 apply only to the Space-Track sources.
-* How a source is assigned to an account scope (configuration, never
-  derived from a URL) and how the gate serialises an account scope
-  shared by several sources are **open** (7.2).
+* A source is assigned to its account scope explicitly (never derived
+  from a URL or host; storage of the relation open, 7.3 rule 2), and
+  the gate serialises a scope by locking the scope row (D12, 7.3).
 
 **Required content** [approved]:
 
@@ -884,8 +893,9 @@ column or derived, the list of error categories, whether a
 `possibly_delivered` flag for transport errors is a column or derived
 from the category, a reference from a new attempt to the earlier
 request, response size, whether "records received" is a column at all
-(it may be left to the outcome table and the run counters), and the
-representation of the account scope (7.2).
+(it may be left to the outcome table and the run counters), and
+whether a request row also records the account scope it was gated
+under (open, 7.3).
 
 **State machine** [approved]:
 
@@ -944,31 +954,39 @@ The **gate** is the transition `planned` → `sending`, and it always runs
 in this order [approved]:
 
 1. Start a transaction.
-2. Take the database lock on the source: `SELECT … FOR UPDATE` on its
-   `external_data_sources` row (the lock the LL2 importer already uses
-   to serialise runs). The lock lives in PostgreSQL, so it holds across
-   processes and after restarts. When an account scope covers several
-   sources, the lock must serialise all sources of that scope (open,
-   7.2). The gate runs in its **own** transaction, separate from the
-   importer's data transactions: the importer must not hold the source
-   lock in an open transaction while it calls the gate, and a rollback
-   of imported data never removes or changes request rows.
-3. Read the current time with `clock_timestamp()`, **after** the lock is
-   held. Not `now()`: in PostgreSQL `now()` returns the start time of the
-   transaction, which can be earlier than the moment the lock was
+2. Take the database lock on the **account scope** of the request's
+   source: `SELECT … FOR UPDATE` on its row in
+   `external_api_account_scopes` (D12, 7.3). Because every source of
+   the scope takes the same row lock, the gate serialises all requests
+   of all sources that share the scope, and not only those of one
+   source. The lock lives in PostgreSQL, so it holds across processes
+   and after restarts. The source's own `external_data_sources` row
+   lock keeps its existing role (one active run per source, as in the
+   LL2 importer); whether the gate additionally locks the source row is
+   open (7.3), and if it does, always in the order scope row first,
+   then source row. The gate runs in its **own** transaction, separate
+   from the importer's data transactions: the importer must not hold
+   the source lock or the scope lock in an open transaction while it
+   calls the gate, and a rollback of imported data never removes or
+   changes request rows.
+3. Read the current time with `clock_timestamp()`, **after** the
+   account-scope lock is held. Not `now()`: in PostgreSQL `now()`
+   returns the start time of the transaction, which can be earlier than the moment the lock was
    obtained and would make the window check too lenient. Never the
    application clock.
 4. Check the limits configured for this source and its account scope:
-   the account windows and, where the source defines them, class limits
-   (slot and minimum interval), schedule windows and an authentication
-   block. For Space-Track these are the rules of 7 and 8.1; for LL2 only
-   the LL2 configuration of 7.2. A source's rules are never evaluated
-   for another source.
-5. Check the registered requests of the account scope: count the rows in
-   a counting state whose start of sending lies within each configured
-   window (for Space-Track 60 s and 3,600 s) of the time read in step 3,
-   and refuse if any row is in an unresolved state that makes the count
-   unreliable (7).
+   the account windows of the **scope** (shared by all its sources) and,
+   where the source defines them, the **source- and class-specific**
+   rules: class limits (slot and minimum interval), schedule windows and
+   an authentication block. For Space-Track these are the rules of 7 and
+   8.1; for LL2 only the LL2 configuration of 7.2. A source's rules are
+   never evaluated for another source, also not for another source in
+   the same scope.
+5. Check the registered requests of the account scope: count the rows of
+   all sources of the scope in a counting state whose start of sending
+   lies within each configured window (for Space-Track 60 s and
+   3,600 s) of the time read in step 3, and refuse if any row of the
+   scope is in an unresolved state that makes the count unreliable (7).
 6. Set the request from `planned` to `sending`, with that time as its
    start of sending.
 7. Commit.
@@ -979,9 +997,10 @@ in this order [approved]:
 moment from which the request is treated as possibly sent. Because
 `planned` rows do not count, planning (inserting the `planned` row) may
 happen earlier in its own transaction; correctness comes from the gate,
-where every counting row is visible and the lock serialises competing
-processes. A refused gate leaves the row `planned` (or the run moves it
-to `not_sent` when it gives up), never `sending`.
+where every counting row is visible and the account-scope lock
+serialises competing processes, also across sources of the same
+scope. A refused gate leaves the row `planned` (or the run moves it to
+`not_sent` when it gives up), never `sending`.
 
 Account-wide windows and class rules are checked **separately**: the
 account windows count all request classes of the account scope (except
@@ -1051,15 +1070,18 @@ maximum). Only what is needed to register requests correctly changes:
 5. **Transactions**: LL2 commits imported data per window. Request rows
    are written in their own transactions (7.1 step 2), so rolling back a
    window never removes request rows, and the LL2 importer does not hold
-   its source lock in an open data transaction while calling the gate.
+   its source lock (or the scope lock) in an open data transaction while
+   calling the gate.
 6. **Failure of the register**: if a request row cannot be written or
    the gate cannot determine the register state, no request is sent
    and the LL2 run fails with the existing category for database errors
    (`database_error`). This is the only intended change in failure
    behaviour.
 7. **Recovery**: `ingestion fail-stale` recovers LL2 request rows as for
-   every source (6.6); a stuck LL2 `sending` row blocks new LL2 requests
-   until then, as a stale LL2 run already blocks new LL2 runs.
+   every source (6.6); a stuck LL2 `sending` row blocks new requests of
+   every source in the same account scope until then (for the shared
+   development scope of 7.3: both development sources), as a stale LL2
+   run already blocks new runs of its own source.
 
 **Never applied to LL2**: the Space-Track account values (20/min,
 200/h), class slots, schedule windows, authentication block and events
@@ -1068,20 +1090,132 @@ the "no automatic retries" rule of 6.6. LL2 requests never count
 towards Space-Track windows, and Space-Track requests never towards
 LL2 windows.
 
-**Account scopes of LL2** (open): the production source
-(`launch_library_2`) and the two development sources
-(`launch_library_2_dev`, `launch_library_2_dev_historical`) use
-different hosts; the two development sources share one host and,
-depending on the credential configuration, one rate budget. The
-assignment of sources to account scopes and the way the gate
-serialises a scope shared by several sources (for example locking all
-source rows of the scope in a fixed order, or a dedicated lock row) are
-decided in the implementation design.
+**Account scopes of LL2** (D12, 7.3): the two development sources
+(`launch_library_2_dev`, `launch_library_2_dev_historical`) share one
+account scope for now, as a conservative interim configuration; the
+scope of the production source (`launch_library_2`) is open. Assigning
+LL2 sources to scopes changes no LL2 functionality and no LL2 limit
+setting.
 
 **Future sources** [approved]: every new external data source must use
-the register and the gate from its first request; a source without
-registration is not accepted for implementation. Its limits and rules
-are its own configuration, decided in its own design.
+the register and the gate from its first request, and is assigned to
+exactly one account scope (7.3); a source without registration is not
+accepted for implementation. Its limits and rules are its own
+configuration, decided in its own design.
+
+### 7.3 Account scopes `external_api_account_scopes` (decision D12)
+
+**Status** [approved, D12, 17.8]: the table name, its role, the
+relation to data sources, the locking rule and the interim LL2
+configuration below are approved. The concrete schema (columns, types,
+constraints, indexes, migration and backfill) is **not** approved;
+everything marked "open" is a schema or implementation decision still
+to be taken.
+
+**Purpose.** An account scope represents one external rate budget: the
+provider-side account (or anonymous client) whose limits are shared by
+every request sent under it. It makes explicit which sources share
+account-wide limits and gives the gate one row to lock per budget. It
+holds no credentials or secrets.
+
+**Rules** [approved]:
+
+1. **Separate table** `external_api_account_scopes`: one row per account
+   scope, with its own INTEGER primary key and a stable, unique,
+   human-readable identification (exact columns open). Rows are created
+   explicitly by an administrator or a migration, never derived from a
+   URL or host.
+2. **Every `ExternalDataSource` belongs to exactly one account scope**,
+   required for every source (also for a source without external API
+   requests, such as the future bulk-file source of 6.5, where the
+   assignment has no effect on limits). `ON DELETE RESTRICT`; a scope
+   with sources is never deleted. **How** the relation is stored is
+   open, because it touches the rule that existing ingestion tables are
+   not changed (12.1, 17.8): either (a) a required reference column on
+   `external_data_sources`, an explicit exception to that rule that
+   needs approval with the schema, or (b) a separate assignment table
+   with one row per source, which leaves the existing table unchanged
+   but needs its own enforcement that every source has exactly one
+   assignment.
+3. **Several sources may share one scope.** A scope without sharing has
+   exactly one source.
+4. **The gate locks the account-scope row** (`SELECT … FOR UPDATE`), not
+   only the source row (7.1 step 2). Every write that the gate's checks
+   depend on takes the same scope lock: moving a request to `sending`,
+   recovery of request rows (6.6), recording authentication events and
+   activating or lifting a block (8.1). Lock order, when more than one
+   row is locked: scope row first, then source row.
+5. **Database clock after the lock**: the limit checks use
+   `clock_timestamp()`, read after the scope lock is held (7.1 step 3),
+   never `now()` and never the application clock.
+6. **Account-wide limits are shared within the scope**: the sliding
+   windows count the counting requests of all sources in the scope.
+   **Source- and API-class-specific limits** (class slots, minimum
+   intervals, schedule windows, authentication block) stay bound to
+   their own source and class and are checked separately, under the
+   same lock; sharing a scope never makes one source's class or
+   authentication rules apply to another source.
+7. **Space-Track has its own account scope**, independent of every LL2
+   scope. Space-Track and LL2 never share a scope, so their requests
+   never count towards each other's windows and never wait for each
+   other's lock.
+
+**Interim LL2 configuration** [approved, conservative, D12]:
+
+* `launch_library_2_dev` and `launch_library_2_dev_historical` are
+  assigned to the **same** account scope for now.
+* It is **not established** whether the two sources use the same
+  external LL2 account. Their account identity is treated as
+  **unknown**; the design does **not** assume two separate limit
+  budgets.
+* This shared assignment is the conservative choice: it may count and
+  serialise more than necessary, never less. It is **not evidence**
+  that both sources use the same account, and must not be cited as
+  such.
+* Only after the account identity has been verified may the sources be
+  moved to separate scopes, by an explicit, recorded administrative
+  decision (procedure open).
+* The assignment changes no LL2 functionality and no LL2 limit setting:
+  the LL2 window values stay as decided for 7.2 (open); without
+  configured windows the shared scope only means shared serialisation
+  at the gate and shared refusal while a request of the scope is
+  unresolved.
+* The scope of the production source `launch_library_2` (its own scope,
+  or shared with the development sources) is open; it is decided with
+  the same verification. Until then it must not be assumed to share a
+  budget with Space-Track (rule 7).
+
+**Effects.**
+
+* Two runs of different sources in one scope may still run at the same
+  time (the one-active-run rule is per source and unchanged); their
+  requests are serialised and counted together at the gate.
+* An unresolved request (`sending` of a dead process, not yet
+  recovered) of one source blocks new requests of every source in the
+  scope until `ingestion fail-stale` has recovered it (7.1 step 5).
+
+**Open schema and implementation decisions** (not decided here):
+
+* columns of `external_api_account_scopes` (identifier, provider,
+  description, lifecycle flags) and their constraints and indexes;
+* where account-window values are kept: configuration per scope in the
+  environment, columns of the scope row, or a separate structure;
+* how the source–scope relation is stored (option a or b of rule 2)
+  and named, how the existing sources are assigned in the migration
+  (the existing LL2 sources must get their scope without any change to
+  their behaviour), how "every source has exactly one scope" is
+  enforced in the database, and how source registration (for LL2
+  `ll2-register-source`) supplies the scope without changing LL2
+  functionality;
+* whether `external_api_requests` also stores the scope a request was
+  gated under (a snapshot, so that moving a source later does not
+  re-attribute past requests), or derives it through the source;
+* the procedure and audit for moving a source to another scope
+  (actor, reason, not while a run of the source is active, effect on
+  windows that contain earlier requests);
+* whether the gate additionally locks the source row;
+* the scope of `launch_library_2` and the verification of LL2 account
+  identities.
 
 ## 8. Authentication
 
@@ -1228,11 +1362,13 @@ future user model (there is no admin user table in the foundation),
 indexes.
 
 **Check and concurrency.** The block status and the series are read in
-the gate transaction under the `external_data_sources` row lock (7.1),
-so no run can start a login while another run is recording a failure.
-Recording a failure, activating a block and finalising the request row
-happen in one transaction under the same lock, before the run is marked
-`failed`.
+the gate transaction under the account-scope lock (7.1, 7.3; before
+D12 this was the `external_data_sources` row lock), so no run can start
+a login while another run is recording a failure. Recording a failure,
+activating a block and finalising the request row happen in one
+transaction under the same scope lock, before the run is marked
+`failed`. The block itself stays per source (`spacetrack`); the scope
+lock only serialises.
 
 **Lifting a block** [approved, final]: only an explicit administrative
 action, the CLI command **`spacetrack-auth-unblock`** (name approved; the
@@ -1241,7 +1377,8 @@ exact options and implementation are part of phase 3.5.3), which:
 * requires a recorded actor (the administrator, given explicitly) and a
   mandatory reason; without either it refuses;
 * refuses when no block is active;
-* appends one `auth_block_cleared` event under the source lock;
+* appends one `auth_block_cleared` event under the account-scope lock
+  (7.3);
 * makes the series of unclear outcomes start again.
 
 A block is never lifted silently or automatically: there is no API
@@ -1361,7 +1498,7 @@ scope, historical GP only after a separately approved design) is
 | Phase | Content | Acceptance criteria |
 | --- | --- | --- |
 | **3.5.2a Verification** (no code) — **done 2026-12-21, partly resolved** | Resolve V1–V13 using the login-gated documentation (operator logged in through the browser) and, if granted, the test server; consult the `satcat`/`satcat_debut` model definitions; confirm citation wording | Result in section 15; follow-up in section 16 (model definitions, `satcat` response: V1 and V7 field list resolved, V4 resolved for `satcat` only). Completion: D1, D2, D4, D6 and D7 approved (schema details not approved), D5 approved as future architecture, D3 open for 3.5.5 (section 17) |
-| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, `external_api_auth_events` and `external_catalog_import_outcomes` (after schema approval), gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending; LL2 rows are recovered by `fail-stale` like Space-Track rows; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the source lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
+| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, account scopes `external_api_account_scopes` (7.3), `external_api_auth_events` and `external_catalog_import_outcomes` (after schema approval), gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending; LL2 rows are recovered by `fail-stale` like Space-Track rows; every data source references exactly one account scope (existing LL2 sources included, backfilled without changing LL2 behaviour or limit settings); Space-Track has its own scope and shares it with no LL2 source; `launch_library_2_dev` and `launch_library_2_dev_historical` are in one shared scope; the gate locks the scope row and reads `clock_timestamp()` after the lock; with two concurrent processes on two sources of one scope, requests are serialised and counted together in the scope's account windows, while source- and class-specific rules of one source are never applied to the other; an unrecovered `sending` row of one source blocks the other sources of its scope until `fail-stale`; requests in different scopes do not wait for each other's lock; authentication events and block lifting take the same scope lock; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the account-scope lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
 | **3.5.4 Current GP (explicit scope)** | gp parser and fingerprint v1, `spacetrack-import gp`, random minute, scope in configuration | Guard refuses a second GP run within 60 minutes and outside minutes 10–20 / 40–50; one data request per run; repeated element sets are `unchanged`; current-orbit query follows section 5; missing EPOCH/CREATION_DATE produce warnings |
 | **3.5.5 Per-object history** (separate approval) | `gp_history` for a small object set, ledger, `trigger_type = historical` | No object is downloaded twice; historical observations never become current over regular ones; same `GP_ID` from `gp` and `gp_history` yields one record (if V3 holds) |
 | **Later, separate design** | baseline comparison and `external_catalog_comparisons` (6.7), bulk-file path (6.5), bulk registration service, orbital read model, identification candidates and approved identifications | Each with its own audit and approval |
@@ -1383,7 +1520,13 @@ In scope:
    kept green plus tests for the registration.
 4. Rate limiting and concurrency protection: gate, PostgreSQL clock,
    account windows per account scope, SATCAT class slot (7, 7.1); the
-   Space-Track policy configured for the Space-Track sources only.
+   Space-Track policy configured for the Space-Track sources only. This
+   includes the account scopes of D12 (7.3), after approval of their
+   schema: the table `external_api_account_scopes`, the required
+   reference from every data source, the gate lock on the scope row, a
+   Space-Track scope of its own and the interim shared scope of the two
+   LL2 development sources, without changes to LL2 functionality or LL2
+   limit settings.
 5. Authentication events `external_api_auth_events` and block
    management, including the unblock command (8.1), after approval of
    its schema.
@@ -1408,7 +1551,9 @@ In scope:
     backstop, immutable final states, append-only events, rejected rows
     and import outcomes, validated baseline status only with a completed
     run in the same transaction, LL2 and Space-Track requests at the
-    gate concurrently without affecting each other's limits).
+    gate concurrently without affecting each other's limits, two sources
+    of one account scope serialised and counted together at the scope
+    lock, recovery and authentication writes under the scope lock).
 14. Documentation.
 
 Out of scope (not implemented in phase 3.5.3):
@@ -1423,7 +1568,9 @@ Out of scope (not implemented in phase 3.5.3):
 * automatic identification and the review workflow;
 * changes to existing `Source` relations or to existing ingestion tables
   and constraints (including the `import_runs.error_category` CHECK
-  constraint); the new tables are additions next to them;
+  constraint); the new tables are additions next to them. Only possible
+  exception: a scope reference on `external_data_sources` if option (a)
+  of 7.3 rule 2 is chosen and approved with the schema (17.8);
 * any change to LL2 import semantics or functionality beyond the
   register integration of 7.2 (no new LL2 features, no change of LL2
   identities, windows, checkpoints, findings or outcomes);
@@ -1496,11 +1643,24 @@ Where the design accepts an unknown, the decision is in section 17.
   acceptance criterion, and registration in separate transactions.
   Accepted side effect: a database failure of the register now stops an
   LL2 run before sending (7.2 item 6).
-* **Cross-source interference** (D10): a shared gate could let one
+* **Cross-source interference** (D10, D12): a shared gate could let one
   source's rules or traffic block another. Mitigated by per-source
-  policy, per-account-scope windows and per-source locks; the open
-  design for account scopes shared by several sources (7.2) must keep
-  this property.
+  policy, per-account-scope windows and one lock per account scope
+  (7.3): sources in different scopes never wait for each other.
+  Accepted within a scope: sources that share a scope share its
+  windows, wait for one lock, and are blocked together by an
+  unrecovered request of any of them.
+* **Interim LL2 scope too strict or mistaken for evidence** (D12): the
+  two LL2 development sources share a scope although their account
+  identity is unknown. This can only count or serialise more than
+  needed, never less; it is documented as conservative and never as
+  proof of a shared account (7.3). Moving them apart requires
+  verification first.
+* **Wrong scope assignment** (D12): a source assigned to the wrong
+  scope would be counted against the wrong budget. Mitigated by
+  explicit assignment (never derived from a URL), a required reference
+  for every source, and an explicit, recorded procedure for moving a
+  source (open, 7.3).
 * **Baseline inferred from the wrong evidence** (D11): stored valid
   observations or a `completed` request could be mistaken for a
   baseline. Mitigated by the levels of 6.1 A.4: only an outcome row with
@@ -2014,8 +2174,9 @@ limits listed above remain.
 The project owner decided on D1, D2 and D4 after the verification in
 section 16 (first step), approved a set of refinements in preparation of
 phase 3.5.3 (second step, 17.5), finalised the remaining open points
-(third step, 17.6), and took decisions D10 and D11 on 2026-12-22
-(fourth step, 17.7). This section records the
+(third step, 17.6), took decisions D10 and D11 on 2026-12-22 (fourth
+step, 17.7), and decision D12 on the same day (fifth step, 17.8). This
+section records the
 decisions and their status; the design itself is in the sections
 referenced. Nothing is implemented. Table names and functional
 requirements are approved; **no concrete schema or migration is
@@ -2034,8 +2195,9 @@ approved**.
 | D7 | Scope of phase 3.5.3 | **Approved**; unchanged in the third step apart from the supporting records D8 and D9 within item 8 of 12.1; extended in the fourth step by the LL2 register adaptation (item 3, D10) and the outcome table (item 8, D11) | 12.1 |
 | D8 | Individual, durable registration of every rejected SATCAT row, separate from `ExternalRecord` observations | **Approved** (third step); additional schema needed, name and columns not decided | 6.1 A.7 |
 | D9 | Durable baseline record per `satcat_full` request (rule results, baseline flag, counts, metadata values), so a baseline is recognisable after a restart | **Approved** (third step); storage decided by D11 | 6.1 A.6 |
-| D10 | Request register mandatory for **all** external data sources from phase 3.5.3, including the existing Launch Library 2 integration (adapted in 3.5.3, semantics and functionality unchanged) and every future source; generic registration, gate and account-window mechanism shared; source- and class-specific limits configured separately; Space-Track rules never applied to LL2 | **Approved** (fourth step, 2026-12-22). LL2 limit values, LL2 class names and the account-scope model open; schema not approved | 3, 7, 7.1, 7.2, 12.1 |
+| D10 | Request register mandatory for **all** external data sources from phase 3.5.3, including the existing Launch Library 2 integration (adapted in 3.5.3, semantics and functionality unchanged) and every future source; generic registration, gate and account-window mechanism shared; source- and class-specific limits configured separately; Space-Track rules never applied to LL2 | **Approved** (fourth step, 2026-12-22). LL2 limit values and LL2 class names open; account-scope model decided by D12; schema not approved | 3, 7, 7.1, 7.2, 12.1 |
 | D11 | Full SATCAT import outcomes in a separate, append-only, immutable table, proposed name `external_catalog_import_outcomes`, referencing the request and the run, written in the transaction that finalises the run; request rows never updated for it | **Approved** (fourth step, 2026-12-22); concrete schema and the open details of 6.1 A.6 not approved | 6.1 A.4, A.6, C.1 |
+| D12 | Explicit account scopes in a separate table `external_api_account_scopes`; every `ExternalDataSource` belongs to exactly one scope; several sources may share a scope; the request gate locks the scope row (not only the source row) and reads `clock_timestamp()` after the lock; account-wide limits shared within a scope, source- and API-class-specific limits applied separately; Space-Track has its own scope, independent of LL2; interim: `launch_library_2_dev` and `launch_library_2_dev_historical` share one scope, conservatively, with their account identity treated as unknown | **Approved** (fifth step, 2026-12-22); conceptual only: columns, constraints, indexes, storage of the source–scope relation, migration and the scope of `launch_library_2` open | 7, 7.1, 7.2, 7.3, 8.1, 12.1 |
 
 ### 17.2 Kinds of statements after this step
 
@@ -2045,8 +2207,8 @@ approved**.
   16.11 full `metadata/true` response). They describe those responses,
   not guarantees.
 * **Approved design decisions**: D1, D2, D4, D5 (future), D6, D7, D8,
-  D9, D10, D11, marked [approved] in 3, 6.1, 6.6, 6.7, 7, 7.1, 7.2, 8.1
-  and 12.1.
+  D9, D10, D11, D12, marked [approved] in 3, 6.1, 6.6, 6.7, 7, 7.1, 7.2,
+  7.3, 8.1 and 12.1.
 * **Unconfirmed assumptions**: that the metadata keeps the structure
   observed once and that `Total` is the full match count; that a
   `FILE > N` delta returns the records of the uploads since N
@@ -2061,10 +2223,10 @@ approved**.
   `external_catalog_import_outcomes` (6.1 A.6; its storage as a separate
   table is decided by D11), the table, columns and constraints of the
   rejected-row registration (6.1 A.7), the exact options of
-  `spacetrack-auth-unblock`, and for D10 the LL2 limit values, LL2
-  request class and type names, the account-scope model and the
-  serialisation of a scope shared by several sources, and the location
-  and interface of the shared register component (3, 7.2). The
+  `spacetrack-auth-unblock`, for D10 the LL2 limit values, LL2 request
+  class and type names and the location and interface of the shared
+  register component (3, 7.2), and for D12 the schema and
+  implementation questions listed at the end of 7.3. The
   second-step proposals (no automatic retries, `auth_block_cleared`
   restarting the series, `auth_failure_confirmed`, the command name) are final since the third
   step (17.6).
@@ -2074,7 +2236,7 @@ approved**.
 
 | Phase | Resolved now | Still open |
 | --- | --- | --- |
-| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D11 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, `external_catalog_import_outcomes`), worked out in the implementation design, before the migration is written. (2) Decision on the LL2 limit configuration and the account-scope model (7.2). (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
+| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D11 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, `external_catalog_import_outcomes`), worked out in the implementation design, before the migration is written. (2) Decision on the LL2 limit configuration (7.2). (3) Approval of the D12 schema: the columns of `external_api_account_scopes` and the storage of the source–scope relation, including whether `external_data_sources` gets a reference column (7.3, 17.8). (4) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
 | **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
 | **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
 | **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
@@ -2124,7 +2286,7 @@ The decisions of the second step, numbered for traceability:
 | 13 | Registration committed before sending | 7.1 |
 | 14 | Request statuses and crash recovery semantics, transitions enforced transactionally | 7.1 |
 | 15 | Permanent retention of requests | 7.1 |
-| 16 | Rate limiting and concurrency: source lock, PostgreSQL clock, account and class limits checked separately, uncertain requests counted, no alternative routes, refuse when status is unreliable, refuse or defer on excess | 7, 7.1 |
+| 16 | Rate limiting and concurrency: source lock (account-scope lock since D12, 17.8), PostgreSQL clock, account and class limits checked separately, uncertain requests counted, no alternative routes, refuse when status is unreliable, refuse or defer on excess | 7, 7.1 |
 | 17 | Generic table `external_api_auth_events`; one login per run; success only on exact `logged_in: true`; no automatic login retry; unclear outcome stops the run | 8.1 |
 | 18 | `unknown_auth_outcome`: two consecutive unclear runs block; success resets; transport errors neither count nor reset; block until lifted | 8.1 |
 | 19 | Append-only event history, derived block status, actors (`system`, explicit administrator, no silent unknown actor), lifting as its own event with mandatory reason, permanent retention | 8.1 |
@@ -2138,7 +2300,8 @@ step, 17.6):
 1. **`planned` no longer counts for limits** (decision 14), while the
    first-step design (7.1) counted every row. Processed: the new rule
    applies, and correctness is kept by moving the rate check to the
-   gate `planned` → `sending` under the source lock (7.1). Without that
+   gate `planned` → `sending` under the source lock (7.1; the account-scope
+   lock since D12, 17.8). Without that
    move, two processes could both plan and exceed a limit.
 2. **`completed` was not in the list of counting statuses** in decision
    14. It is treated as counting because a completed request was sent;
@@ -2202,7 +2365,7 @@ Numbering continues from 17.5.
 | 22 | Every rejected SATCAT row (full import or delta) is registered individually and durably, with request reference, row position, NORAD as found, category, sanitized description, limited row excerpt and timestamps; separate from `ExternalRecord` observations; additional schema needed, details open; INTEGER primary key (D8) | 6.1 A.7 |
 | 23 | Outcome cases of a full import: no usable `data` array, usable array with invalid metadata, usable array with invalid or duplicate rows, all rules passed; only the last yields a new baseline; the eight rules unchanged | 6.1 A.5 |
 | 24 | A validated baseline is durably recognisable after a restart: request, rule results, baseline flag, received/validated/rejected counts, metadata values; `ImportRun` status alone is not enough; storage not decided (D9; decided later by D11, 17.7) | 6.1 A.4, A.6; 7.1 |
-| 25 | Gate order: transaction, source lock, `clock_timestamp()` after the lock (not `now()`), limit checks, check of registered requests, `planned` → `sending`, commit, then send; status semantics unchanged | 7, 7.1 |
+| 25 | Gate order: transaction, source lock (account-scope lock since D12, 17.8), `clock_timestamp()` after the lock (not `now()`), limit checks, check of registered requests, `planned` → `sending`, commit, then send; status semantics unchanged | 7, 7.1 |
 | 26 | No automatic retries at all in phase 3.5.3; new attempts only by explicit administrator action, each with its own request row, under all limits; `unknown_error` on the request and `internal_error` on the run, existing CHECK constraint unchanged (scope: Space-Track requests, clarified by D10, 17.7) | 6.6 |
 | 27 | `auth_failure_confirmed` as its own event, blocking immediately; `whoami` `logged_in: false` and `whoami` HTTP 401/403 after login are confirmed failures; other statuses and invalid bodies are `unknown_auth_outcome`; transport errors neither count nor reset; `auth_success` only after a successful `whoami` | 8.1 |
 | 28 | Lifting a block requires a recorded actor and a mandatory reason, appends `auth_block_cleared`, restarts the series, is never silent; command name `spacetrack-auth-unblock` approved, its implementation part of 3.5.3 | 8.1 |
@@ -2266,6 +2429,7 @@ scope.)
    span several sources sharing one external account (the two LL2
    development sources share one host). Resolved in principle (the lock
    must serialise the whole account scope); the mechanism is open (7.2).
+   **Decided by D12** (17.8): the gate locks the account-scope row.
 4. **Gate step 5 named fixed windows** (60 s, 3,600 s): those are the
    Space-Track windows. Resolved: windows are per account scope (7.1).
 5. **"Records received" on the request row** included the full
@@ -2304,8 +2468,73 @@ verification points (13, 16.9) are unchanged.
 **Open after this step** (not decided here): LL2 limit values and
 whether LL2 starts without its own windows; LL2 request class and type
 names; whether LL2 `/api-throttle/` requests count towards LL2 windows;
-the account-scope model and the serialisation of shared scopes;
-location and interface of the shared register component; the open
+the account-scope model and the serialisation of shared scopes (since
+decided by D12, 17.8); location and interface of the shared register component; the open
 technical details of `external_catalog_import_outcomes` (6.1 A.6),
 including outcome rows for deltas, recovered imports and corrections;
 the concrete schema of all new tables.
+
+### 17.8 Fifth step: explicit account scopes with a shared database lock (D12, 2026-12-22)
+
+| # | Approved decision | Processed in |
+| --- | --- | --- |
+| 36 | A separate table `external_api_account_scopes` | 7.3 rule 1 |
+| 37 | Every `ExternalDataSource` belongs to exactly one account scope | 7.3 rule 2 |
+| 38 | Several external data sources may share one account scope | 7.3 rule 3 |
+| 39 | The request gate locks the account-scope row, not only the `ExternalDataSource` row | 7.1 step 2, 7.3 rule 4 |
+| 40 | The limit check uses the PostgreSQL database clock (`clock_timestamp()`) read after the lock is obtained | 7.1 step 3, 7.3 rule 5 |
+| 41 | Account-wide limits are shared within one account scope; source- and API-class-specific limits stay separately applicable | 7.1 steps 4–5, 7.3 rule 6 |
+| 42 | Space-Track has its own account scope, independent of LL2 | 3, 7, 7.3 rule 7 |
+| 43 | Interim LL2 arrangement: `launch_library_2_dev` and `launch_library_2_dev_historical` share one account scope; whether they use the same external LL2 account is not established; their account identity is treated as unknown and two separate budgets are not assumed; they may only be moved to separate scopes after the account identity has been verified; the interim configuration is conservative and no evidence of a shared account | 7.2, 7.3 |
+
+The decision is conceptual: it fixes the table, the relation, the lock
+and the interim assignment, not columns, constraints or indexes (open
+list at the end of 7.3). It changes no LL2 functionality and no LL2
+limit setting, and no code, configuration or database.
+
+**Contradictions found and how they are resolved:**
+
+1. **Gate locks the source row** (7.1 step 2, 17.5 decision 16, 17.6
+   decision 25, 17.7 contradiction 3, section 7 table): replaced by the
+   account-scope lock; the source lock keeps its role for "one active
+   run per source". The earlier decision records are annotated, not
+   rewritten.
+2. **Authentication events and unblock under the source lock** (8.1):
+   with the gate on the scope lock, a writer on the source lock would no
+   longer be serialised with the gate's block check. Resolved: these
+   writes take the scope lock (8.1, 7.3 rule 4).
+3. **Recovery** (6.6) blocked new requests "for the source": with
+   shared windows an unresolved request makes the count of the whole
+   scope unreliable. Resolved: recovery runs under the scope lock and
+   blocks every source of the scope until done (6.6, 7.2 item 7, 7.3).
+4. **"Account scope = one credential per provider host"** (7.1, written
+   for D10) suggested that the scope can be derived from host and
+   credential. For the two LL2 development sources the account identity
+   is unknown. Resolved: scopes are assigned explicitly and never
+   derived; the interim shared scope is conservative and not evidence
+   (7.3).
+5. **Existing tables unchanged versus "every source has a scope"**
+   (7.1 "existing tables … are not changed", 12.1 out of scope, 17.7
+   contradiction 10): storing the relation as a required column on
+   `external_data_sources` would change an existing ingestion table.
+   **Not decided**: both storage options are kept open (7.3 rule 2) and
+   12.1 names the column as the only possible exception, subject to
+   approval with the schema.
+6. **Two development sources, each with its own run lock**: the
+   one-active-run rule per source still lets both run at once. No
+   conflict: their requests are serialised and counted together at the
+   scope lock; the run rule is unchanged (7.3, effects).
+7. **Risk "per-source locks"** (14): updated to one lock per account
+   scope, with the accepted coupling of sources within a scope.
+
+No contradiction was found with the verified Space-Track facts, with
+D10 (Space-Track rules never apply to LL2; the scopes make this
+structural) or with D11.
+
+**Open after this step**: the list at the end of 7.3 (columns,
+constraints and indexes of `external_api_account_scopes`; where window
+values live; storage of the source–scope relation and the migration of
+existing sources; whether requests record their scope; the procedure
+for moving a source; whether the gate also locks the source row; the
+scope of `launch_library_2` and the verification of LL2 account
+identities), together with the items still open from 17.7.
