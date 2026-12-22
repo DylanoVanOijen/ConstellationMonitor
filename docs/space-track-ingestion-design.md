@@ -77,7 +77,10 @@ test data, savepoints, measurement environment); it decides nothing
 either. Section 17.18 orders the remaining open points of phase 3.5.3
 by decision moment; it decides nothing. Section 17.19 records the
 refined pilot proposal for the SATCAT storage measurements (not
-approved, nothing run).
+approved, nothing run); that pilot is now parked. The thirteenth
+step (17.20, 2026-12-22, D26, decision 95) records the phased test and
+measurement approach with the existing PostgreSQL test infrastructure
+as basis. It is no implementation approval and closes no open point.
 Everything in this
 document is design: no code, schema, migration, configuration or test
 has been changed for it.
@@ -3017,7 +3020,8 @@ step, 17.7), decision D12 on the same day (fifth step, 17.8), and
 decision D13 (sixth step, 17.9), decision D14 (seventh step, 17.10),
 decisions D15–D17 (eighth step, 17.11), decisions D18–D20 (ninth
 step, 17.12), decisions D21–D23 (tenth step, 17.13) and the corrections
-D24 (eleventh step, 17.14) and the direction D25 (twelfth step, 17.15).
+D24 (eleventh step, 17.14), the direction D25 (twelfth step, 17.15)
+and D26, decision 95 (thirteenth step, 17.20).
 This section records the
 decisions and their status; the design itself is in the sections
 referenced. Nothing is implemented. Table names and functional
@@ -3053,6 +3057,7 @@ approved**.
 | D23 | Auth administration and downgrade, refined: unblocking requires an existing **and active** administrator and a non-empty reason, both recorded append-only; `auth_success` has the reason category `whoami_logged_in_true`; a catch-all `unrecognized_auth_outcome` records unrecognised authentication outcomes as `auth_failure_unknown`, which count towards the existing blocking rule; non-authentication failures (transport errors, unreadable bodies, gate refusals, register or internal errors) are never recorded as unknown authentication failures; the downgrade locks all new tables in a fixed, documented order before its emptiness check | **Approved** (tenth step, 2026-12-22) | 7.3, 8.1 |
 | D24 | Document corrections for phase 3.5.3: a gate or heartbeat finding that the own run has ended always yields `LL2ImportRunNotRunningError` (`internal_error`, `import_run_not_running`), also for `/api-throttle/`, and never "throttle status unavailable" or the default wait; D14 applies only while the own run is `running`; the unblock checks the active administrator and records the event in one transaction, with the account-scope lock first and then `FOR SHARE` on the user row; the XID check before a heartbeat commit is a conservative, fail-closed guard, not an exact detector; the register requires PostgreSQL 13 or later, checked at start-up; a start-up check requires the stale threshold to be at least twice the configured heartbeat gap | **Approved** (eleventh step, 2026-12-22); D13, D14, D21–D23 unchanged in content; a reliable upper bound for the heartbeat gap open (O-32), direction set by D25 | 7.1, 7.2 item 9, 8.1 |
 | D25 | Bounded heartbeat gap (O-32): the gap between two committed heartbeats is bounded by a total HTTP deadline per attempt until the response headers arrive, a bounded wait for the account-scope lock, and bounded database phases with heartbeats only at safe transaction boundaries; the maximum gap is recomputed from these bounds; the start-up check accepts a configuration only when the relevant bound demonstrably fits the stale threshold with the margin of factor 2; a refused or timed-out lock always fails closed (no HTTP request without a committed gate) | **Approved direction** (twelfth step, 2026-12-22); values, mechanisms and new failure causes open (O-32a … O-32h); D13, D14, D21–D24, request status semantics and retry rules unchanged | 7.1 |
+| D26 | Decision 95. Phased SATCAT test and measurement approach (option C, with option B as basis): (1) the existing PostgreSQL test infrastructure remains the basis for technical correctness; (2) for now, no separate WSL distribution or Docker Engine is set up for the SATCAT measurement pilot; (3) SATCAT-specific measurements are prepared only after the relevant adapter and importer exist; (4) the measurements use a temporary, disposable PostgreSQL test environment on the basis of the existing test infrastructure, with the additional safety conditions of the implementation design, 10.8.14.3; (5) a production-like capacity measurement is considered only if the results give cause; (6) the original O2b pilot is parked, not executed, and replaced by this phased approach; (7) D26 gives no permission for implementation, database actions, tests, benchmarks or starting a measurement environment; (8) a separate environment remains possible if it later turns out that a concrete research question cannot be answered with the existing infrastructure | **Approved** (thirteenth step, 2026-12-22); closes no open decision: O-19 = O-32g, O-32f, O-32h, O-32a/b/c, O-32d/e, Q7, Q8 and a possible bulk storage path stay open; no batch size of 100 or 1,000 rows; D26 is the next decision group after D25 and decision 95 the next chronological decision after decision 94; no existing decision changed | 17.20; implementation design 10.8.14 |
 
 ### 17.2 Kinds of statements after this step
 
@@ -3063,7 +3068,7 @@ approved**.
   not guarantees.
 * **Approved design decisions**: D1, D2, D4, D5 (future), D6, D7, D8,
   D9, D10, D11, D12, D13, D14, D15, D16, D17, D18, D19, D20, D21, D22,
-  D23, D24, D25 (direction), marked
+  D23, D24, D25 (direction), D26 (test and measurement approach, decision 95), marked
   [approved] in 3, 6.1, 6.6, 6.7, 7, 7.1, 7.2, 7.3, 8.1 and 12.1.
 * **Recommendations, not approved**: the pure decision function for
   testing the database clock (14), now worked out in the implementation
@@ -3110,7 +3115,7 @@ approved**.
 
 | Phase | Resolved now | Still open |
 | --- | --- | --- |
-| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D24 decided, direction D25 for the heartbeat gap decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10); register details, LL2 classes, types, allowlist and no LL2 windows (D15), run lock, unresolved requests and recovery (D16), scope keys including `launch_library_2`, `account_scope_key`, rejected-row table name, auth actor and SQLite exclusion (D17) decided (17.11); stale threshold, missing heartbeat, database clock and `fail-stale` locks (D18), outcome classification, linear retry chain and own-run refusal (D19), unblock, auth reason categories and downgrade (D20) decided (17.12); run timestamps and heartbeat visibility (D21), own-run refusal, `completed` on received headers, retry rules in the database and LL2 types (D22), active administrator, final reason categories and locked downgrade check (D23) decided (17.13); the implementation design exists ([phase-3-5-3-implementation-design.md](phase-3-5-3-implementation-design.md)) | (1) The separate **implementation design** (written, under review; its remaining open points are listed in its section 13 and in 17.12): exact DDL of the new tables (`external_api_account_scopes`, `external_data_source_account_scopes`, `external_api_requests`, `external_api_auth_events`, `external_catalog_import_outcomes`, `external_catalog_rejected_records`), the final code of all triggers including the one deferred constraint trigger on `external_data_sources` (decision 45), the transaction sequences, the migration with backfill and downgrade, the SQLAlchemy implementation, the handling of deferred-trigger errors and the test plan. (2) Approval of that implementation design, before the migration is written. The PostgreSQL proofs it lists (lock compatibility of `FOR NO KEY UPDATE` with foreign-key checks, the TRUNCATE assumption, the `fail-stale` lock order, the database clock, the heartbeat visibility of D21, the XID sentinel, the atomic unblock of D24, the header deadline, lock timeouts and transaction budget of D25) stay open until they pass; they are the first implementation step and gate the register and the LL2 integration.  (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations. *Annotation (2026-12-22):* the remaining open points are ordered by decision moment in 17.18 and in the implementation design, 13.1 |
+| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D24 decided, direction D25 for the heartbeat gap decided; test and measurement approach decided (D26, decision 95, 17.20; no implementation approval); `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10); register details, LL2 classes, types, allowlist and no LL2 windows (D15), run lock, unresolved requests and recovery (D16), scope keys including `launch_library_2`, `account_scope_key`, rejected-row table name, auth actor and SQLite exclusion (D17) decided (17.11); stale threshold, missing heartbeat, database clock and `fail-stale` locks (D18), outcome classification, linear retry chain and own-run refusal (D19), unblock, auth reason categories and downgrade (D20) decided (17.12); run timestamps and heartbeat visibility (D21), own-run refusal, `completed` on received headers, retry rules in the database and LL2 types (D22), active administrator, final reason categories and locked downgrade check (D23) decided (17.13); the implementation design exists ([phase-3-5-3-implementation-design.md](phase-3-5-3-implementation-design.md)) | (1) The separate **implementation design** (written, under review; its remaining open points are listed in its section 13 and in 17.12): exact DDL of the new tables (`external_api_account_scopes`, `external_data_source_account_scopes`, `external_api_requests`, `external_api_auth_events`, `external_catalog_import_outcomes`, `external_catalog_rejected_records`), the final code of all triggers including the one deferred constraint trigger on `external_data_sources` (decision 45), the transaction sequences, the migration with backfill and downgrade, the SQLAlchemy implementation, the handling of deferred-trigger errors and the test plan. (2) Approval of that implementation design, before the migration is written. The PostgreSQL proofs it lists (lock compatibility of `FOR NO KEY UPDATE` with foreign-key checks, the TRUNCATE assumption, the `fail-stale` lock order, the database clock, the heartbeat visibility of D21, the XID sentinel, the atomic unblock of D24, the header deadline, lock timeouts and transaction budget of D25) stay open until they pass; they are the first implementation step and gate the register and the LL2 integration.  (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations. *Annotation (2026-12-22):* the remaining open points are ordered by decision moment in 17.18 and in the implementation design, 13.1 |
 | **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
 | **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
 | **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
@@ -4091,6 +4096,21 @@ approved together with the implementation design; V2 is accepted under
 D4 and no longer listed in group C; V4 is confirmed for `satcat`; the figures of 1,000 and 100 rows per
 batch are withdrawn as values and are neither proposals nor decisions.
 
+*Update (17.20, D26, decision 95, 2026-12-22):* the "pilot" of this section now means
+the measurements on a disposable PostgreSQL test container on the
+basis of the existing test infrastructure. They run only after the
+SATCAT adapter and importer exist. The separate pilot environment of
+17.19 is parked. In group A:
+
+* A1 now concerns the conditions of the implementation design 10.8.14.3;
+* A2 concerns the storage of the measurement database (preferably a
+  size-limited `tmpfs`), no longer a choice between drives;
+* under the chosen direction, A3 and A4 wait for WP1 and the real
+  SATCAT adapter;
+* a new point A8 concerns the schema route of the measurement database.
+
+The primary entries are in the implementation design 13.1.
+
 **Unchanged:** every approved decision D1–D25 and decisions 1–94; the
 open status of O-19 = O-32g, O-32a … O-32f and O-32h; the separation of
 WSL2 results from capacity conclusions; the absence of any guaranteed
@@ -4102,7 +4122,16 @@ phase 3.5.3: O-18, the scope move procedure, outcome rows for deltas,
 D3, V3, V5, V9, V11, V13, the Space Fence analyst range and the design
 of baseline comparisons.
 
-### 17.19 Refined pilot proposal for the SATCAT storage measurements (no decision, 2026-12-22)
+### 17.19 Refined pilot proposal for the SATCAT storage measurements (no decision, 2026-12-22; parked, see 17.20)
+
+> **Parked / not executed / replaced by the phased approach C/B
+> (D26, decision 95, 17.20).** The pilot below (O2b: a separate WSL distribution on `E:`
+> with its own Docker Engine; also O1, O2a and O3) is not set up and
+> not executed within the current scope. It is not a next step to
+> approve and not a preparation for phase 3.5.3. The 24 GB threshold,
+> the stop conditions PS1–PS10 and the proofs P1–P8 no longer apply as
+> conditions. This section is kept as the record of the investigation
+> and of why the pilot was parked. The row categories R1–R3 stay valid.
 
 **No decision; nothing run.** The pilot proposal is worked out in the
 implementation design, section 10.8.13. It is based on a read-only
@@ -4130,9 +4159,14 @@ bound is chosen. No decision number is assigned (numbering stays at
   technical points are verified in preparation; a failure becomes an
   open point, and O2a is not chosen automatically.
 * *Isolation* [Proposal]: three separate layers.
-  * *Network isolation* is enforced by Docker and the kernel: the
-    database and harness containers run without a network, and the only
-    connection is a Unix socket.
+  * *Network isolation of the measurement containers* is enforced by
+    Docker and the kernel: the harness and PostgreSQL containers have
+    no TCP network access, and they communicate only through a shared
+    Unix socket.
+  * *The WSL distribution and its Docker Engine*: downloads only in the
+    separate preparation phase, and no intended outbound traffic during
+    measurements. Full network isolation of the distribution is **not
+    proven and not claimed**.
   * *Database identity* is checked as the first statement of every DDL
     and storage transaction.
   * *The process environment* is checked: explicit variables only, no
@@ -4150,17 +4184,192 @@ bound is chosen. No decision number is assigned (numbering stays at
   * *Pilot resources*: labelled containers, volumes and networks, the
     whole pilot distribution, downloads and scratch files, all removed
     and verified.
-  * *No direct check of the development database*: it is never
-    connected to or mounted.
+  * *Development volume*: **protection** is ensured. The pilot never
+    mounts it, the pilot engine cannot reach it, and the development
+    container and Docker Desktop are not changed. Its **byte-identical
+    integrity is deliberately not proven**: there is no connection to
+    the development database, no `docker exec`, no mount and no hashing
+    of live files. This is a safety limitation, not an integrity
+    guarantee.
 * *Rows that are not stored* [Analysis]:
-  * R1: invalid rows are rejected before storage under approved rules
-    (§6.1 A.3–A.7, decisions 64 and 66). They are not part of B7.
-  * R2: valid rows that `register_payload` refuses before writing (NUL
-    character, non-finite number). They are the core of B7 (Q8).
-  * R3: storage failures of valid rows (scenarios D1–D4). They inform
-    the options of B7 and, after B7, the savepoint strategy B6 (Q7).
+  * R1: rows invalid under the external source schema, rejected before
+    storage under approved rules (§6.1 A.3–A.7, decisions 64 and 66).
+    They are not part of B7.
+  * R2: rows valid under the source schema that the current storage
+    implementation cannot process before its first database write (NUL
+    character, non-finite number, non-string key). They are the core of
+    B7 (Q8) and of C6.
+  * R3: rows for which an error occurs during database storage
+    (scenarios D1–D4). They inform the options of B7 and, after B7, the
+    savepoint strategy B6 (Q7).
+* *Numbering*: the pilot's stop conditions are named PS1–PS10, so that
+  they are not confused with the heartbeat phases S1–S9 of the
+  implementation design 6.11.3 or the savepoint strategies S0–S2.
+* *Hardware*: `E:` is a SATA HDD. Phase 1 is logical verification.
+  Phase 2 gives indicative timing on this hardware only. Absolute
+  transaction times are not representative of an SSD or production
+  environment. Definitive capacity conclusions need phase 3 in a
+  production-like environment that is still to be determined.
+* *Mandatory before the first measurement*: container isolation and
+  separation from Docker Desktop must be proven (implementation design
+  10.8.13.9). If they cannot be demonstrated convincingly, the pilot
+  does not start (hard stop).
+* *Scope of a future pilot approval* (implementation design 10.8.13.10;
+  **not an approval**): O2b; at least 24 GB free on `E:`; preparing and
+  verifying the isolation; phases 1 and 2; no change to the existing
+  development environment; teardown and verification afterwards. The
+  owner must give it explicitly later. It gives no permission for WP1
+  or phase 3.5.3.
 
 **Unchanged:** every approved decision D1–D25 and decisions 1–94; the
 open status of O-19 = O-32g, O-32a … O-32f, O-32h and all other open
 points of 17.18; the separation of WSL2 results from capacity
 conclusions.
+
+### 17.20 Thirteenth step: phased SATCAT test and measurement approach (D26, decision 95, 2026-12-22)
+
+**Approved decision D26 (decision 95); nothing run.** On 2026-12-22 the owner chose
+**option C**: a phased approach with the existing PostgreSQL test
+infrastructure (option B) as basis. This step records that choice
+formally as D26 (decision 95). The pilot of 17.19 (option A, O2b) is
+parked. The choice rests on a read-only investigation of the test
+infrastructure at HEAD `79b3ac9`. That investigation took no database,
+container, test or API action and read no `.env` file. The technical
+elaboration is in the implementation design, section 10.8.14.
+
+What D26 is, and what it is not:
+
+* It is a choice of test and measurement approach. It introduces no
+  new technical choice, and it changes no approved architecture or
+  governance decision.
+* It is **no implementation approval** (17.3, blockers 2 and 3) and no
+  measurement approval (item 7).
+* *Numbering:* D26 is the next decision group after D25, and decision
+  95 is the next chronological decision after decision 94. Both are
+  recorded in the register of 17.1. No existing decision number
+  changes.
+
+**D26 (decision 95): Phased SATCAT test and measurement approach (option C, with
+option B as basis).** The wording is identical to 17.1 and to the
+implementation design 10.8.14.1.
+
+1. The existing PostgreSQL test infrastructure remains the basis for
+   technical correctness.
+2. For now, no separate WSL distribution or Docker Engine is set up for
+   the SATCAT measurement pilot.
+3. SATCAT-specific measurements are prepared only after the relevant
+   adapter and importer exist.
+4. The measurements use a temporary, disposable PostgreSQL test
+   environment on the basis of the existing test infrastructure, with
+   the additional safety conditions of the implementation design, 10.8.14.3.
+5. A production-like capacity measurement is considered only if the
+   results give cause.
+6. The original O2b pilot is parked, not executed, and replaced by this
+   phased approach.
+7. D26 gives no permission for implementation, database actions,
+   tests, benchmarks or starting a measurement environment.
+8. A separate environment remains possible if it later turns out that
+   a concrete research question cannot be answered with the existing
+   infrastructure.
+
+**Decision boundaries.** D26 closes no open decision. In particular,
+the following stay open:
+
+* O-19 = O-32g: batch strategy and batch size;
+* O-32f: transaction budget;
+* O-32h: heartbeat gap;
+* O-32a, O-32b, O-32c: HTTP deadline and watchdog;
+* O-32d, O-32e: lock timeout and error handling;
+* Q7: savepoint strategy;
+* Q8: handling of valid records that cannot be stored;
+* a possible separate bulk storage path.
+
+No batch size of 100 or 1,000 rows is set.
+
+**On item 8.** Parking the separate environment is not a decision
+never to use one. It is not set up now because it answers no necessary additional
+research question. The only question it answers that a disposable
+test container does not is the commit and flush cost on a disk of
+this development machine. 17.19 already declares that result not
+representative.
+
+**Safety** [the conditions are part of D26, item 4; their implementation
+open]:
+
+* *Current protection of the existing test helper:* the six checks on
+  `TEST_DATABASE_URL` before any DDL, the blocked application engine,
+  and one schema per test.
+* *Additional conditions for SATCAT measurements*, because that
+  protection is not automatically sufficient (it accepts a `*_test`
+  database on the development server and does not cover Alembic):
+  * no measurement on the development or production database;
+  * never the development container or its volume;
+  * an own disposable container per session, on a non-default loopback
+    port;
+  * own temporary storage, preferably `tmpfs` with an explicit size
+    limit;
+  * no external API and no credentials;
+  * the database identity checked before DDL and storage, including
+    proof that the server is not the development server;
+  * no unguarded Alembic run through `alembic/env.py`;
+  * an explicit schema route;
+  * verified teardown.
+
+  The isolation layers, the 24 GB threshold, PS1–PS10 and P1–P8 of
+  17.19 are no longer conditions.
+
+**Correctness and performance are separated.**
+
+* *Correctness:* transactions, savepoints, rollback, locks,
+  concurrency, `fail-stale`, immutable tables and triggers, error
+  handling and status transitions are tested with the existing
+  infrastructure. SATCAT-specific tests follow the importer.
+* *Performance:* measured with the 71,702-row sample once the adapter
+  and importer exist.
+  * A `tmpfs` database delivers logical counts, relative differences,
+    statement and savepoint counts, WAL bytes, Python memory and
+    transactional correctness.
+  * It does not deliver physical disk and flush costs, representative
+    absolute commit performance or production capacity.
+
+**Migrations.** The tests build the schema with `create_all()`, which
+is not the full Alembic chain. `alembic/env.py` loads `.env` and uses
+the development engine. Before any measurement, the measurement set-up
+must determine:
+
+* whether `create_all()` suffices;
+* whether the migration chain is needed;
+* how a migration runs safely on the disposable database;
+* how the schema version is proven.
+
+This is open point A8 of the implementation design 13.1. No solution
+is chosen.
+
+**Phased follow-up:**
+
+1. Keep the test infrastructure for correctness.
+2. Design and implement the necessary ingestion parts, each under its
+   own explicit approval.
+3. Build the SATCAT adapter and importer.
+4. Prepare a safe, disposable measurement set-up.
+5. Run the technical and relative performance measurements with the
+   real sample.
+6. Assess the results; only then treat O-19, O-32g, O-32f and the
+   related choices.
+7. Only if necessary, prepare a production-like capacity measurement.
+
+This section grants no permission for step 2 or any later step (D26
+item 7).
+
+**Unchanged:** every approved decision D1–D25 and decisions 1–94. D26
+adds a decision and changes none of them. Still open: the points listed
+under the decision boundaries above. No transaction budget or heartbeat
+guarantee is derived from D26.
+
+Which of these decisions become meaningful when:
+
+* *Only after implementation and measurements:* O-19 = O-32g, the value
+  of the budget, O-32h, Q7, Q8 and the bulk path.
+* *To be worked out independently:* O-32a/b/c, O-32d/e, the budget
+  mechanism, the decision thresholds, the measurement conditions, the
+  schema route and the production description (only for step 7).
