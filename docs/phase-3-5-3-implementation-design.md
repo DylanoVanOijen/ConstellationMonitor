@@ -13,8 +13,9 @@ D21–D23), and after the document corrections of D24 (design document
 O-30, O-31), and after the approved direction for O-32 (design
 document 17.15, D25: header deadline, scope-lock timeout, bounded
 database phases, section 6.11), and after the read-only investigation
-of SATCAT batching with a proposed measurement plan (sections 10.7 and
-10.8, O-19 and O-32g still open); see the change history in section 16. **No PostgreSQL test
+of SATCAT batching with a proposed measurement plan and its
+pre-investigations (sections 10.7, 10.8 and 10.8.12, O-19 and O-32g
+still open); see the change history in section 16. **No PostgreSQL test
 mentioned in this document has been run.**
 
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
@@ -1364,7 +1365,8 @@ transaction with category `rate_limit`, and the client raises
 | KS-scope | `FOR KEY SHARE` on the scope row | FK check of link inserts (source registration) | registration transaction |
 | L-req | row lock on a request row, implicit `FOR NO KEY UPDATE` from `UPDATE` | gate, finalisation, recovery | one register transaction |
 | KS-req | `FOR KEY SHARE` on a request row | FK checks of outcome, rejected-row, auth-event and retry inserts | the inserting transaction |
-| KS-source | `FOR KEY SHARE` on the source row | FK checks of auth-event inserts and link inserts | the inserting transaction |
+| KS-source | `FOR KEY SHARE` on the source row | FK checks of auth-event inserts and link inserts; also [Existing, added 2026-12-22, 10.8.12.1] FK checks of the inserts into `external_records`, `external_record_payloads`, `external_record_observations` and `import_runs` (importer data transactions and run creation) | the inserting transaction (for a storage batch: until its commit) |
+| KS-record, KS-payload | `FOR KEY SHARE` on a record or payload row [Existing, added 2026-12-22] | FK checks of payload and observation inserts | the inserting transaction |
 | S-user | row lock on the actor's `users` row, `FOR SHARE` [Approved, decision 88] | `spacetrack-auth-unblock` only | the unblock transaction |
 
 PostgreSQL row-lock conflicts (documented behaviour; the relevant cells
@@ -1400,6 +1402,10 @@ ImportRun** [Approved, decision 61]. Applied:
   no scope lock.
 * Importer data transactions: L-run, inserts of payloads, observations,
   rejected rows (KS-run, KS-req), outcome (KS-req); never L-scope.
+  [Existing, added 2026-12-22] The record, payload and observation
+  inserts also take KS-source, KS-record and KS-payload, so the order of
+  a storage transaction is run → source (KS) → record → payload, the
+  reverse of run creation on the pair run/source (10.8.12.1).
 * Planning: only KS-run, KS-link, KS-req (inserts); no explicit lock.
 
 No transaction acquires L-scope after L-source or L-run, and no
@@ -1441,6 +1447,17 @@ transaction needs both, it must take L-scope first [Approved order].
    recovery handles one run (one scope) per transaction (section 7).
    Two `fail-stale` workers therefore cannot lock scopes in opposite
    orders.
+
+9. **Importer data transactions vs run creation of the same source**
+   [Existing analysis, added 2026-12-22, 10.8.12.1]. KS-source of an
+   open storage transaction conflicts with L-source: a run-creation or
+   retry attempt waits until the storage transaction ends, and a
+   storage transaction waits while an attempt holds L-source. This is a
+   wait, not a cycle: run creation refuses an active run before it
+   locks any run row, and no path takes `FOR UPDATE` on the source after
+   L-run. Both are invariants of the code, not of the database, and the
+   Space-Track importer must keep them. The waits are not bounded in
+   time today (Q9 of 10.8.11).
 
 Points 1, 3, 4 and 6 rest on PostgreSQL's documented lock
 compatibility and are treated as **properties to prove** with the
@@ -3115,10 +3132,13 @@ reasoning]:
   behaviour). That conflicts with `FOR UPDATE`, which `_lock_source`
   takes during run creation and retry
   (`importer.py:741-755`; the Space-Track importer is proposed to do the
-  same, 6.1 L-source). The lock inventory of 6.1 lists KS-source only for
-  auth-event and link inserts; whether a concurrent run-creation
-  attempt can make a storage transaction wait (and vice versa) is
-  **[To measure]** (10.8.6).
+  same, 6.1 L-source). The lock inventory of 6.1 listed KS-source only for
+  auth-event and link inserts. The code analysis of 10.8.12.1 shows that
+  a storage transaction and a concurrent run-creation attempt of the
+  same source can wait for each other, without a deadlock cycle in the
+  existing code paths; 6.1–6.3 have been completed accordingly. The
+  PostgreSQL behaviour it rests on is still **[To measure]** (10.8.12.1,
+  point 6).
 
 **Earlier design decisions that apply** [Approved]: validation over the
 whole array before any write (§6.1 A, decisions 64, 66); valid rows of a
@@ -3211,13 +3231,17 @@ through the real service path in an earlier run:
 * *unchanged*: the row was stored before with exactly the same content;
 * *new*: the row was not stored before (left out of the preparing run);
 * *changed*: the row was stored before with a modified copy of its
-  content, in which `FILE` is lowered (for example by one, as a string,
-  keeping the JSON representation of 16.11). The genuine row of the
-  sample then has a different canonical hash, so it is stored as a new
-  payload and becomes `updated`, exactly as a real change would.
+  content. The genuine row of the sample then has a different canonical
+  hash, so it is stored as a new payload and becomes `updated`. **Which
+  modification is used is open** (10.8.12.2): lowering `FILE` (the
+  earlier proposal) is assessed there as a *synthetic content
+  difference* that exercises the storage path, **not** as an
+  established realistic change; a realistic changed set needs a second
+  genuine full response, which is not available.
 
 The canonicalisation, hash and fingerprint functions are not touched;
-only the prepared history differs. The selection of rows per class is
+only the prepared history differs. Results of the changed class are
+labelled with the modification used. The selection of rows per class is
 deterministic (a recorded seed over the NORAD ids). Proposed mixes, as
 test configurations only: about 15 % changed (the share named in the
 documented best practice, design document §6.1 facts), a small share
@@ -3325,7 +3349,9 @@ code; not measured):
 
 Each savepoint costs two extra statements (`SAVEPOINT`, `RELEASE
 SAVEPOINT`). Whether the SATCAT importer wraps each row in a savepoint
-is itself not decided.
+is itself not decided; what the existing savepoints are for, which
+errors need isolation and the consequences of each savepoint strategy
+are analysed in 10.8.12.3.
 
 **Relevant PostgreSQL mechanisms** (documented behaviour of PostgreSQL;
 how they show up in this code base is [To measure]):
@@ -3445,7 +3471,8 @@ heartbeat analysis, because the gap concerns the worst case. Results
 from this environment hold for this environment: the production
 environment is not documented (F-M16), so conclusions are stated as
 measured here and repeated on production-like hardware when it becomes
-known.
+known. Which conclusions the WSL2 development machine can and cannot
+support, and the proposed phasing, are in 10.8.12.4.
 
 #### 10.8.9 Decision criteria [Proposal; thresholds To decide before measuring]
 
@@ -3496,11 +3523,17 @@ not changed implicitly by any choice made for SATCAT storage.
 
 #### 10.8.10 Results needed before O-19 and O-32g can be closed
 
-1. The thresholds of 10.8.9 fixed by the owner before measuring.
+1. The thresholds of 10.8.9 fixed by the owner before measuring, and
+   the choices that change what is measured: the *changed* modification
+   of scenario C (Q6), the savepoint strategy or the strategies to be
+   compared (Q7), and the handling of unstorable valid rows (Q8).
 2. Scenarios A, B and C measured on a commit with WP1 in place and with
    the real SATCAT adapter spec (or a marked measurement spec repeated
    later), over the full grid, with the repetitions and environment
-   record of 10.8.8.
+   record of 10.8.8; timing results that decide capacity (comparison
+   with `W`, `T_store`, commit cost) from phase 3 of 10.8.12.4 (a
+   production-like environment), unless the owner explicitly accepts
+   another environment as representative.
 3. Per configuration: the distribution of per-row duration per outcome,
    its trend within a batch, the maximum transaction and commit
    durations, total storage time, database load and peak memory.
@@ -3520,16 +3553,353 @@ decided value.
 
 #### 10.8.11 Open questions arising from this plan [To decide]
 
-* Is the measuring machine (the WSL2 development host) acceptable, or
-  must the measurements wait for a production-like environment?
-* May the measurement harness register a measurement-only SATCAT
-  adapter spec before WP8, or must the measurements wait for WP8?
-* Does the SATCAT importer wrap each row in its own savepoint (as LL2
-  does per launch)? This changes the savepoint counts of 10.8.7.
-* Does the storage transaction ever wait for a concurrent run-creation
-  attempt through the source row (10.8.1)? If so, the lock inventory of
-  6.1 needs a KS-source entry for the ingestion inserts.
-* Thresholds of 10.8.9 (`f`, `T_store`, load criteria) and their owner.
+Status after the pre-investigations of 10.8.12 (read-only; nothing
+decided):
+
+| # | Question | Status |
+| --- | --- | --- |
+| Q1 | Is the WSL2 development host acceptable as measuring machine? | **investigated** (10.8.12.4): acceptable for logical and correctness results and for indicative timings; not for capacity conclusions. Still to decide: the phasing, and what "production-like" means, because no production environment is documented |
+| Q2 | May the harness register a measurement-only SATCAT adapter spec before WP8? | open, not investigated |
+| Q3 | Does the SATCAT importer wrap each row in its own savepoint? | **investigated** (10.8.12.3): not required by any approved rule, under conditions; the choice stays open (Q7) |
+| Q4 | Can a storage transaction wait for a concurrent run-creation attempt through the source row? | **answered from the code** (10.8.12.1): yes, in both directions, without a deadlock cycle in the existing paths; 6.1–6.3 completed; the PostgreSQL behaviour still to be proven (PG-L13, PG-L14 proposed) |
+| Q5 | Thresholds of 10.8.9 (`f`, `T_store`, load criteria) and their owner | open |
+| Q6 | Which modification produces the *changed* class of scenario C? | **new** (10.8.12.2): `FILE` lowering only as a labelled synthetic difference, a rename variant, or wait for a second genuine response; owner choice |
+| Q7 | Savepoint strategy of the SATCAT importer (S0, S1, S2 of 10.8.12.3) | **new**; open |
+| Q8 | How is a validated row handled that cannot be stored, e.g. a NUL character or a non-finite number that rules 1–8 do not catch (10.8.12.3)? | **new**; no approved rule covers it; extending the rejection categories would change the approved rule set and the proposed CHECK list of 3.7 |
+| Q9 | Does run creation (L-source) get a lock timeout or `NOWAIT`, and which message and category does a timeout produce instead of the "active run" refusal (10.8.12.1)? | **new**; 6.11.2 does not list run creation |
+| Q10 | Description of the target production environment (host, storage, PostgreSQL configuration, client placement) | **new** (10.8.12.4); missing in the repository |
+
+#### 10.8.12 Pre-investigations before the benchmarks (read-only, 2026-12-22) [Existing analysis unless marked]
+
+Basis: repository at HEAD `44765a9` (code identical to `3444cce`; only documentation changed in between), read only. No test, measurement,
+benchmark, database, container or API action was carried out; no code,
+configuration, migration or the SATCAT sample was changed. Statements
+are marked as in the document header; "[To verify]" marks PostgreSQL or
+SQLAlchemy behaviour that still has to be shown in this code base.
+
+##### 10.8.12.1 Locks and concurrency around storage
+
+**Locks per code path, in acquisition order** [Existing, from the code;
+lock modes of FK checks: see point 6]:
+
+| Path | Locks, in order | Held until |
+| --- | --- | --- |
+| P1 run creation, LL2 `run` (`importer.py:276-319`) | 1. L-source `FOR UPDATE` (`_lock_source`, `importer.py:741-755`); 2. plain reads (`_refuse_active_run`, `find_checkpoint`); 3. `INSERT import_runs` → KS-source (covered by its own L-source); 4. `start_import_run`: `_lock_import_run` on its own new row, `UPDATE` | commit (`importer.py:318`); on refusal the exception leaves the session block and the session closes, which rolls back and releases L-source |
+| P2 retry, LL2 `retry` (`importer.py:321-345`) | L-source; `_refuse_active_run`; `retry_import_run`: L-run `FOR UPDATE` on the **failed** run (`ingestion_service.py:393`); `INSERT` of the new attempt → KS-source and KS on the failed run (FK `fk_import_runs_retry_of_same_source`); `start_import_run` on the new row | commit |
+| P3 storage per row, `register_payload` (`ingestion_service.py:845-970`) | L-run (`FOR UPDATE` today, `FOR NO KEY UPDATE` after WP1); new record: `SAVEPOINT`, `INSERT external_records` → KS-source, `RELEASE`; new payload: `SAVEPOINT`, `INSERT external_record_payloads` → KS-record (composite FK) and KS-source, `RELEASE`; `INSERT external_record_observations` → KS-record, KS-run (own L-run is stronger), KS-payload, KS-source; `UPDATE external_records` (`first_seen_at`/`last_seen_at`, no key column) → implicit `FOR NO KEY UPDATE` on the record row; `UPDATE import_runs` (counters, heartbeat; no key column) | end of the caller's transaction (batch or page commit, or rollback) |
+| P4 rejected row, `register_failed_record` (`ingestion_service.py:505-526`); after WP2 plus the rejected-row insert (3.7) | L-run; `UPDATE import_runs`; [WP2] `INSERT external_catalog_rejected_records` → KS-run, KS-req (3.7 has no FK to the source) | as P3 |
+| P5 heartbeat (`heartbeat_import_run` + commit; after WP1 `commit_heartbeat`, 6.8) | L-run; `UPDATE import_runs` | its own short commit |
+| P6 completion and failure (`complete_import_run`, `fail_import_run`; SATCAT step 9 adds the outcome insert: KS-run, KS-req) | L-run; `UPDATE import_runs` | commit |
+| P7 `fail-stale` today (`ingestion_service.py:619-658`, `commands.py:296-308`) | one statement locks all candidates `FOR UPDATE SKIP LOCKED`, then `UPDATE` per run | one transaction |
+| P7′ `fail-stale` proposed (7.1) | L-scope `FOR UPDATE`; L-run `FOR NO KEY UPDATE SKIP LOCKED`; `UPDATE` request rows; `UPDATE import_runs`; no source lock in 3.5.3 | one transaction per run |
+| P8 source registration (`create_data_source`; after WP3 with its link, 4.6) | plain read of the key; `INSERT external_data_sources` (a **new** row); [WP3] link insert → KS on its own new source row, KS-scope; deferred trigger at commit reads only (4.2) | commit |
+| P9 register transactions (section 5) | plan: `INSERT` request → KS-run, KS-link, KS-req; gate and finalisation: L-scope, `UPDATE` request (L-req) | short, no HTTP inside |
+| P10 reads (admin API, `find_stale_import_runs`, status) | no row lock (MVCC snapshot) | — |
+
+No application code updates or deletes an `external_data_sources` row
+(search of `backend/app`, HEAD `44765a9`); the only `FOR UPDATE` on that
+row is `_lock_source`.
+
+**Lock matrix** (pairs of concurrent transactions; "same source" unless
+stated):
+
+| Pair | Shared row | Held mode → requested mode | Conflict? | Who waits | Deadlock cycle in existing paths? |
+| --- | --- | --- | --- | --- | --- |
+| P3/P4 holds, P1/P2 requests | source row | KS-source (P3, from its first FK check in the transaction) → `FOR UPDATE` | **yes** | P1/P2 waits until the storage transaction ends (up to one batch; strategy D: the whole storage phase), only to be refused afterwards (`_refuse_active_run`) | no: P1/P2 holds nothing while waiting |
+| P1/P2 holds, P3 requests | source row | `FOR UPDATE` → KS-source | **yes** | P3 waits for the rest of P1/P2 (reads and refusal; no HTTP), holding its L-run | no: P1/P2 never requests the running run's row (it refuses first; P2 locks only a *failed* run, after the refusal check) |
+| P3 holds, P7 requests | run row | L-run → `FOR UPDATE` / `FOR NO KEY UPDATE` with `SKIP LOCKED` | yes | nobody: P7 skips the run (`SKIP LOCKED`) | no |
+| P7 holds, P3/P5 requests | run row | `FOR UPDATE` / `FOR NO KEY UPDATE` → L-run | yes | P3/P5 waits until P7 commits, then finds the run `failed` and raises `ServiceConflictError` (existing test `test_registration_waiting_for_a_failing_run_is_refused`) | no: P7 never waits for the run |
+| P3 holds, P9 plan requests | run row | L-run → KS-run | today yes (`FOR UPDATE`), after WP1 no | today the plan would wait (the D16 hang); during SATCAT storage the importer itself plans no request | no |
+| P3 holds, P8 requests | — | P8 inserts a new source row; the existing source row is not locked | no | — | — |
+| P3 (source A) vs anything of source B | — | different source and run rows | no | — | — |
+| P3 vs P5, P6 of the same run | — | same session, sequential | — | — | — |
+| P3 vs a second P3 of the same source | record and payload rows, unique indexes | KS compatible; unique-key insert races resolved in savepoints | possible | excluded by "one active run per source", which is checked in code under L-source, not by a database constraint | not analysed further (excluded) |
+
+**Answers.**
+
+1. *Locks per path*: table above.
+2. *Order*: run creation takes **source → (failed run) → new run**;
+   storage takes **run → source (KS) → record → payload**. The orders
+   are opposite on the pair run/source, but run creation never locks the
+   row of the *running* run, and storage never requests `FOR UPDATE` on
+   the source, so no cycle forms. This relies on two invariants of the
+   existing code that the Space-Track importer must keep: (a) run
+   creation checks for an active run (`_refuse_active_run`) before it
+   locks any run row; (b) no path takes `FOR UPDATE` on the source after
+   it holds L-run. Neither invariant is enforced by the database.
+3. *Blocking and deadlock*: blocking yes (pairs above); a deadlock cycle
+   is not possible in the existing paths under invariants (a) and (b).
+   PostgreSQL would detect a deadlock and abort one transaction
+   (documented), but that is a detection, not a design guarantee.
+4. *Can storage wait for a run-creation attempt?* Yes. A storage
+   transaction waits when a run-creation or retry attempt for the same
+   source holds L-source at the moment the storage transaction first
+   checks a foreign key to the source; the wait lasts for the rest of
+   that attempt (database work only, short, but without a time bound
+   today). The reverse is the longer wait: the attempt waits for the
+   whole open storage transaction before it can even refuse. Who can
+   cause it: an operator or scheduler starting a second run or a retry
+   of the same source, for example a scheduled SATCAT delta while a
+   control import is storing (run creation, step 1 of 10.2, precedes
+   the gate).
+5. *Effect on heartbeat and stale detection*: a storage transaction
+   that waits on L-source makes segment G5 longer by that wait, and the
+   committed heartbeat ages meanwhile; `fail-stale` cannot fail the run
+   during the wait, because the waiting storage transaction holds L-run
+   (`SKIP LOCKED`), so there is no false recovery; the gap monitor of
+   6.10 may still report the gap. The waiting run-creation attempt does
+   not affect the storing run's heartbeat. With a lock timeout on run
+   creation (not listed in 6.11.2) the attempt would end with `55P03`
+   instead of the "active run" refusal; message and category are not
+   designed (Q9). With strategy D the attempt blocks for the whole
+   storage phase.
+6. *Documented facts versus behaviour to verify*:
+
+   | Statement | Status |
+   | --- | --- |
+   | The four row-lock modes and their conflict table; row locks held until the end of the transaction; `SKIP LOCKED` and `NOWAIT` semantics | documented (PostgreSQL manual, "Explicit Locking", row-level locks; `SELECT … FOR UPDATE`) |
+   | An `UPDATE` that changes no column of a unique index usable by a foreign key takes `FOR NO KEY UPDATE`; `DELETE` and key-changing updates take `FOR UPDATE` | documented (same chapter) |
+   | A lock acquired after a savepoint is released when the transaction rolls back to that savepoint | documented (same chapter) |
+   | `lock_timeout` applies per lock acquisition attempt; deadlocks are detected after `deadlock_timeout` and one transaction is aborted | documented (configuration and locking chapters) |
+   | Foreign-key checks on `INSERT` lock the referenced row `FOR KEY SHARE` | PostgreSQL implementation behaviour (referential-integrity triggers); **[To verify]** in this code base |
+   | A second `FOR KEY SHARE` on a row that the same transaction (or one of its released subtransactions) already locks does not wait | **[To verify]** |
+   | Whether a new `FOR KEY SHARE` request from another transaction queues behind a waiting `FOR UPDATE` request | **[To verify]**; relevant only for third sessions |
+   | Whether locks taken by different subtransactions on the same row create MultiXacts here | **[To verify]** (10.8.7) |
+   | `Session.close()` after an exception rolls back and releases L-source | SQLAlchemy documented behaviour; relied on by P1/P2 refusals |
+
+**Proposed PostgreSQL proofs** [Proposal; none written or run]: PG-L13:
+session A opens a storage transaction (one `register_payload`), session
+B runs LL2 `run` for the same source → B waits (`pg_stat_activity`,
+`wait_event_type = 'Lock'`) until A commits, then refuses with the
+active-run message; negative control with a different source (no
+wait). PG-L14: session B holds L-source in an open transaction, session
+A stores a row → A waits until B ends; no deadlock in either order;
+with `lock_timeout` set, the waiting side fails with `55P03`. They join
+the matrix of 6.6 and the WP1 proofs only if the owner accepts them.
+
+##### 10.8.12.2 Mixed SATCAT test data: which fields can change
+
+**Classification of the 24 `satcat` fields** (16.4; status marker per
+statement):
+
+| Class | Fields | Basis |
+| --- | --- | --- |
+| Record identity | `NORAD_CAT_ID` (canonical value = `external_id`, §4) | [approved] mapping |
+| Alias of the identity | `OBJECT_NUMBER` (nullable; must not be used as fallback identity) | [modeldef], 16.4; equality observed in all 71,702 rows [response] |
+| International designator and its parts | `INTLDES`, alias `OBJECT_ID`; `LAUNCH_YEAR`, `LAUNCH_NUM`, `LAUNCH_PIECE` | aliases observed equal [response]; that the three parts derive from `INTLDES` is inferred from the observed values, not documented |
+| Provenance / delivery metadata | `FILE` (upload file number, the documented delta key), `CURRENT` (vestigial flag, all `"Y"`) | [doc-auth], [modeldef], 16.4 |
+| Event dates (not change timestamps) | `LAUNCH`, `DECAY` | [modeldef]; `satcat` has **no** change timestamp |
+| Name | `SATNAME`, alias `OBJECT_NAME` | renaming after positive identification is documented as a kind of change of object names (FAQ, 16.7) [doc-auth] |
+| Descriptive and orbital values | `OBJECT_TYPE`, `COUNTRY`, `SITE`, `PERIOD`, `INCLINATION`, `APOGEE`, `PERIGEE`, `COMMENT`, `COMMENTCODE`, `RCSVALUE`, `RCS_SIZE` | [modeldef] only; **no documented change semantics** in the repository |
+
+The documentation in the repository states that records change ("the
+15% of records that have changed") and that `FILE` is the key for
+fetching them, but not which fields change, how often, or whether every
+change raises `FILE` (§6.1, [assumption]).
+
+**Answers.**
+
+1. *Is lowering `FILE` in the stored copy a semantically valid change?*
+   It is a valid **content difference** for the storage code (the
+   canonical hash differs, so a new payload is stored and the outcome is
+   `updated`). It is **not an established realistic change**: the
+   stored copy then says "the same row, identical except that it was
+   delivered in an earlier file". Whether Space-Track delivers unchanged
+   rows again under a new `FILE` is not documented (the 36,650 rows with
+   `FILE` 9552 in 16.11 are an observation without conclusion), and
+   `FILE` is provenance, precisely the kind of field a future
+   fingerprint might exclude; then the same test would measure the
+   fingerprint-equivalence path (`unchanged`) instead. Conclusion:
+   usable only as a labelled synthetic difference.
+2. *Fields suitable for a realistic changed-record test*: on the
+   evidence in the repository, **no semantically substantiated field
+   change can be established** apart from the *kind* "rename" (`SATNAME`
+   together with `OBJECT_NAME`, keeping the observed alias equality), and
+   for a rename neither frequency nor values are known, so its values
+   would be synthetic as well. No other change scenario is assumed here.
+   A realistic changed set requires a second genuine full response of a
+   later day (not available; obtaining one is an operator action within
+   the one-request-per-day rule, outside this plan).
+3. *Identity, provenance, timestamps, derived metadata*: table above.
+   Fields that must never be modified in a prepared copy: the identity
+   and its alias (a different `NORAD_CAT_ID` makes a different record,
+   not a changed one), and one side of an alias pair or a derived part
+   alone (that produces combinations never observed).
+4. *Preparing a mixed set without changing the sample*: the imported
+   array is always the byte-identical sample (size and SHA-256 checked
+   before and after each session, 10.8.3); differences exist only in the
+   **prepared stored state** inside the throwaway database, written
+   through the real service path in a preparing run; the modified
+   copies are produced in memory or in scratch files, never in the
+   original file.
+5. *Reproducible classification*: a manifest assigns every canonical
+   NORAD id to *new*, *unchanged* or *changed* by a deterministic
+   function of the id and a recorded seed (for example a SHA-256 of seed
+   and id compared with the class shares); the manifest is stored with
+   its SHA-256. After each run the per-record outcome (`created`,
+   `updated`, `unchanged`, from observations and payloads per record)
+   is reconciled with the manifest; any difference invalidates the
+   repetition.
+6. *Effects on fingerprints and payload deduplication*: payloads are
+   deduplicated per record by `(external_record_id, payload_hash)`, so
+   a modified copy never collides with another record. With the
+   proposed `satcat` fingerprint v1 (complete content, §4) the
+   equivalence check runs for every changed row (it is evaluated only
+   when no payload with the exact hash exists), computes two
+   fingerprints and never matches; the row gets a new payload (one
+   savepoint) and `updated` (no `source_updated_at`, later
+   `retrieved_at`, same trigger type). Any modification of a field that
+   the fingerprint includes exercises the same path at almost the same
+   payload size, so for the storage measurement the field choice
+   matters only through the fingerprint definition. If a preparing run
+   is completed with an outcome row (after WP2), it creates a validated
+   baseline of prepared data in the throwaway database: it must be
+   labelled, or the state is prepared without an outcome row; the
+   derived delta bookmark changes only if every row with the highest
+   `FILE` is modified.
+
+##### 10.8.12.3 Savepoints and error isolation
+
+**Existing service guarantees** [Existing, docstrings and code]: the
+caller owns the transaction (services only flush); identity creation is
+idempotent; a concurrent insert of the same record or payload is
+resolved inside a savepoint (`IntegrityError` → re-read); content is
+stored once per record and hash; the same content of a record observed
+again in the same run is a `DUPLICATE` and not counted. **Not
+guaranteed** (no docstring or test states it): that a failing call
+leaves no write behind. The two service savepoints exist for the
+unique-key race, not for error isolation. The LL2 importer adds its own
+savepoints per launch and per payload flight to isolate
+`ServiceValidationError` and `SubjectConflictError` per flight and per
+launch (`importer.py:593-633`).
+
+**Where `register_payload` can fail, relative to its writes** [Existing,
+code order; SQLAlchemy and PostgreSQL behaviour as noted]:
+
+| Failure | Raised | Writes of this call before it | Transaction afterwards |
+| --- | --- | --- | --- |
+| run missing / not running (`ServiceNotFoundError`, `ServiceConflictError`) | at or after the run lock | none (only the row lock) | usable |
+| `ServiceValidationError`: retrieval before start, undeclared entity type, unknown fingerprint version, payload not an object, non-finite number, NUL character, non-string key | after the run lock, before the first write | none | usable |
+| `SubjectConflictError` | before any write of this call (existing record), or after a rolled-back savepoint (race) | none persisted | usable |
+| `ServiceConflictError` from `_flush` (an `IntegrityError` on the observation insert or the final flush) | after the record and payload inserts (released savepoints) | record and payload rows of this call | **aborted** in PostgreSQL; the session must roll back (SQLAlchemy documented behaviour): the whole transaction is lost |
+| other database errors (connection loss, `55P03`, `57014`, `restrict_violation` from `import_runs_guard_update`) | anywhere | possibly some | **aborted** |
+| a Python exception between two writes (a bug, `MemoryError`) | possibly after the inserts | possibly record or payload without observation | not aborted in PostgreSQL, but holding a partial row |
+
+"Usable" here follows from the code order at HEAD `44765a9`; it is not
+a documented contract.
+
+**Approved SATCAT rules relevant to isolation** [Approved]: row-level
+rejections (missing, invalid or duplicate `NORAD_CAT_ID`, row not an
+object) are decided in step 6, **before** any write, and stored through
+the rejected-row path, not through `register_payload` (§6.1 A.5, A.7);
+field anomalies are warnings on a valid row; a run-level failure rolls
+back the current transaction and leaves earlier committed observations
+(decision 66); the outcome's counts equal what is registered as
+observations and rejected rows (§6.1 A.6).
+
+**Answers.**
+
+1. *Savepoints per path today*: new record 1, new payload 1, so 2 for a
+   new record with new content, 1 for a changed existing record, 0 for
+   an unchanged one and for `register_failed_record` (10.8.7).
+2. *Errors to isolate per record*: only the approved row-level
+   rejections, and they are isolated **before** storage, not by a
+   savepoint. **Gap**: a row that passes rules 1–8 but cannot be
+   canonicalised (a NUL character in a string, or `NaN`/`Infinity`,
+   which Python's decoder accepts by default) is covered by no approved
+   rule and by none of the rejection categories proposed in 3.7 (Q8).
+3. *Errors that must roll back the whole storage transaction*: every
+   database error (the transaction is aborted anyway), a run that is no
+   longer `running`, lock and budget timeouts (6.11.2), a
+   `SubjectConflictError` (impossible under the mapping subject =
+   identity, so an invariant violation) and every unexpected exception.
+   A valid row cannot silently disappear from a completing run, because
+   of the count equality of §6.1 A.6.
+4. *Is a separate savepoint per SATCAT row necessary?* Not for any
+   approved rule: all approved row-level isolation happens before
+   storage. It becomes necessary only if a new rule says that a
+   storage-time failure of a valid row is isolated and the batch
+   continues (category, counting and outcome effect would all have to
+   be decided), or if the importer is meant to catch unexpected
+   exceptions per row and continue. Both are implementation or design
+   choices, not decided.
+5. *Can `register_payload` be used safely without an extra savepoint?*
+   Yes, if the caller treats **every** exception from it as fatal for
+   the transaction (rollback, then the failure path), or accepts as
+   non-fatal only the pre-write errors of the table above and either
+   relies on the code order (then that order must become a stated and
+   tested property of the service) or prevents those errors by step 6.
+   Under these conditions no partial row can be committed: an aborted
+   transaction cannot commit, and a Python exception leads to a
+   rollback.
+6. *Consequences of the savepoint strategies* (none chosen):
+
+   | | S0: no importer savepoint, every exception fatal for the batch | S1: one savepoint per row (as LL2 per launch) | S2: S0, plus pre-write errors prevented or explicitly classified in step 6 |
+   | --- | --- | --- | --- |
+   | Error isolation | none at storage; batch rollback, run failed (decision 66) | row atomicity; continuing the batch needs a new rule (Q8) | as S0; fewer storage-time failures |
+   | Subtransactions | 2 / 1 / 0 per row (scenarios A / changed / B) | +1 per row in every scenario; scenario B goes from 0 to one id per row, so the 64-id cache overflows after 64 rows of a control import | as S0 |
+   | Transaction duration | baseline | +2 statements per row (`SAVEPOINT`, `RELEASE`) and the subtransaction bookkeeping; size **[To measure]** | as S0, plus validation work in step 6 (outside the transaction) |
+   | Database load | baseline | more subtransaction ids per commit, possibly more `pg_subtrans` and MultiXact activity under concurrent reads **[To measure]** | as S0 |
+   | Partially stored observations | only whole batches (approved semantics) | if rows were skipped and the batch committed, a batch would hold an incomplete set; the run could then not complete with a baseline without a new rule | only whole batches |
+
+##### 10.8.12.4 Measurement environment: WSL2 or production-like
+
+**The current development host** [Existing, read-only inspection on
+2026-12-22, no container or database action]: WSL2, kernel
+`6.18.58.1-microsoft-standard-WSL2`; 12 logical CPUs (AMD Ryzen 5 2600,
+6 cores with SMT); 7.7 GiB memory for the WSL2 virtual machine, about
+5 GiB of it page cache at inspection time; root file system ext4 on the
+WSL2 virtual disk; the Windows drive `C:` mounted through 9p at
+`/mnt/c`, 99 % full (about 9.7 GB free), and the SATCAT sample lies on
+it; Python 3.12.3. Not checked, because it would need a container
+action: whether Docker runs inside WSL2 or as Docker Desktop, where its
+data lives, and whether the image is present.
+
+| Aspect | WSL2 development host | Production-like Linux environment |
+| --- | --- | --- |
+| PostgreSQL version and configuration | the image of `docker-compose.yml` (PostgreSQL 16) with image defaults; can match a planned configuration, but none is documented | PostgreSQL 16 with the configuration planned for production (Q10) |
+| Storage and commit behaviour | virtual disk on the Windows host; whether flushes from the VM reach stable storage, and how fast, depends on Hyper-V and host caching, not verified; Docker storage may add a layer; `C:` almost full | the storage class of production with verified flush behaviour; commit cost representative |
+| CPU and memory | shared with Windows and its background load, dynamic frequency, SMT; 7.7 GiB for the VM, shared by PostgreSQL, harness and page cache | dedicated or known-shared resources of the production size |
+| Container and virtualisation | Hyper-V VM, possibly a second Docker VM, port forwarding | as production (bare metal, VM or container, as deployed) |
+| Network and round trips | loopback inside the VM, or a forwarded port: round trips smaller than or different from production; client placement in production unknown | client and server placed as in production |
+| Cache behaviour | page cache inside the VM can be dropped as root, but the host may cache the virtual disk too: "cold" is not fully cold | cold and warm states controllable as documented |
+| Reproducibility | noisy (host activity, power management); repeatable within a session at best | repeatable with a dedicated machine |
+
+**What each environment can support.**
+
+* *WSL2, can support*: correctness of scenario D; logical quantities
+  that do not depend on speed: statements per row, savepoints and
+  subtransaction ids per transaction, MultiXact occurrence, rows and
+  index growth, WAL bytes per row (with the same `full_page_writes` and
+  checkpoint state), row versions on the run row; Python memory of
+  decoding and validation; trends within one environment (per-row cost
+  versus position in the batch, relative order of strategies and batch
+  sizes, ratio between scenarios, overhead of a per-row savepoint) as
+  **indicative** results.
+* *WSL2, cannot support*: absolute durations to compare with `W` or
+  `T_store`; commit cost; heartbeat-gap compliance in production;
+  capacity statements; any value for O-19/O-32g that depends on time.
+* *Production-like, can support*: the capacity conclusions above,
+  provided its configuration and placement are recorded and match the
+  production description.
+
+**Proposed phasing** [Proposal]:
+
+| Phase | Where | Content | Status of results |
+| --- | --- | --- | --- |
+| 0 | — | prerequisites: thresholds of 10.8.9 (Q5), description of the production environment (Q10), WP1, adapter spec (Q2), choices Q6–Q8 | decisions, no measurement |
+| 1 | WSL2 | logical and correctness measurements (scenario D; counts, ids, WAL bytes, growth, memory) | valid as logical facts |
+| 2 | WSL2 | coarse timing grid of 10.8.8 to locate trends and to discard strategies that fail on logical grounds | **indicative only** |
+| 3 | production-like Linux | full grid with repetitions for the remaining strategies, cold and warm | **definitive** for capacity, for that environment |
+| 4 | — | assessment against 10.8.9 by the owner; O-19 and O-32g decided only then | decision |
+
+Without a production description (Q10), phase 3 cannot be defined, and
+O-19 and O-32g cannot be closed on capacity grounds unless the owner
+explicitly declares another environment representative. Practical
+points for phases 1 and 2: copy the sample from `/mnt/c` (9p) into the
+Linux file system before a session (reading only; the original is not
+changed), and check the free space of the drive that holds the Docker
+data before creating any volume.
 
 ---
 
@@ -3881,7 +4251,7 @@ the decision does not replace it.
 | O-16 | LL2 request types in reconciliation | **Decided**: types by HTTP operation; scope pass `launch_window_list`; no reconciliation type (9.3) | D22, decision 84 | — (LL2-18) | no |
 | O-17 | `records_received` for LL2 | Implementation detail: NULL (design doc 7.1: "when available") | D15 | — | no |
 | O-18 | LL2 account identities | Outside 3.5.3; provisional scopes stay | D17, decision 48 | — | not for 3.5.3 |
-| O-19 | SATCAT storage batch size | **To decide**: no approved value; the earlier "1,000 rows per commit" was never a decision and is withdrawn; same question as O-32g; findings and options in 10.7; measurement plan (proposal, not run) in 10.8; stays open until the results of 10.8.10 exist and the owner has assessed them | D1, decision 66 (partial storage), D25 (gap bound) | — (measurements, 10.8) | **yes** |
+| O-19 | SATCAT storage batch size | **To decide**: no approved value; the earlier "1,000 rows per commit" was never a decision and is withdrawn; same question as O-32g; findings and options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations (locks, test data, savepoints, environment) in 10.8.12 with open questions Q1–Q10 (10.8.11); stays open until the results of 10.8.10 exist and the owner has assessed them | D1, decision 66 (partial storage), D25 (gap bound) | — (measurements, 10.8); PG-L13, PG-L14 proposed (10.8.12.1) | **yes** |
 | O-20 | `not_validated` outcome requires a failed run | **Covered**: outcome cases 1–3 end `failed` | decision 23, design doc 6.1 A.5 | PG-S3 | no |
 | O-21 | SQLSTATEs of trigger errors | Implementation detail | — | PG-T2, PG-R1 | no |
 | O-22 | Dedicated register session per run | **Covered** by separate register transactions; the second session is an implementation detail | D2, design doc 7.1 step 2 | PG-L3 | no |
@@ -3901,7 +4271,7 @@ the decision does not replace it.
 | O-32d | Lock timeout `L` and where it applies | **To decide**: proposal 10 s, per acquisition, in register, recovery, unblock and importer transactions (6.11.2) | D25, decision 94 | PG-G1, PG-G2, PG-G10, PG-G12 | **yes** |
 | O-32e | Effect of a lock timeout | **To decide** (new failure cause): run `database_error` with `account_scope_lock_timeout` / `import_run_lock_timeout`, no HTTP; alternative: retry the gate transaction for the same row (6.11.2) | D25, decision 94 | PG-G1, PG-G3, PG-G4 | **yes** |
 | O-32f | Time bound of database phases | **To decide** (new failure cause): client-side transaction budget `W` (≤ 162 s with the defaults); alternatives fixed `statement_timeout`, no hard bound; commit boundaries unchanged (6.11.3) | D25 | PG-G9, PG-G11 | **yes** |
-| O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7; measurement plan (proposal, not run) in 10.8; stays open until the results of 10.8.10 exist and the owner has assessed them | D25 | PG-G5, PG-G6 (independent of the value); measurements of 10.8 | **yes** |
+| O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations in 10.8.12; stays open until the results of 10.8.10 exist and the owner has assessed them | D25 | PG-G5, PG-G6 (independent of the value); measurements of 10.8 | **yes** |
 | O-32h | Python work that cannot be interrupted (JSON decoding, per-row validation) | **To decide**: accept with declared allowance and monitor, or refuse until bounded (body-size limit, streaming parser) (6.11.4, 6.11.5) | D25, decision 93 | U-G1, PG-G11 | **yes** |
 | O-33 | Throttle request when the own run has ended | **Decided**: always `LL2ImportRunNotRunningError`, never D14 (9.5) | D24, decision 87 | — (LL2-15, LL2-15b) | no |
 | O-34 | Race between the active-administrator check and the unblock event | **Decided**: one transaction, scope lock then `FOR SHARE` on the user row (8.3) | D24, decision 88 | **PG-A13 … PG-A17** | no |
@@ -3991,3 +4361,4 @@ SQLAlchemy and Alembic are present).
 | 2026-12-22 | O-32 worked out after the approved direction D25 (design document 17.15, decisions 92–94): new section 6.11 with the HTTP timeouts and a total header deadline (mechanism, value, expiry classification without retry-rule change), the bounded account-scope-lock wait (holders, lock order, per-acquisition `lock_timeout`, `55P03` versus `57014` versus other database errors, fail-closed effects), the inventory of LL2 and SATCAT database phases with new heartbeat points at safe boundaries and unchanged commit semantics, the transaction budget, the recomputed gap (`B_bounded = 4W + 250 s` with the proposed values, `W ≤ 162 s`), the refined start-up acceptance and tests HT-1 … HT-5, PG-G1 … PG-G12, U-G1; 9.4 classification row for the deadline; section 13: O-32 direction decided, O-32a … O-32h open; section 14 and 15 updated. |
 | 2026-12-22 | SATCAT batch processing investigated (read-only): new section 10.7 with the existing storage path and its statements per row, the approved constraints, the open proposals, the unknowns, whether a fixed batch size is necessary, options A–F and risks; O-19 and O-32g marked undecided and recognised as one question; the earlier figures 1,000 rows per commit (O-19) and 100 rows per batch (O-32g) withdrawn as values; 6.11.3, 6.11.6, 10.2 steps 7 and 8 adjusted. No other design choice changed. |
 | 2026-12-22 | Measurement plan for SATCAT storage and batching (read-only investigation at HEAD `3444cce`, nothing measured): new section 10.8 with the existing storage route and its transactions (facts F-M1 … F-M16, approved rules, assumptions A-M1 … A-M8), a disposable PostgreSQL 16 measurement environment, availability of the 71,702-row sample (outside the repository, SHA-256 recorded) and what is missing (SATCAT adapter, WP1, WP2, budget mechanism), scenarios A–D, comparison of batch strategies A–D, which parts of a storage transaction can be bounded (no gap bound calculated), savepoints and subtransaction-cache overflow, measurement protocol, decision criteria and the results needed before O-19 and O-32g can be closed. All values and configurations are proposals; no batch size or time limit chosen; O-19 and O-32g stay open. References in 10.7, 6.11.3, 6.11.6 and section 13 updated. |
+| 2026-12-22 | Pre-investigations before the SATCAT benchmarks (read-only, HEAD `44765a9`; nothing run, no database, container or API action): new section 10.8.12 with (1) locks per code path, a lock matrix and the finding that a storage transaction and a run-creation attempt of the same source wait for each other through KS-source/L-source without a deadlock cycle in the existing paths, documented versus to-verify PostgreSQL behaviour, proposed proofs PG-L13/PG-L14 (not added to the test plan); (2) classification of the 24 `satcat` fields and the assessment that lowering `FILE` is only a synthetic content difference, no realistic change scenario being established from the repository; (3) where `register_payload` can fail relative to its writes, which errors need isolation, the gap of valid rows that cannot be canonicalised, and savepoint strategies S0–S2 without a choice; (4) WSL2 versus a production-like environment with a phased approach. 6.1 lock inventory, 6.2 and 6.3 point 9 completed with the existing KS-source, KS-record and KS-payload locks of the ingestion inserts (facts of the code, no decision changed); 10.8.1, 10.8.3, 10.8.7, 10.8.8, 10.8.10 and 10.8.11 (now Q1–Q10) updated; section 13 rows O-19 and O-32g updated. No batch size, time limit or savepoint strategy chosen; O-19 and O-32g stay open. |

@@ -72,6 +72,9 @@ headers, a bounded wait for the account-scope lock and bounded database
 phases with heartbeats at safe boundaries; values and mechanisms are
 still open. Section 17.16 (2026-12-22) records a proposed measurement
 plan for SATCAT storage batching (O-19, O-32g); it decides nothing.
+Section 17.17 records the pre-investigations for that plan (locks,
+test data, savepoints, measurement environment); it decides nothing
+either.
 Everything in this
 document is design: no code, schema, migration, configuration or test
 has been changed for it.
@@ -3995,3 +3998,31 @@ time limit chosen; they stay open until the measurements of the
 implementation design 10.8.10 have been run and assessed by the owner);
 O-32a … O-32f and O-32h; the open questions listed in the
 implementation design 10.8.11.
+
+### 17.17 Pre-investigations for the SATCAT measurement plan (O-19, O-32g; no decision, 2026-12-22)
+
+**No decision.** Four technical questions of the measurement plan
+(implementation design 10.8.11) were investigated read-only at HEAD
+`44765a9` (code identical to `3444cce`); the findings are in the implementation design, section
+10.8.12. No test, measurement, benchmark, database, container or API
+action was carried out; no code, configuration, migration or the SATCAT
+sample was changed. No decision number is assigned; numbering stays at
+94.
+
+| Question | What follows from the existing code and documents | Not proven | Needs explicit approval |
+| --- | --- | --- | --- |
+| Locks between storage and run creation | Record, payload and observation inserts take `FOR KEY SHARE` on the source row through their foreign keys; run creation and retry take `FOR UPDATE` on it (`_lock_source`). A storage transaction and a run-creation attempt of the same source therefore wait for each other; no deadlock cycle exists in the existing paths, because run creation refuses an active run before locking any run row, and no path takes `FOR UPDATE` on the source after the run lock. `fail-stale` skips a run whose storage transaction is open (`SKIP LOCKED`), also while it waits. The lock inventory of the implementation design (6.1–6.3) is completed with these existing locks | the PostgreSQL behaviour of foreign-key locks, of re-locking within one transaction and its subtransactions, and of lock queueing (proofs PG-L13 and PG-L14 proposed, not added to the test plan) | a lock timeout or `NOWAIT` for run creation and the resulting message (implementation design Q9); acceptance of PG-L13/PG-L14 |
+| Changed records for the mixed scenario | the documentation says that records change and that `FILE` is the delta key, but not which fields change; only renaming is documented as a kind of change of object names (16.7). Lowering `FILE` in a prepared copy is a valid content difference for the storage code, but **no realistic change scenario can be established** from the repository; a realistic set needs a second genuine full response | which fields change, how often, and whether every change raises `FILE` (§6.1, [assumption]) | which modification is used for the changed class, and its labelling (Q6) |
+| Savepoints and error isolation | the two service savepoints only resolve concurrent-insert races; approved row-level rejections happen before any write (§6.1 A.5, A.7); `register_payload` writes nothing before its validation errors, by code order only; database errors abort the whole transaction. A per-row savepoint is not required by any approved rule | that pre-write failures leave no write (not a documented service guarantee); the cost of extra subtransactions | the savepoint strategy (Q7); how a valid row that cannot be stored is handled, for example a NUL character or a non-finite number (Q8), which would otherwise mean changing the approved rejection categories |
+| Measurement environment | the WSL2 development host can support correctness and logical results and indicative timings, not capacity conclusions; a phased approach is proposed, with capacity results only from a production-like environment | — | the phasing, and a description of the production environment, which is not documented (Q10) |
+
+**Unchanged:** every approved decision, including §6.1 A (validation
+before any write, rejection categories, outcome counts), decision 66,
+D9, D11, decisions 59, 61 and 70 (run-lock mode, lock order, `fail-stale`
+locks), decisions 79, 89 and 91–94, and the commit boundaries of the
+importer. The additions to the lock inventory describe existing code;
+they change no approved lock order. The service still does not commit.
+
+**Still open after this step:** O-19 and O-32g (no batch size, time
+limit or savepoint strategy chosen); the questions Q2 and Q5–Q10 of the
+implementation design 10.8.11; O-32a … O-32f and O-32h.
