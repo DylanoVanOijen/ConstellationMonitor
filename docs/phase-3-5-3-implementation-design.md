@@ -16,7 +16,9 @@ database phases, section 6.11), and after the read-only investigation
 of SATCAT batching with a proposed measurement plan and its
 pre-investigations (sections 10.7, 10.8 and 10.8.12, O-19 and O-32g
 still open), and after ordering the remaining open points by decision
-moment (section 13.1, no decision); see the change history in section 16. **No PostgreSQL test
+moment (section 13.1, no decision), and after a refined pilot proposal
+(section 10.8.13: storage options, isolation, teardown, row categories;
+not approved, nothing run); see the change history in section 16. **No PostgreSQL test
 mentioned in this document has been run.**
 
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
@@ -3186,6 +3188,8 @@ measurement session and removed afterwards:
 | Observer | a separate read-only connection that samples statistics (10.8.8); it never writes |
 | Teardown | stop the container (removes it and its anonymous volume), verify with `docker ps -a` and `docker volume ls` that nothing with the session's name or label remains, delete the scratch export and the scratch copy of the sample; keep only the result files |
 
+*Refined by 10.8.13 (2026-12-22):* storage location (options O1, O2a, O2b), network isolation without any published port (Unix socket, `--network none`), labelled named volumes instead of anonymous ones so that teardown can be verified, and integrity checks of the protected resources. Where they differ, 10.8.13 is the current proposal.
+
 What has to be approved before the plan can run (not done here): using
 Docker on the measuring machine, and fetching the image if it is not
 already present locally (a network action, but no Space-Track or LL2
@@ -3571,7 +3575,7 @@ longer separate questions (13.1.5).
 | Q8 | How is a validated row handled that cannot be stored, e.g. a NUL character or a non-finite number that rules 1–8 do not catch (10.8.12.3)? | **new**; no approved rule covers it; extending the rejection categories would change the approved rule set and the proposed CHECK list of 3.7 | B7; C6 |
 | Q9 | Does run creation (L-source) get a lock timeout or `NOWAIT`, and which message and category does a timeout produce instead of the "active run" refusal (10.8.12.1)? | **new**; 6.11.2 does not list run creation | B5 |
 | Q10 | Description of the target production environment (host, storage, PostgreSQL configuration, client placement) | **new** (10.8.12.4); missing in the repository | B9 |
-| Q11 | Definition of the `satcat` fingerprint v1: the design document (§4) proposes "the complete content", which was never approved; whether provenance such as `FILE` belongs in it decides what a `FILE`-only difference means (Q6) | **new** (13.1, 2026-12-22); open; a final decision needs group C evidence (C1, C2) | A4 (provisional); C1, C2 |
+| Q11 | Definition of the `satcat` fingerprint v1: the design document (§4) proposes "the complete content", which was never approved; whether provenance such as `FILE` belongs in it decides what a `FILE`-only difference means (Q6) | **new** (13.1, 2026-12-22); open until enough real data exists (C1, C2); synthetic changes do not settle it | A4 (provisional); C1, C2 |
 
 #### 10.8.12 Pre-investigations before the benchmarks (read-only, 2026-12-22) [Existing analysis unless marked]
 
@@ -3818,7 +3822,12 @@ observations and rejected rows (§6.1 A.6).
    `SubjectConflictError` (impossible under the mapping subject =
    identity, so an invariant violation) and every unexpected exception.
    A valid row cannot silently disappear from a completing run, because
-   of the count equality of §6.1 A.6.
+   of the count equality of §6.1 A.6. For database errors the rollback
+   follows from PostgreSQL (the transaction is aborted) unless a
+   savepoint isolates the row; that the whole batch is rolled back in
+   every case, and that no partial storage within a failed batch is
+   accepted, is a **Proposal, not approved** (working hypothesis of
+   13.1.2).
 4. *Is a separate savepoint per SATCAT row necessary?* Not for any
    approved rule: all approved row-level isolation happens before
    storage. It becomes necessary only if a new rule says that a
@@ -3857,7 +3866,9 @@ WSL2 virtual disk; the Windows drive `C:` mounted through 9p at
 `/mnt/c`, 99 % full (about 9.7 GB free), and the SATCAT sample lies on
 it; Python 3.12.3. Not checked, because it would need a container
 action: whether Docker runs inside WSL2 or as Docker Desktop, where its
-data lives, and whether the image is present.
+data lives, and whether the image is present. *Established later by
+read-only inspection (10.8.13.1):* Docker Desktop, with its data disk
+on `C:`; the image is present locally.
 
 | Aspect | WSL2 development host | Production-like Linux environment |
 | --- | --- | --- |
@@ -3903,7 +3914,338 @@ explicitly declares another environment representative. Practical
 points for phases 1 and 2: copy the sample from `/mnt/c` (9p) into the
 Linux file system before a session (reading only; the original is not
 changed), and check the free space of the drive that holds the Docker
-data before creating any volume.
+data before creating any volume. *Correction (10.8.13.1):* the WSL2
+Linux file system is itself a virtual disk stored on `C:`, so copying
+into it does not move data off `C:`.
+
+#### 10.8.13 Pilot proposal: storage location, isolation, teardown [Proposal, 2026-12-22; nothing run; not approved]
+
+**Status.** This is a proposal for the pilot of 13.1 (phases 1 and 2 of
+10.8.12.4). Nothing in it is run before the owner explicitly approves
+the pilot (A1, A2). A pilot approval is not an implementation approval
+(13.1): it gives no permission for WP1 or phase 3.5.3. No batch size,
+transaction time limit, savepoint strategy or heartbeat bound is
+chosen. O-19 = O-32g and every other open point stay open. The proposal
+refines 10.8.2; where the two differ, this subsection is the current
+proposal. It is based on a read-only inventory at HEAD `13f8e36`. The
+working tree held uncommitted changes to the two design documents only.
+No container, distribution, database or connection was created, no
+setting was changed, and no `.env` file or credential was read.
+
+##### 10.8.13.1 Inventory of the development host [Existing, read-only, 2026-12-22]
+
+| Item | Finding |
+| --- | --- |
+| WSL | WSL 3.0.5.0, kernel 6.18.58.1, Windows 10.0.19045. Two distributions: `Ubuntu-24.04` (default, running) and `docker-desktop` (running). No `.wslconfig`, so default NAT networking and default limits apply. `systemd=true` in Ubuntu's `wsl.conf`. All WSL2 distributions run in one utility VM and share its 12 logical CPUs, 7.7 GiB memory and 2 GiB swap. |
+| Docker | Docker Desktop 29.10.1 (engine name `docker-desktop`, engine ID `991abaf2-…`, containerd snapshotter, data root `/var/lib/docker` inside Docker Desktop's own disk). WSL integration: `EnableIntegrationWithDefaultWslDistro: true` and no other distribution listed. Only the key names and these values were read from `settings-store.json`. |
+| Physical storage | Ubuntu's `ext4.vhdx` (12.9 GB) and Docker Desktop's `docker_data.vhdx` (4.0 GB) are both on `C:`. `C:` is an NTFS volume on a SATA SSD with 9.9 GB free (99 % full). The 946 GB that `/` reports inside WSL2 is the virtual size, **not** physical space. A2 option (a), "the WSL2 Linux file system", therefore does not keep data off `C:`. `E:` is an NTFS volume on disk 1, a **SATA HDD**, with 155.2 GB free. `F:` and `G:` each have 38 GB free. |
+| Protected resources | Container `constellation-monitor-db`: Id `39005d2a6b8c…`, image `sha256:44126d87…`, created 2026-12-09, running and healthy, 0 restarts, published on `0.0.0.0:5432` and `[::]:5432`, health check `pg_isready` every 10 s. Volume `constellation_monitor_postgres_data`: created 2026-12-09, compose labels. Networks: `bridge`, `host`, `none`, `constellation_monitor_default`. |
+| Image | `postgis/postgis@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5` (PostgreSQL 16.4-1.pgdg110+2, PostGIS 3.4.3+dfsg-2.pgdg110+1), present locally in Docker Desktop. |
+| Network | `Ubuntu-24.04` has only `lo` and `eth0` (172.22.175.18/20), with the default route via 172.22.160.1. No Docker bridge exists in its namespace. `/mnt/wsl` is shared between distributions and holds Docker Desktop's `shared-sockets` and `cli-tools`. |
+| Code and sample | `backend/requirements.txt` pins versions without hashes. The only extension the migrations create is `btree_gist`. The sample is unchanged (size and SHA-256 as in 10.8.3). |
+
+##### 10.8.13.2 Storage options [Proposal; owner choice under A2]
+
+| Option | Content | For | Against |
+| --- | --- | --- | --- |
+| O1 | Docker Desktop with the local image; space freed on `C:` beforehand | little preparation; same engine and image as `docker-compose.yml` | `C:` is below the threshold of 10.8.13.5. Growth of `docker_data.vhdx` stays after teardown until the disk is compacted, which touches the development environment. Teardown cannot be proven complete in terms of space. |
+| O2a | A separate WSL distribution on `E:` with **native** PostgreSQL 16 | no Docker inside the pilot | the package version differs from 16.4 and the image configuration; not the documented server setup |
+| **O2b** | A separate WSL distribution on `E:` with **Docker Engine** inside it and PostgreSQL 16 in a container from the recorded digest | everything on `E:`; same image digest as the development setup; removable as a whole (`wsl --unregister`); Docker Desktop untouched | downloads during preparation (WSL root file system, Docker Engine packages, image, Python packages; none from Space-Track or LL2); see the uncertainties in 10.8.13.3 |
+| O3 | Move Docker Desktop's disk location to `E:` | — | changes the development environment and moves the development database; **not recommended** |
+
+O2b is the variant investigated as the preferred one. If it proves
+infeasible, that is recorded as an open point; O2a is **not** chosen
+automatically. Under O2, `E:` is an HDD. Commit and flush costs there
+differ from the SSD `C:` and from any production storage, so phase 2
+timings on `E:` are even less representative. They stay indicative
+(A7), and the storage type is recorded with every run.
+
+##### 10.8.13.3 O2b: Docker Engine in a separate WSL distribution
+
+**Set-up** (illustrative; `<ID>` is a fresh UUID per pilot; nothing has
+been done):
+
+1. Use the directory `E:\satcat-pilot\<ID>\` for the distribution
+   disk, downloads and results. Download an official Ubuntu WSL root
+   file system there and record its checksum.
+2. Run `wsl --import satcat-pilot-<ID> E:\satcat-pilot\<ID>\distro
+   <rootfs> --version 2`. The distribution is never made the default.
+   Docker Desktop's integration is not enabled for it, and no Docker
+   Desktop setting is changed.
+3. Configure `/etc/wsl.conf` of the pilot distribution in two stages:
+   * *preparation*: `systemd=true`, automount on, so the sample and the
+     code export can be copied in;
+   * *measurement*: additionally `[interop] enabled=false`,
+     `appendWindowsPath=false` and `[automount] enabled=false`,
+     activated by `wsl --terminate` and a restart. No Windows executable
+     (such as `docker.exe`, `wsl.exe` or `powershell.exe`) and no
+     Windows drive is reachable from inside the distribution then.
+4. Install Docker Engine from a recorded package source, with recorded
+   versions. Use this `daemon.json`:
+   `{"hosts": ["unix:///var/run/docker.sock"], "bridge": "none",
+   "iptables": false, "ip6tables": false}`. That means no TCP socket, no
+   default bridge and no firewall rules created by the pilot engine
+   (see 10.8.13.4 for why).
+5. Pull the image in the pilot engine **by digest**:
+   `docker pull postgis/postgis@sha256:44126d87…`. The engine verifies
+   the content against the digest. Alternative: `docker save` from
+   Docker Desktop (a read-only use of it) into `E:`, then `docker load`,
+   then compare as below.
+6. Build the harness image from the code export and a Python 3.12 base
+   image pinned by digest, with the versions of `requirements.txt`.
+   Because that file has no hashes, record the hashes of the installed
+   distributions.
+
+All downloads happen in preparation; none happen during measurements.
+
+**Evidence for each required property.** If a check fails, the pilot
+stops before the next step.
+
+| Property | Evidence |
+| --- | --- |
+| Docker Engine runs only inside the pilot distribution | Inside the distribution: `docker info` shows engine name = the pilot host name, operating system = Ubuntu, and an engine ID that differs from Docker Desktop's `991abaf2-…`. `docker context ls` shows only `default` → `unix:///var/run/docker.sock`. `DOCKER_HOST` and `DOCKER_CONTEXT` are unset. `command -v docker` resolves to the package binary (`dpkg -S`), not to `/mnt/wsl/docker-desktop/cli-tools`. The socket belongs to the `dockerd` of the distribution's systemd. From `Ubuntu-24.04`, Docker Desktop shows none of the pilot's containers, volumes, networks or images. |
+| Docker data and volumes are on `E:` | The read-only registry query `reg.exe query HKCU\Software\Microsoft\Windows\CurrentVersion\Lxss /s /v BasePath` shows the pilot distribution under `E:\satcat-pilot\<ID>\distro`, and its `ext4.vhdx` exists there. `docker info` reports `/var/lib/docker`, and `findmnt -T /var/lib/docker` shows the distribution's root device with no other mount. Volume mount points lie under it. Sizes are recorded before and after the image pull and every run: the pilot `ext4.vhdx` on `E:` grows; the two `.vhdx` files on `C:` and the free space of `C:` do not change because of the pilot. Changes from ordinary development use are recorded, not interpreted on their own. |
+| Docker Desktop is neither used nor changed | Hash of `settings-store.json` before and after, plus Docker Desktop's engine ID and version; `docker-desktop` in `wsl -l -v` not stopped or restarted by the pilot. From `Ubuntu-24.04`, only read-only listings are made against Docker Desktop. Inside the pilot, no Docker Desktop binary or socket is used (interop off, engine ID check). |
+| Existing resources and the development database are untouched | 10.8.13.6 |
+| The image matches the recorded digest exactly | `RepoDigests` contains `postgis/postgis@sha256:44126d87…5fa5`. `PG_VERSION` and `POSTGIS_VERSION` in the image are equal to the inventory. The container's `Config.Image` is the digest reference, not a tag. `SELECT version()` reports 16.4. The record states whether the image ID is the index digest (containerd image store) or the config digest (classic store). |
+
+**Feasibility** [Assessment from documentation and the read-only
+inventory]: O2b appears feasible, for four reasons:
+
+* the installed WSL version supports `wsl --import`, WSL2 and systemd;
+* `E:` is NTFS with ample space;
+* Docker Desktop integrates only with the default distribution;
+* the current distribution has no Docker bridge that a second engine
+  would collide with.
+
+**Not provable without running it** [To verify during preparation]:
+
+* that `dockerd` starts with `bridge: none` and `iptables: false` under
+  this WSL version and kernel;
+* that a newly imported distribution is not integrated by Docker
+  Desktop automatically (checked by the absence of Docker Desktop's CLI
+  and of `/mnt/wsl/docker-desktop-bind-mounts` entries for it);
+* that WSL2 distributions share one network namespace [Assumption];
+* whether `/mnt/wsl`, which is shared, can be unmounted inside the
+  pilot distribution's mount namespace;
+* whether Docker Hub still serves the digest. If it does not, the
+  `docker save`/`docker load` route applies.
+
+A failure of any of these is recorded as an open point.
+
+##### 10.8.13.4 Isolation in three separate layers [Proposal]
+
+**(a) Network isolation, enforced by the kernel and Docker, not by
+Python.**
+
+* *Containers.* The pilot database container and the harness container
+  both run with `--network none`. Each has only a loopback interface in
+  its own network namespace, and there is no route. PostgreSQL runs with
+  `listen_addresses = ''`, so it has no TCP listener at all. The harness
+  connects through the Unix socket on a labelled named volume
+  `satcat-pilot-<ID>-sock`, mounted in both containers. That socket is
+  the **only** connection that exists.
+* *Pilot engine.* With `bridge: none` and no firewall management, no
+  container can join another network. `--network host`, published
+  ports, privileged mode, host bind mounts and a mounted Docker socket
+  are forbidden, and each is checked before every run.
+* *Pilot distribution.* During measurement, interop and automount are
+  off (10.8.13.3, step 3).
+* *No firewall rules in the distribution.* WSL2 distributions are
+  assumed to share one network namespace. A firewall rule set in the
+  pilot distribution would then also apply to `Ubuntu-24.04` and the
+  development work. So isolation is placed at container level and the
+  shared namespace is not changed.
+* *Checks before every run* (stop on failure):
+  * `docker inspect` of both containers shows `NetworkMode = none`, no
+    `PortBindings`, only the pilot volumes as mounts, not privileged,
+    and capabilities dropped for the harness;
+  * `SHOW listen_addresses` returns an empty string;
+  * inside the harness container, `/sys/class/net` holds only `lo` and
+    `/proc/net/route` has no entry;
+  * one negative probe: a TCP connect to `192.0.2.1:9` (TEST-NET-1, a
+    documentation address with no real host) must fail at once with
+    "network unreachable". No probe goes to a real address, and none
+    ever goes to port 5432.
+* *Outbound traffic during measurements.* The containers cannot send
+  any. The pilot engine makes no network call during measurements
+  because no image is pulled: the pilot engine's `docker events` shows
+  no `pull`.
+* *Limit.* Absence of traffic at the level of the whole VM is not
+  proven without a packet capture.
+
+**(b) Database identity, before every DDL action and every storage
+transaction.**
+
+* *Markers recorded when the pilot server is created:*
+  * `cluster_name = satcat-pilot-<ID>`;
+  * `pg_control_system().system_identifier`;
+  * `pg_postmaster_start_time()`;
+  * `data_directory`;
+  * `version()`;
+  * `current_database()`, which ends in `_test`;
+  * `inet_server_addr() IS NULL`, which proves a Unix socket
+    connection;
+  * the extension set, which is only `plpgsql`, `btree_gist` and
+    `pg_stat_statements`.
+* *When they are checked.* The markers are compared on every new
+  connection (pool checkout). They are compared again as the **first
+  statement of every transaction** that runs DDL or storage:
+  * migration;
+  * template creation;
+  * fault-injection triggers;
+  * every batch transaction;
+  * heartbeat transactions;
+  * the failure path.
+
+  Inside one open transaction the server backend cannot change, and a
+  lost connection aborts the transaction. So one check per transaction
+  covers each of its statements. The extra statement per transaction is
+  recorded; it is the same in every variant.
+* *On failure* (mismatch, error or NULL): the harness raises **before**
+  the action, rolls back, writes an anomaly, exits non-zero and does not
+  retry. The rules of `validate_test_database_url` (F-M15) also apply.
+
+**(c) Process environment.**
+
+* *How the harness container starts.* It gets an explicit list of
+  variables only: `DB_*` with the host set to the socket directory, a
+  random `DB_PASSWORD`, `PILOT_*`, and `PGPASSFILE=/dev/null` and
+  `PGSERVICEFILE=/dev/null`. No `--env-file` is used.
+* *What the harness refuses at start.* It refuses to run if any of
+  these is present: `SPACETRACK_*`, `LL2_*`, `DATABASE_URL`, or a
+  `TEST_DATABASE_URL` that does not point to the pilot database.
+* *Image contents.* The image contains only the code export:
+  `find / -name '.env*'` returns nothing.
+* *Container restrictions.* The container runs with a read-only root
+  file system, a non-root user, `--cap-drop ALL`,
+  `--security-opt no-new-privileges` and no host mounts.
+
+The three layers are independent. A failure in any of them stops the
+pilot before the action concerned (stop conditions S3, S4 and S8 of
+10.8.13.8).
+
+##### 10.8.13.5 Disk-space threshold [Proposal: pilot safety threshold, not an approved decision]
+
+* *Threshold.* At least **24 GB** free on the physical drive that holds
+  the pilot's virtual disk: `E:` under O2, `C:` under O1.
+* *When it is checked.* Before **every** measurement round, and sampled
+  during the round.
+* *Who checks.* The check runs outside the pilot distribution (with
+  `Get-Volume`, called from `Ubuntu-24.04`), because interop is off
+  inside it.
+* *Below 24 GB.* The current round stops (the harness container is
+  stopped), the round is recorded as aborted and not used as a D4
+  result, and no further round starts.
+* *`C:` under O2.* `C:` is watched as well. A decrease attributable to
+  the pilot means stop and investigate.
+* *Current state.* On 2026-12-22, `E:` (155.2 GB free) meets the
+  threshold and `C:` (9.9 GB free) does not.
+
+##### 10.8.13.6 Teardown and integrity checks [Proposal]
+
+**Protected existing resources** (Docker Desktop; read-only snapshots
+from `Ubuntu-24.04` before and after the pilot):
+
+| Resource | Compared | Expected |
+| --- | --- | --- |
+| Container `constellation-monitor-db` | `Id`, `Image`, `Created`, `State.StartedAt`, `Status`, `Health`, `RestartCount`, mounts, port bindings | identical; healthy |
+| Volume `constellation_monitor_postgres_data` | `Name`, `CreatedAt`, `Driver`, `Mountpoint`, labels; mounted by the same container Id; size from `docker system df -v` for information only (it changes with development use) | identical except the size |
+| Networks | the full list (ID, name, driver), and the containers attached to `constellation_monitor_default` | identical |
+| Images | the full Docker Desktop list (ID, repository, digest), in particular `sha256:44126d87…` | identical; no new image (under O2b the pilot pulls into its own engine) |
+| Docker Desktop itself | engine ID, version, hash of `settings-store.json` | identical |
+
+**Background activity versus damage.** A read-only `docker events`
+observer runs against Docker Desktop from `Ubuntu-24.04` for the whole
+pilot. It is filtered on the protected container, volume and networks,
+and written to the results.
+
+* *Allowlist* (normal background activity): `exec_create`,
+  `exec_start` and `exec_die` of the health check, and
+  `health_status: healthy`. About 85 health-check cycles per 30 minutes
+  were observed on 2026-12-22.
+* *Any other event* is not automatically treated as damage, but the
+  pilot stops and the event is investigated before anything continues.
+  Examples: `die`, `kill`, `stop`, `restart`, `destroy`, `oom`,
+  `health_status: unhealthy`, a volume `unmount` or `destroy`, a network
+  `disconnect`. The investigation establishes whether the event came
+  from Docker Desktop or the user (for example an update), or from the
+  pilot.
+* *Any unexpected difference in the snapshot table above* likewise
+  means stop and investigate.
+
+**How the development volume's integrity is checked without changing
+anything.**
+
+* *What is used.*
+  * the metadata comparison and the event log above;
+  * the structural separation of O2b: a different engine, no access to
+    Docker Desktop's socket, interop off, network `none`.
+* *What is deliberately not done*:
+  * no connection to the development database;
+  * no `docker exec` into its container;
+  * no mounting of the development volume in another container;
+  * no hashing of the live data directory. It changes during normal
+    operation, and mounting it is itself an action on the protected
+    resource.
+* *A logical content check*, such as row counts, would need a
+  connection to the development database. It is outside the pilot and
+  only possible as a separate action of the owner.
+
+**Pilot resources** (removed, then verified):
+
+1. Export the results to the approved location and verify them against
+   their manifest.
+2. Remove all containers, volumes and networks labelled
+   `satcat.pilot=<ID>`. Afterwards both the filtered and the unfiltered
+   lists of the pilot engine are empty, apart from its built-in `host`
+   and `none` networks.
+3. Stop `dockerd`, then run `wsl --terminate` and
+   `wsl --unregister satcat-pilot-<ID>`.
+4. Verify the distribution is gone:
+   * `wsl -l -v` no longer lists it;
+   * no `Lxss` registry entry points to `E:\satcat-pilot\<ID>`;
+   * the directory `E:\satcat-pilot\<ID>\distro` (with its `ext4.vhdx`)
+     no longer exists.
+5. Delete downloads: the root file system and any image archive.
+6. Compare free space. `E:` is back at its starting value, give or take
+   the size of the results. `C:` has not decreased because of the
+   pilot.
+7. Recompute the original sample's SHA-256; it is unchanged.
+8. Repeat the snapshot comparison of the protected resources.
+
+The results are the only thing left behind; whether they are kept, and
+where, is the owner's choice.
+
+##### 10.8.13.7 Rows that are not stored, and which open decision each measurement serves [Analysis; no decision]
+
+A pilot measurement must not be read as "B7 = counting rows that
+cannot be canonicalised". Three categories are distinguished, in the
+terms of 10.8.12.3 and 13.1.2:
+
+| Category | Definition | Rule status | What the pilot measures | Serves |
+| --- | --- | --- | --- | --- |
+| R1: invalid rows, rejected **before** storage | rows failing the approved row-level rules (missing, invalid or duplicate `NORAD_CAT_ID`, row not an object) in step 6, before any write; stored through the rejected-row path (§6.1 A.3–A.7, decisions 64 and 66) | **Approved**; not part of B7 | their count in the sample, as a logical check (16.11 found none); the cost of the rejected-row path through the derived variant of scenario C (S7; complete only after WP2) | B1 (cost per outcome) and B8; no open handling question |
+| R2: valid rows that cannot be stored, refused before the first write | rows passing rules 1–8 that `register_payload` refuses with `ServiceValidationError` before its first write: a NUL character, a non-finite number, or a non-string key (table in 10.8.12.3) | **no approved rule** (Q8) | phase 1: a read-only count in the sample of rows that pass rules 1–8 and would hit these checks, made with the measurement spec without a database. A count of zero does not close B7 (C6) | **B7 (Q8)** directly; C6 |
+| R3: valid rows whose storage fails at storage time | database errors, connection loss, lock or budget timeouts, Python exceptions during storage | the run-level failure is **Approved** (decision 66); whole-batch rollback and no partial storage are a **Proposal** (working hypothesis 2 and 3 of 13.1.2) | scenarios D1–D4 under S0 and under S1: what remains per table, rollback duration, dead tuples; under S1, whether isolating a single row is technically possible | the working hypothesis and the options of **B7**; S0 versus S1 costs for **B6 (Q7)**, decided only after B7; D5 after WP2 |
+
+The overhead of S0 against S1 in scenarios A and B (savepoints,
+subtransaction ids, overflow under concurrent reads) is evidence for
+B6, not for B7.
+
+##### 10.8.13.8 Stop conditions [Proposal]
+
+| # | Condition | Checked | If it fails |
+| --- | --- | --- | --- |
+| S1 | free space below 24 GB on the drive of the pilot disk (10.8.13.5) | before every round, sampled during it | do not start, or stop the round; record it |
+| S2 | the Docker storage location is unknown or not on the chosen drive | 10.8.13.3 | do not start; O2b failure as an open point |
+| S3 | doubt about database identity | 10.8.13.4 (b) | stop before the action |
+| S4 | any connection other than harness ↔ pilot socket; any change to a protected resource | 10.8.13.4 (a), 10.8.13.6 | stop; investigate; no repair attempt on a protected resource |
+| S5 | sample size or checksum differs | before copying, after copying, after the pilot | do not start; results invalid if found afterwards |
+| S6 | a pilot resource cannot be enumerated or removed | labels and prefixes, 10.8.13.6 | do not start; pilot not complete while anything remains |
+| S7 | memory pressure or swap in the shared VM | before and during every run | stop the run; record it |
+| S8 | `.env` or a secret in the code export or harness image; a forbidden variable present | 10.8.13.4 (c) | do not start |
+| S9 | image digest or server version differs from the record | 10.8.13.3 | do not start |
 
 ---
 
@@ -4307,7 +4649,9 @@ existing tables.
 open, by the moment at which they can responsibly be decided. It
 decides nothing, changes no approved decision, and chooses no value,
 strategy or mechanism. It was prepared read-only from both documents
-at HEAD `6d41bef` (working tree clean). Every open point has **one
+at HEAD `6d41bef` (working tree clean) and sharpened at HEAD `13f8e36`
+(approval boundaries, A3, synthetic versus real changes, error
+semantics, V2). Every open point has **one
 primary entry** below; other places refer to it. Neither 100 nor 1,000
 rows per batch is approved: both earlier figures are withdrawn as
 values (10.7) and may at most appear as measurement points. No
@@ -4324,23 +4668,46 @@ implementation tests, not part of the pilot.
 Markers: **[Existing]** fact from code or documents; **[Approved]**
 decision of the owner; **[Proposal]**; **[Assumption]** not proven.
 
+**Approval boundaries** [Proposal for how approvals are separated; the
+requirement of the implementation approval itself is Approved, design
+document 17.3]. Two approvals are distinct and neither replaces the
+other:
+
+* **Pilot approval** (A1, A2) covers only: the concrete disposable
+  environment of 10.8.2; using Docker and downloading the PostgreSQL
+  image; the storage location and the disk-space check; a measurement
+  harness outside the repository; a code export without `.env`; the
+  check that the pilot database is isolated (test-database rules of
+  F-M15, `current_database()` and server address verified before any
+  DDL); teardown and its verification. As refined in 10.8.13: the
+  chosen storage option and the downloads it needs, the three isolation
+  layers, the integrity checks of the protected resources, and the
+  stop conditions S1–S9.
+* **Implementation approval** (design document 17.3, blockers 2 and 3)
+  consists of the separate approval of this implementation design and
+  the separate, explicit permission to start WP1 and phase 3.5.3.
+
+**A pilot approval never implies an implementation approval**: it
+permits no change to production code, models, migrations,
+configuration or tests in the repository, and no start of WP1.
+
 #### 13.1.1 Group A: decide before the pilot
 
 *A-safety: necessary before anything is run.*
 
 | # | What has to be decided | Why before the pilot | Options and consequences | Kind |
 | --- | --- | --- | --- | --- |
-| A1 | Whether an isolated pilot may be prepared and run at all, with the conditions of 10.8.2: Docker on the development host, fetching the PostgreSQL image (a network action, no Space-Track or LL2 request), a measurement harness written **outside** the repository, a code export without `.env` (F-M12), no credentials, teardown verified | nothing in the plan may run without it; every task so far excluded harnesses, containers and databases | (a) approve as in 10.8.2: pilot possible; (b) approve with changes: 10.8.2 to be revised first; (c) postpone: no measurement, O-19/O-32g stay open without evidence | safety condition |
-| A2 | Storage location and a stop rule for disk space | the Windows drive `C:` was 99 % full (about 9.7 GB free) on 2026-12-22 and holds the sample; where the Docker data lives is unverified (10.8.12.4) [Existing] | (a) Docker data and scratch files only on the WSL2 Linux file system, verified before starting; (b) another location chosen by the owner; in both cases a minimum free space below which the pilot does not start (value for the owner); (c) without verification: no pilot | safety condition |
+| A1 | Whether an isolated pilot may be prepared and run at all, with the conditions of 10.8.2: Docker on the development host, fetching the PostgreSQL image (a network action, no Space-Track or LL2 request), a measurement harness written **outside** the repository, a code export without `.env` (F-M12), no credentials, the isolation of the pilot database checked before any DDL, teardown verified (the full list of the pilot approval above) | nothing in the plan may run without it; every task so far excluded harnesses, containers and databases | (a) approve as in 10.8.2: pilot possible; (b) approve with changes: 10.8.2 to be revised first; (c) postpone: no measurement, O-19/O-32g stay open without evidence | safety condition |
+| A2 | Storage location and a stop rule for disk space | `C:` (SSD) is 99 % full (9.9 GB free) and holds the sample, the WSL2 disk of `Ubuntu-24.04` and Docker Desktop's data disk. The WSL2 Linux file system is therefore **not** off `C:` (10.8.13.1, 2026-12-22) [Existing] | the options of 10.8.13.2: O1 Docker Desktop after freeing space on `C:`; O2a native PostgreSQL in a separate WSL distribution on `E:` (HDD); **O2b** Docker Engine in a separate WSL distribution on `E:` (investigated as preferred; feasibility to be verified in preparation, 10.8.13.3); O3 moving Docker Desktop's disk (not recommended). In every case: the proposed pilot safety threshold of at least 24 GB free on the drive of the pilot disk, checked before every round (10.8.13.5; **not approved**). Without verification: no pilot | safety condition |
 
 *A-basis and A-scope: needed to define the pilot; may be decided
 provisionally and labelled, and investigated during the pilot.*
 
 | # | What has to be decided | Why before the pilot | Options and consequences | Kind |
 | --- | --- | --- | --- | --- |
-| A3 | Code basis of the pilot | the statements per row and the run-lock mode differ before and after WP1 (10.8.1, 10.8.3) [Existing]; WP1 requires approval of this design and of the start of phase 3.5.3 (design document 17.3, blockers 2 and 3) [Approved rule] | (a) pre-WP1 reference on the existing code: possible earlier, results labelled "reference", to be repeated after WP1; (b) wait for WP1: representative code, but blocked by the approvals | practical condition, depends on the approvals of 17.3 |
+| A3 | Code basis of the pilot | the statements per row and the run-lock mode differ before and after WP1 (10.8.1, 10.8.3) [Existing]; WP1 requires approval of this design and of the start of phase 3.5.3 (design document 17.3, blockers 2 and 3) [Approved rule] | (a) pre-WP1 reference on the existing code: **only a technical reference measurement**; the code version (commit, export checksum) and the database version (`version()`, image digest) are recorded **before** it starts; results labelled "reference" and repeated after WP1; it gives **no** permission for WP1 or for any implementation of phase 3.5.3; (b) wait for WP1: representative code, but WP1 may start only after the separate explicit approval of this implementation design and of the start of phase 3.5.3 (design document 17.3) | practical condition; option (b) depends on the implementation approval |
 | A4 | SATCAT adapter spec and fingerprint used in the pilot (**Q2**; fingerprint: **Q11**, primary entry in 10.8.11) | without a spec the service skips the fingerprint and entity checks (F-M9), so the changed-row path would be measured too cheaply | (a) measurement-only spec reproducing §4 with the **proposed** fingerprint v1 (complete content), labelled, never an approval of v1; (b) wait for WP8 | architecture-related; provisional choice possible |
-| A5 | Scope of the pilot: scenarios, batch strategies, savepoint strategies to compare, and the *changed* modification of scenario C (**Q6**, primary entry in 10.8.11) | the harness and the data preparation depend on it | scenarios A, B, D1–D4 are possible now; D5 only after WP2 [Existing, 10.8.3]; batch strategies A–D of 10.8.5 (C only as a recorded duration while O-32f has no mechanism); savepoint strategies S0 and S1 of 10.8.12.3 as **measurement variants**, not as a choice of Q7; for the changed class: (i) lower `FILE`, labelled synthetic; (ii) a rename with synthetic values, labelled; (iii) no changed class in the pilot; (iv) wait for real data (group C). (i) and (ii) depend on Q11: if a future fingerprint excluded the modified field, the class would measure the `unchanged` path instead | practical; investigation choice |
+| A5 | Scope of the pilot: scenarios, batch strategies, savepoint strategies to compare, and the *changed* modification of scenario C (**Q6**, primary entry in 10.8.11) | the harness and the data preparation depend on it | scenarios A, B, D1–D4 are possible now; D5 only after WP2 [Existing, 10.8.3]; batch strategies A–D of 10.8.5 (C only as a recorded duration while O-32f has no mechanism); savepoint strategies S0 and S1 of 10.8.12.3 as **measurement variants**, not as a choice of Q7; for the changed class: (i) lower `FILE`, labelled synthetic; (ii) a rename with synthetic values, labelled; (iii) no changed class in the pilot; (iv) wait for real data (group C). (i) and (ii) depend on Q11: if a future fingerprint excluded the modified field, the class would measure the `unchanged` path instead. **Synthetic changes** (i, ii) serve only to test storage and fingerprint behaviour; they are **no evidence** of how Space-Track records really change. **Real changes** are only those observed between successive genuine Space-Track responses (C1, C2) | practical; investigation choice |
 | A6 | When the thresholds of 10.8.9 are fixed (**Q5**) | 10.8.9 requires thresholds before the measurements that are assessed against them | (a) before the pilot: strict pre-registration; pilot results can feed the assessment; (b) after the pilot, before phase 3: the pilot results are then only orientation and not used for the decision. The thresholds can be stated as fractions of `W` while O-32f is open | methodological condition |
 | A7 | Phasing and the status of WSL2 results (remaining part of **Q1**) | the pilot must not be read as a capacity result | (a) accept the phasing of 10.8.12.4 (WSL2 indicative, phase 3 definitive); (b) the owner declares another environment representative (explicitly, with its limits) | methodological condition |
 
@@ -4354,7 +4721,7 @@ provisionally and labelled, and investigated during the pilot.*
 | B4 | **O-32a, O-32b, O-32c**: header deadline mechanism, value, classification | HT-1 … HT-5 (watchdog interrupts every phase; no expiry after headers; retry rules unchanged) | HTTP tests, independent of the SATCAT pilot | — | mechanism (O-32a) after HT-1/2/4; value (O-32b) and confirmation (O-32c) can be decided in parallel, the value influences `W`'s admissible maximum |
 | B5 | **O-32d, O-32e** (including **Q9**, run creation): lock timeout `L`, where it applies, and the effect of a timeout | PG-G1, PG-G2, PG-G3, PG-G4, PG-G10, PG-G12; PG-L13, PG-L14 if accepted (10.8.12.1); how often legitimate waits occur (pilot contention variants) | PG tests; pilot variants with a concurrent run-creation attempt | which waits are acceptable as failures (a new failure cause) | value and scope of `L`, behaviour on timeout, message for run creation |
 | B6 | **Q7** (Q3 merged into it): savepoint strategy of the SATCAT importer | S0 versus S1: per-row overhead, subtransaction ids, overflow effects with concurrent reads, commit cost (10.8.7) | scenarios A and B with both variants; concurrent read workload | depends on **B7** (whether a row may be skipped) | S0, S1, S2 or another strategy |
-| B7 | **Q8**: a validated row that cannot be stored (NUL character, non-finite number) | whether the sample contains such rows (count in pilot phase 1, read only); future frequency from group C (C6) | phase 1 logical check | — | run-fatal handling, or a change of the approved rejection categories (a change of §6.1 A.7 and of the proposed CHECK list of 3.7, owner approval) |
+| B7 | **Q8**: a validated row that cannot be stored (NUL character, non-finite number) | category R2 of 10.8.13.7: a read-only count in the sample of rows that pass rules 1–8 but would be refused by `register_payload` (phase 1, no database; zero does not close B7); category R3: D1–D4 under S0 and S1 show which handling options are technically possible; future frequency from group C (C6). Invalid rows rejected **before** storage (R1) follow approved rules and are not part of B7 | phase 1 count (R2); scenarios D1–D4 (R3) | — | run-fatal handling, or a change of the approved rejection categories (a change of §6.1 A.7 and of the proposed CHECK list of 3.7, owner approval) |
 | B8 | Whether the existing storage service stays suitable, or a bulk path (10.7.6 option F) must be designed | criteria 4 and 5 of 10.8.9 | as B1 | 10.8.9 | keep `register_payload`, or start a separate design for a bulk path that keeps the approved semantics |
 | B9 | Description of the target production environment (**Q10**) | input from the owner (host, storage, PostgreSQL configuration, client placement), not a measurement | — | — | defining phase 3; without it B1, B2 and B3 cannot be closed on capacity grounds (10.8.12.4) |
 | B10 | Implementation proofs of section 13 (O-4, O-9, O-10, O-3/O-26, O-27/O-35, O-30/O-31, O-34, O-11a, O-8a, PG-T2/PG-T7), the per-exception-type mapping (decision 72, LL2-13) and the unit test of the write and pool timeouts (6.10) | the listed tests | WP1 and the client tests, not the pilot | — | a decision is needed only if a proof fails (redesign) |
@@ -4362,16 +4729,37 @@ provisionally and labelled, and investigated during the pilot.*
 Database load and commit cost are evidence for B1 and B2, not separate
 decisions.
 
+**Order B7 before B6.** The savepoint strategy (B6, Q7) is decided only
+after the handling of valid rows that cannot be stored (B7, Q8),
+because B7 decides whether a row may ever be skipped inside a batch,
+and only that would require a per-row savepoint (10.8.12.3, answer 4).
+
+**Working hypothesis for the pilot** [the first point Approved; the
+second and third **Proposal, not approved by the owner**]:
+
+1. invalid rows are rejected **before** storage (step 6, §6.1 A.3–A.7,
+   decisions 64 and 66) [Approved];
+2. a storage error of a valid row rolls back the **whole** storage
+   transaction concerned (the batch, or under strategy D the single
+   storage transaction), the run fails, and earlier committed batches
+   stay (consistent with decision 66) [Proposal];
+3. partial storage **within** a failed batch is not accepted (consistent
+   with the count equality of §6.1 A.6) [Proposal].
+
+Points 2 and 3 describe strategy S0 of 10.8.12.3; they are used to
+define the pilot and are open until B7 and B6 are decided. S0 and S1
+stay **measurement variants**; no savepoint strategy is chosen.
+
 #### 13.1.3 Group C: waiting for real Space-Track data or external confirmation
 
 | # | Question | Established from the one sample (16.11) [Existing] | Hypothesis only [Assumption] | Evidence still missing |
 | --- | --- | --- | --- | --- |
-| C1 | Which SATCAT fields change, and what a representative changed record looks like (feeds A5/Q6 and Q11) | shape of one response; 24 fields; one row per NORAD; aliases equal in every row; `FILE` values 9552–9693 and their distribution; null counts; numbers as strings | which fields change and how often; that renames occur in SATCAT rows (documented only as a kind of name change, 16.7); the "15 %" of changed records (a documented best-practice statement, not measured) | a second genuine full response of a later day (and preferably several), obtained within the one-request-per-day rule; the sample shows **no** change and is not used as evidence of one |
-| C2 | Whether every change raises `FILE`, whether `FILE` rises per object, whether unchanged rows are delivered again with a new `FILE`; removals | — | all of it (§6.1 C, V7) | genuine delta responses and full responses of several days |
+| C1 | Which SATCAT fields change, and what a representative changed record looks like (feeds A5/Q6 and Q11) | shape of one response; 24 fields; one row per NORAD; aliases equal in every row; `FILE` values 9552–9693 and their distribution; null counts; numbers as strings | which fields change and how often; that renames occur in SATCAT rows (documented only as a kind of name change, 16.7); the "15 %" of changed records (a documented best-practice statement, not measured) | a second genuine full response of a later day (and preferably several), obtained within the one-request-per-day rule; the sample shows **no** change and is not used as evidence of one; synthetic changes (A5) are no evidence either. Stays open until enough real data exists |
+| C2 | Whether every change raises `FILE`, whether `FILE` rises per object, whether unchanged rows are delivered again with a new `FILE`; removals | — | all of it (§6.1 C, V7) | genuine delta responses and full responses of several days; synthetic data cannot answer it. Stays open until enough real data exists |
 | C3 | Completeness of every full request; stability and meaning of `Total`, `Limit`, `LimitOffset` (V7) | one response with `ReturnedRows` = `Total` = array length | completeness and stability in general | more responses or documentation; the import already fails closed (D1, approved), so this blocks nothing |
 | C4 | Future response size (V6; input for B3/O-32h) | 33,643,402 bytes, 71,702 rows on 2026-12-21 | growth | later responses |
-| C5 | Throttling and maintenance responses (V12), retry counting (V10), authentication details (V2) | — | — | real account use; the design already treats them conservatively (D4, D6, decision 72), so they block nothing |
-| C6 | Frequency of rows that cannot be canonicalised in future responses (feeds B7/Q8) | not checked in the sample (16.11 did not check NUL characters) | — | the pilot's phase-1 check of the sample (B7) and later responses |
+| C5 | Throttling and maintenance responses (V12), retry counting (V10) | — | — | real account use; the design already treats them conservatively (D6, decision 72; register counting in 7.1), so they block nothing |
+| C6 | Frequency of valid rows that cannot be stored (category R2 of 10.8.13.7) in future responses (feeds B7/Q8) | not checked in the sample (16.11 did not check NUL characters) | — | the pilot's phase-1 count of R2 rows in the sample and later responses |
 
 **Outside phase 3.5.3** (listed for completeness, not grouped): LL2
 account identities (O-18); the procedure for moving a source to another
@@ -4403,10 +4791,11 @@ the design document).
 
 Proposed order: **A1 → A2** (safety); then **A3, A4, A7** (basis);
 then **A5, A6** (scope and criteria); the pilot (phases 1 and 2);
-meanwhile **B4** and, once WP1 starts, **B10**; after phase 1 **B7**,
-then **B6**; **B9** before phase 3; after phase 3 **B5 → B2 → B1 → B8
+meanwhile **B4** and, once WP1 starts (implementation approval, not
+pilot approval), **B10**; after phase 1 **B7**, and only then **B6**; **B9** before phase 3; after phase 3 **B5 → B2 → B1 → B8
 → B3**; group C whenever real data becomes available, followed by a
-review of A5/Q6 and Q11.
+review of A5/Q6 and Q11. C1, C2 and Q11 stay open until enough real
+data exists; synthetic pilot data does not close them.
 
 #### 13.1.5 Points no longer open as separate questions
 
@@ -4416,7 +4805,7 @@ review of A5/Q6 and Q11.
 | Q4 (wait through the source row) | answered from the code (10.8.12.1); only the proofs remain (B5) |
 | Q1 (WSL2 as measuring machine) | investigated (10.8.12.4); remaining: A7 and B9 |
 | O-1 (setting name), O-7 (syntax), O-25, O-29 (column and mechanism) | not separate decisions: approved together with this design |
-| V2 | unknowns accepted under D4 [Approved]; observations remain welcome (C5) |
+| V2 | accepted under D4 [Approved]. Cookie name, failed-login response, lockout policy and the logout method remain unconfirmed in the documentation (design document 8, 15.2), but the approved design does not depend on them (no cookie name, success only on `whoami`, one login per run, no automatic retry, a failed logout ends nothing, unrecognised outcomes classified by decision 85); no design question remains open |
 | V4 for `satcat` | confirmed by the sample (16.11) |
 | "1,000 rows per commit" (O-19), "100 rows per batch" (O-32g) | withdrawn as values (10.7); neither is a proposal or a decision |
 
@@ -4492,3 +4881,5 @@ SQLAlchemy and Alembic are present).
 | 2026-12-22 | Measurement plan for SATCAT storage and batching (read-only investigation at HEAD `3444cce`, nothing measured): new section 10.8 with the existing storage route and its transactions (facts F-M1 … F-M16, approved rules, assumptions A-M1 … A-M8), a disposable PostgreSQL 16 measurement environment, availability of the 71,702-row sample (outside the repository, SHA-256 recorded) and what is missing (SATCAT adapter, WP1, WP2, budget mechanism), scenarios A–D, comparison of batch strategies A–D, which parts of a storage transaction can be bounded (no gap bound calculated), savepoints and subtransaction-cache overflow, measurement protocol, decision criteria and the results needed before O-19 and O-32g can be closed. All values and configurations are proposals; no batch size or time limit chosen; O-19 and O-32g stay open. References in 10.7, 6.11.3, 6.11.6 and section 13 updated. |
 | 2026-12-22 | Pre-investigations before the SATCAT benchmarks (read-only, HEAD `44765a9`; nothing run, no database, container or API action): new section 10.8.12 with (1) locks per code path, a lock matrix and the finding that a storage transaction and a run-creation attempt of the same source wait for each other through KS-source/L-source without a deadlock cycle in the existing paths, documented versus to-verify PostgreSQL behaviour, proposed proofs PG-L13/PG-L14 (not added to the test plan); (2) classification of the 24 `satcat` fields and the assessment that lowering `FILE` is only a synthetic content difference, no realistic change scenario being established from the repository; (3) where `register_payload` can fail relative to its writes, which errors need isolation, the gap of valid rows that cannot be canonicalised, and savepoint strategies S0–S2 without a choice; (4) WSL2 versus a production-like environment with a phased approach. 6.1 lock inventory, 6.2 and 6.3 point 9 completed with the existing KS-source, KS-record and KS-payload locks of the ingestion inserts (facts of the code, no decision changed); 10.8.1, 10.8.3, 10.8.7, 10.8.8, 10.8.10 and 10.8.11 (now Q1–Q10) updated; section 13 rows O-19 and O-32g updated. No batch size, time limit or savepoint strategy chosen; O-19 and O-32g stay open. |
 | 2026-12-22 | Remaining open points ordered by decision moment (read-only, HEAD `6d41bef`; no decision, nothing run): new section 13.1 with group A (before an isolated technical pilot: A1–A2 safety conditions, A3–A7 basis and scope), group B (after the pilot and, for capacity, after the production-like phase: B1–B10), group C (real Space-Track data or external confirmation: C1–C6), a dependency table, a proposed order of decisions, and the points that are no longer separate questions; the term "pilot" defined as phases 1 and 2 of 10.8.12.4. New open question Q11 (the `satcat` fingerprint v1 of design document §4 is a proposal that was never approved). 10.8.11 given an "Ordered in" column; section 13 header and rows O-19, O-32g refer to 13.1. No approved decision changed; no value, strategy or mechanism chosen; O-19 and O-32g stay open. |
+| 2026-12-22 | Section 13.1 sharpened before a pilot approval (HEAD `13f8e36`; documentation only, nothing run): explicit approval boundaries (pilot approval versus implementation approval; the former never implies the latter); A1 names the database-isolation check; A3 states that a pre-WP1 pilot is only a technical reference measurement with code and database versions recorded beforehand and gives no permission for WP1; A5, C1, C2 and Q11 distinguish synthetic changes (storage and fingerprint tests only) from real changes observed between successive Space-Track responses, and C1, C2, Q11 stay open until enough real data exists; the order B7 before B6 made explicit; working hypothesis for the pilot recorded (rejection before storage Approved; whole-batch rollback on a storage error and no partial storage within a failed batch marked as Proposal, not approved); V2 removed from C5 (accepted under D4, no design question open). No approved decision changed; O-19, O-32g and all other unapproved choices stay open. |
+| 2026-12-22 | Pilot proposal refined (HEAD `13f8e36`; documentation only, read-only inventory, nothing run, no container, distribution, database or connection created): new section 10.8.13 with the host inventory (both WSL2 disks and Docker Desktop's data on `C:`, 9.9 GB free; `E:` an HDD with 155.2 GB free), storage options O1, O2a, O2b (preferred for investigation, feasibility to be verified) and O3, the evidence that Docker Engine, data and image stay inside the pilot distribution on `E:`, three separate isolation layers (network by `--network none` and a Unix socket, database identity per transaction, process environment), the proposed pilot safety threshold of 24 GB (not approved), teardown with separate checks of protected and pilot resources, row categories R1–R3 and stop conditions S1–S9. 10.8.2, 10.8.12.4, and A2, B7, C6 and the pilot-approval boundaries in 13.1 adjusted. No approved decision changed; O-19, O-32g and all other open points stay open. |

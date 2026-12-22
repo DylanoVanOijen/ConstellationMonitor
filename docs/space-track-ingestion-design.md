@@ -75,7 +75,9 @@ plan for SATCAT storage batching (O-19, O-32g); it decides nothing.
 Section 17.17 records the pre-investigations for that plan (locks,
 test data, savepoints, measurement environment); it decides nothing
 either. Section 17.18 orders the remaining open points of phase 3.5.3
-by decision moment; it decides nothing.
+by decision moment; it decides nothing. Section 17.19 records the
+refined pilot proposal for the SATCAT storage measurements (not
+approved, nothing run).
 Everything in this
 document is design: no code, schema, migration, configuration or test
 has been changed for it.
@@ -4044,21 +4046,49 @@ phase 3 in a production-like environment.
 | Group | Points (primary entry in the implementation design 13.1) |
 | --- | --- |
 | A, before the pilot: safety conditions | A1 permission and conditions for an isolated pilot (Docker, image fetch, harness outside the repository, code export without `.env`, no credentials, verified teardown); A2 storage location and a disk-space stop rule (drive `C:` was 99 % full, about 9.7 GB free, on 2026-12-22) |
-| A, before the pilot: basis and scope (provisional, labelled) | A3 pre-WP1 reference or wait for WP1 (which needs the approvals of 17.3, blockers 2 and 3); A4 measurement-only SATCAT adapter spec and the fingerprint used (Q2, Q11); A5 scenarios, strategies and the *changed* modification of the mixed scenario (Q6); A6 when the decision thresholds are fixed (Q5); A7 phasing and status of WSL2 results (Q1) |
+| A, before the pilot: basis and scope (provisional, labelled) | A3 pre-WP1 reference (only a technical reference measurement, code and database versions recorded beforehand, no permission for WP1) or wait for WP1 (which may start only after the separate explicit approvals of 17.3, blockers 2 and 3); A4 measurement-only SATCAT adapter spec and the fingerprint used (Q2, Q11); A5 scenarios, strategies and the *changed* modification of the mixed scenario (Q6); A6 when the decision thresholds are fixed (Q5); A7 phasing and status of WSL2 results (Q1) |
 | B, after the pilot (capacity after phase 3) | B1 O-19 = O-32g batch strategy; B2 O-32f transaction budget; B3 O-32h and the start-up acceptance of the gap (decision 93); B4 O-32a/b/c header deadline (HTTP tests, parallel); B5 O-32d/e lock timeout including run creation (Q9); B6 savepoint strategy (Q7); B7 valid rows that cannot be stored (Q8); B8 existing storage service or a separate bulk path; B9 description of the production environment (Q10); B10 the PostgreSQL proofs and client tests listed in the implementation design, section 13 |
-| C, real Space-Track data or external confirmation | C1 which SATCAT fields change and representative changed records (the one sample shows no change and is not evidence of one); C2 `FILE` and delta behaviour (V7, §6.1 C); C3 completeness and metadata stability (V7; the import already fails closed, D1); C4 future response size (V6); C5 throttling, retry counting and authentication details (V12, V10, V2; handled conservatively by D4, D6 and decision 72); C6 frequency of rows that cannot be canonicalised |
+| C, real Space-Track data or external confirmation | C1 which SATCAT fields change and representative changed records (the one sample shows no change and is not evidence of one); C2 `FILE` and delta behaviour (V7, §6.1 C); C3 completeness and metadata stability (V7; the import already fails closed, D1); C4 future response size (V6); C5 throttling and retry counting (V12, V10; handled conservatively by D6 and decision 72); C6 frequency of rows that cannot be canonicalised |
 
 **New open point:** the `satcat` fingerprint v1 ("the complete content",
 section 4) is marked as a proposal and was never approved; it is now
 recorded as question Q11 of the implementation design 10.8.11. Whether
 provenance such as `FILE` belongs in it decides what a `FILE`-only
-difference means; a final answer needs group C evidence.
+difference means; it stays open until enough real data exists.
+
+**Clarifications made in the implementation design 13.1 (2026-12-22,
+HEAD `13f8e36`; no decision):**
+
+* *Approval boundaries.* A **pilot approval** covers only the concrete
+  disposable environment, Docker and the image download, the storage
+  location and disk-space check, a measurement harness outside the
+  repository, a code export without `.env`, the check of database
+  isolation, and teardown with its verification. The **implementation
+  approval** is the separate approval of the implementation design and
+  the separate permission to start WP1 and phase 3.5.3 (17.3, blockers
+  2 and 3). A pilot approval never implies an implementation approval.
+* *Synthetic versus real changes.* Synthetic changes in pilot data
+  serve only to test storage and fingerprint behaviour; they are no
+  evidence of how Space-Track records change. Real changes are those
+  observed between successive genuine Space-Track responses. C1, C2 and
+  Q11 stay open until enough real data exists.
+* *Error semantics for the pilot* (working hypothesis): invalid rows
+  are rejected before storage [approved, §6.1 A.3–A.7, decisions 64 and
+  66]; a storage error of a valid row rolls back the whole storage
+  transaction concerned, and partial storage within a failed batch is
+  not accepted [proposal, **not approved**]. The handling of valid rows
+  that cannot be stored (B7) is decided before the savepoint strategy
+  (B6); the savepoint variants S0 and S1 remain measurement variants.
+* *V2* is accepted under D4; its unconfirmed facts (cookie name,
+  failed-login response, lockout policy, logout method) leave no design
+  question open, because the approved design does not depend on them
+  (section 8).
 
 **No longer separate questions:** Q3 (merged into the savepoint
 strategy, Q7), Q4 (answered from the code; only proofs remain), Q1
 (investigated; remaining parts A7 and B9); O-1, O-7, O-25 and O-29 are
 approved together with the implementation design; V2 is accepted under
-D4; V4 is confirmed for `satcat`; the figures of 1,000 and 100 rows per
+D4 and no longer listed in group C; V4 is confirmed for `satcat`; the figures of 1,000 and 100 rows per
 batch are withdrawn as values and are neither proposals nor decisions.
 
 **Unchanged:** every approved decision D1–D25 and decisions 1–94; the
@@ -4071,3 +4101,66 @@ demonstrably bounded.
 phase 3.5.3: O-18, the scope move procedure, outcome rows for deltas,
 D3, V3, V5, V9, V11, V13, the Space Fence analyst range and the design
 of baseline comparisons.
+
+### 17.19 Refined pilot proposal for the SATCAT storage measurements (no decision, 2026-12-22)
+
+**No decision; nothing run.** The pilot proposal is worked out in the
+implementation design, section 10.8.13. It is based on a read-only
+inventory at HEAD `13f8e36`; no container, WSL distribution, database
+or connection was created, and no `.env` file or credential was read.
+Nothing runs before the owner explicitly approves the pilot. A pilot
+approval gives no permission for WP1 or phase 3.5.3 (17.3, blockers 2
+and 3). No batch size, time limit, savepoint strategy or heartbeat
+bound is chosen. No decision number is assigned (numbering stays at
+94).
+
+* *Storage location* [Existing]: the WSL2 disk of the development
+  distribution and Docker Desktop's data disk are both on `C:`, which
+  has 9.9 GB free. The earlier option of using "the WSL2 Linux file
+  system" does not keep data off `C:`. `E:` is an HDD with 155.2 GB
+  free.
+* *Options* [Proposal, owner choice]:
+  * O1: Docker Desktop, after freeing space on `C:`;
+  * O2a: native PostgreSQL in a separate WSL distribution on `E:`;
+  * **O2b**: Docker Engine in a separate WSL distribution on `E:`,
+    investigated as the preferred option;
+  * O3: moving Docker Desktop's disk, not recommended.
+
+  O2b appears feasible on documentation and inventory. Its remaining
+  technical points are verified in preparation; a failure becomes an
+  open point, and O2a is not chosen automatically.
+* *Isolation* [Proposal]: three separate layers.
+  * *Network isolation* is enforced by Docker and the kernel: the
+    database and harness containers run without a network, and the only
+    connection is a Unix socket.
+  * *Database identity* is checked as the first statement of every DDL
+    and storage transaction.
+  * *The process environment* is checked: explicit variables only, no
+    `.env`, no Space-Track or LL2 variables.
+* *Disk space* [Proposal: pilot safety threshold, **not approved**]:
+  at least 24 GB free on the physical drive holding the pilot disk,
+  checked before every measurement round; the pilot stops as soon as
+  free space falls below it.
+* *Teardown*: protected existing resources are checked separately from
+  pilot resources.
+  * *Protected resources*: the development database container, its
+    volume, the networks and the images, compared by metadata and a
+    read-only event log. Health-check activity of Docker Desktop is
+    expected. Any other event or change means stop and investigate.
+  * *Pilot resources*: labelled containers, volumes and networks, the
+    whole pilot distribution, downloads and scratch files, all removed
+    and verified.
+  * *No direct check of the development database*: it is never
+    connected to or mounted.
+* *Rows that are not stored* [Analysis]:
+  * R1: invalid rows are rejected before storage under approved rules
+    (§6.1 A.3–A.7, decisions 64 and 66). They are not part of B7.
+  * R2: valid rows that `register_payload` refuses before writing (NUL
+    character, non-finite number). They are the core of B7 (Q8).
+  * R3: storage failures of valid rows (scenarios D1–D4). They inform
+    the options of B7 and, after B7, the savepoint strategy B6 (Q7).
+
+**Unchanged:** every approved decision D1–D25 and decisions 1–94; the
+open status of O-19 = O-32g, O-32a … O-32f, O-32h and all other open
+points of 17.18; the separation of WSL2 results from capacity
+conclusions.
