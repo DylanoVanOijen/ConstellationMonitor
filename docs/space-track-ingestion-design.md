@@ -1085,13 +1085,63 @@ maximum). Only what is needed to register requests correctly changes:
 6. **Failure of the register**: if a request row cannot be written or
    the gate cannot determine the register state, no request is sent
    and the LL2 run fails with the existing category for database errors
-   (`database_error`). This is the only intended change in failure
-   behaviour.
+   (`database_error`). Together with item 8 this is one of the two
+   intended changes in failure behaviour.
 7. **Recovery**: `ingestion fail-stale` recovers LL2 request rows as for
    every source (6.6); a stuck LL2 `sending` row blocks new requests of
    every source in the same account scope until then (for the shared
    development scope of 7.3: both development sources), as a stale LL2
    run already blocks new runs of its own source.
+8. **Gate refusal because of an unresolved request** [approved, D13,
+   decision 46, 17.9]: when the generic request gate refuses an LL2
+   request because a request in the same account scope is still
+   unresolved (7.1 step 5, for example a `sending` row of a process that
+   stopped and was not yet recovered), no request is sent, the request
+   row never reaches `sending` (it stays `planned` or becomes
+   `not_sent`), and the LL2 import run ends `failed` with the existing
+   error category **`rate_limit`**. The error summary states explicitly:
+   * that the refusal comes from the **internal request gate**;
+   * that it is **not** an HTTP 429 from Launch Library 2;
+   * that an unresolved `sending` request can be the cause;
+   * that `ingestion fail-stale` may be needed to recover.
+
+   It contains no credentials, headers, URLs or response content; the
+   exact wording is an implementation detail. Unchanged: the handling
+   of real HTTP 429 responses (`Retry-After`, `/api-throttle/`,
+   waiting, the consecutive-429 limit, `LL2RateLimitError`), the
+   retries of network errors and 5xx, the per-run budget, and the LL2
+   run semantics of a failed run (the current window is rolled back,
+   windows committed earlier stay, the checkpoint does not move, and
+   `ll2-import retry` is available once the cause is resolved). A gate
+   that cannot determine the register state at all stays
+   `database_error` (item 6). A refused `/api-throttle/` request does
+   **not** end the run by itself; it is handled by item 9 (D14).
+9. **Gate refusal of an `/api-throttle/` request** [approved, D14,
+   decision 47, 17.10]: `/api-throttle/` is only requested after an HTTP
+   429 without a usable `Retry-After`. When the generic request gate
+   refuses that request:
+   1. the throttle status is treated as **unavailable** ("throttle
+      status unavailable"), exactly as when the request fails or
+      returns no usable body today (`throttle_status` returns no
+      status);
+   2. the LL2 client uses the **existing default wait** as the fallback
+      (`DEFAULT_RATE_LIMIT_WAIT_SECONDS`, 60 s in the current client),
+      with the existing heartbeats and the existing maximum wait;
+   3. the refusal does **not** end the `ImportRun` by itself;
+   4. the next actual LL2 request after the wait passes the normal
+      request gate again;
+   5. if the gate refuses that actual request because a request in the
+      account scope is still unresolved, D13 applies (item 8): the run
+      ends `failed` with `rate_limit`, and the error summary makes clear
+      that it is an internal gate refusal, not an HTTP 429.
+
+   The refused `/api-throttle/` request is sent to nobody; its request
+   row never reaches `sending`. Unchanged: the default wait, the
+   handling of real HTTP 429 responses, the retries, the per-run request
+   budget (`/api-throttle/` still does not count against it), the
+   consecutive-429 counter and every other part of the LL2 import
+   semantics. Item 6 (register cannot be written or read) is not
+   changed by D14.
 
 **Never applied to LL2**: the Space-Track account values (20/min,
 200/h), class slots, schedule windows, authentication block and events
@@ -1651,7 +1701,7 @@ scope, historical GP only after a separately approved design) is
 | Phase | Content | Acceptance criteria |
 | --- | --- | --- |
 | **3.5.2a Verification** (no code) — **done 2026-12-21, partly resolved** | Resolve V1–V13 using the login-gated documentation (operator logged in through the browser) and, if granted, the test server; consult the `satcat`/`satcat_debut` model definitions; confirm citation wording | Result in section 15; follow-up in section 16 (model definitions, `satcat` response: V1 and V7 field list resolved, V4 resolved for `satcat` only). Completion: D1, D2, D4, D6 and D7 approved (schema details not approved), D5 approved as future architecture, D3 open for 3.5.5 (section 17) |
-| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, account scopes `external_api_account_scopes` and the link table `external_data_source_account_scopes` (7.3), `external_api_auth_events` and `external_catalog_import_outcomes` (after schema approval), gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending; LL2 rows are recovered by `fail-stale` like Space-Track rows; every data source has exactly one link in `external_data_source_account_scopes` (existing LL2 sources linked explicitly by the migration, without changing LL2 behaviour or limit settings; the migration fails on any source without a decided assignment and verifies that none is left unlinked); `external_data_sources` keeps its table structure, columns, keys, constraints, data and existing triggers, with exactly one new deferred constraint trigger (decision 45); a source and its link inserted one after the other in one transaction commit successfully, and a transaction that creates a source without its link fails at commit (7.3); `create_data_source` and `ll2-register-source` create the source and its link in one transaction with unchanged arguments and results; links cannot be deleted or changed; the gate refuses a source without a link; Space-Track has its own scope and shares it with no LL2 source; `launch_library_2_dev` and `launch_library_2_dev_historical` are in one shared scope; the gate locks the scope row and reads `clock_timestamp()` after the lock; with two concurrent processes on two sources of one scope, requests are serialised and counted together in the scope's account windows, while source- and class-specific rules of one source are never applied to the other; an unrecovered `sending` row of one source blocks the other sources of its scope until `fail-stale`; requests in different scopes do not wait for each other's lock; authentication events and block lifting take the same scope lock; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the account-scope lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
+| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, account scopes `external_api_account_scopes` and the link table `external_data_source_account_scopes` (7.3), `external_api_auth_events` and `external_catalog_import_outcomes` (after schema approval), gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending (`database_error`); a gate refusal because of an unresolved request in the account scope sends nothing and ends the LL2 run `failed` with `rate_limit` and an error summary that names the internal request gate, states that it is not an HTTP 429 from LL2, names an unresolved `sending` request as a possible cause and points to `ingestion fail-stale`, while real HTTP 429 handling is unchanged; a gate refusal of an `/api-throttle/` request after an HTTP 429 does not end the run: the client treats the throttle status as unavailable, waits the existing default wait, and the next actual LL2 request passes the gate again (and, if refused because of an unresolved request, ends the run with `rate_limit` as above), with retries, request budget and 429 counter unchanged; LL2 rows are recovered by `fail-stale` like Space-Track rows; every data source has exactly one link in `external_data_source_account_scopes` (existing LL2 sources linked explicitly by the migration, without changing LL2 behaviour or limit settings; the migration fails on any source without a decided assignment and verifies that none is left unlinked); `external_data_sources` keeps its table structure, columns, keys, constraints, data and existing triggers, with exactly one new deferred constraint trigger (decision 45); a source and its link inserted one after the other in one transaction commit successfully, and a transaction that creates a source without its link fails at commit (7.3); `create_data_source` and `ll2-register-source` create the source and its link in one transaction with unchanged arguments and results; links cannot be deleted or changed; the gate refuses a source without a link; Space-Track has its own scope and shares it with no LL2 source; `launch_library_2_dev` and `launch_library_2_dev_historical` are in one shared scope; the gate locks the scope row and reads `clock_timestamp()` after the lock; with two concurrent processes on two sources of one scope, requests are serialised and counted together in the scope's account windows, while source- and class-specific rules of one source are never applied to the other; an unrecovered `sending` row of one source blocks the other sources of its scope until `fail-stale`; requests in different scopes do not wait for each other's lock; authentication events and block lifting take the same scope lock; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the account-scope lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes and auth events are never updated after their final state or deleted; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
 | **3.5.4 Current GP (explicit scope)** | gp parser and fingerprint v1, `spacetrack-import gp`, random minute, scope in configuration | Guard refuses a second GP run within 60 minutes and outside minutes 10–20 / 40–50; one data request per run; repeated element sets are `unchanged`; current-orbit query follows section 5; missing EPOCH/CREATION_DATE produce warnings |
 | **3.5.5 Per-object history** (separate approval) | `gp_history` for a small object set, ledger, `trigger_type = historical` | No object is downloaded twice; historical observations never become current over regular ones; same `GP_ID` from `gp` and `gp_history` yields one record (if V3 holds) |
 | **Later, separate design** | baseline comparison and `external_catalog_comparisons` (6.7), bulk-file path (6.5), bulk registration service, orbital read model, identification candidates and approved identifications | Each with its own audit and approval |
@@ -1802,8 +1852,12 @@ Where the design accepts an unknown, the decision is in section 17.
   register touches a working importer. Mitigated by the "register, do
   not redesign" rule (7.2), the unchanged LL2 test suite as an
   acceptance criterion, and registration in separate transactions.
-  Accepted side effect: a database failure of the register now stops an
-  LL2 run before sending (7.2 item 6).
+  Accepted side effects: a database failure of the register now stops an
+  LL2 run before sending (`database_error`, 7.2 item 6), and a gate
+  refusal because of an unresolved request in the account scope ends an
+  LL2 run with `rate_limit` (D13, 7.2 item 8). Operators can tell the
+  latter from a real LL2 HTTP 429 only by its error summary, which is
+  why the summary must name the internal request gate.
 * **Cross-source interference** (D10, D12): a shared gate could let one
   source's rules or traffic block another. Mitigated by per-source
   policy, per-account-scope windows and one lock per account scope
@@ -2340,7 +2394,9 @@ The project owner decided on D1, D2 and D4 after the verification in
 section 16 (first step), approved a set of refinements in preparation of
 phase 3.5.3 (second step, 17.5), finalised the remaining open points
 (third step, 17.6), took decisions D10 and D11 on 2026-12-22 (fourth
-step, 17.7), and decision D12 on the same day (fifth step, 17.8). This
+step, 17.7), decision D12 on the same day (fifth step, 17.8), and
+decision D13 (sixth step, 17.9) and decision D14 (seventh step,
+17.10). This
 section records the
 decisions and their status; the design itself is in the sections
 referenced. Nothing is implemented. Table names and functional
@@ -2363,6 +2419,8 @@ approved**.
 | D10 | Request register mandatory for **all** external data sources from phase 3.5.3, including the existing Launch Library 2 integration (adapted in 3.5.3, semantics and functionality unchanged) and every future source; generic registration, gate and account-window mechanism shared; source- and class-specific limits configured separately; Space-Track rules never applied to LL2 | **Approved** (fourth step, 2026-12-22). LL2 limit values and LL2 class names open; account-scope model decided by D12; schema not approved | 3, 7, 7.1, 7.2, 12.1 |
 | D11 | Full SATCAT import outcomes in a separate, append-only, immutable table, proposed name `external_catalog_import_outcomes`, referencing the request and the run, written in the transaction that finalises the run; request rows never updated for it | **Approved** (fourth step, 2026-12-22); concrete schema and the open details of 6.1 A.6 not approved | 6.1 A.4, A.6, C.1 |
 | D12 | Explicit account scopes in a separate table `external_api_account_scopes`; every `ExternalDataSource` belongs to exactly one scope; several sources may share a scope; the request gate locks the scope row (not only the source row) and reads `clock_timestamp()` after the lock; account-wide limits shared within a scope, source- and API-class-specific limits applied separately; Space-Track has its own scope, independent of LL2; interim: `launch_library_2_dev` and `launch_library_2_dev_historical` share one scope, conservatively, with their account identity treated as unknown | **Approved** (fifth step, 2026-12-22); relation stored in the link table `external_data_source_account_scopes` (decision 44), enforced with one deferred constraint trigger on `external_data_sources` (decision 45, option A, final); final columns, constraints, indexes, exact trigger code, downgrade procedure and the scope of `launch_library_2` open | 7, 7.1, 7.2, 7.3, 8.1, 12.1 |
+| D13 | When the generic request gate refuses an LL2 request because a request in the same account scope is still unresolved, the LL2 import run ends `failed` with error category `rate_limit`; the error summary names the internal request gate, states that it is not an HTTP 429 from Launch Library 2, names an unresolved `sending` request as a possible cause and points to `ingestion fail-stale`. Real HTTP 429 handling, waits, retries and LL2 run semantics unchanged | **Approved** (sixth step, 2026-12-22); exact message wording an implementation detail; handling of a refused `/api-throttle/` request decided by D14 | 7.2 item 8, 12, 14 |
+| D14 | A gate refusal of an LL2 `/api-throttle/` request means "throttle status unavailable": the client uses the existing default wait as the fallback, the refusal does not end the `ImportRun` by itself, the next actual LL2 request passes the normal gate again, and if that request is refused because of an unresolved request, D13 applies. Default wait, HTTP 429 handling, retries, request budget, rate-limit counters and other LL2 import semantics unchanged | **Approved** (seventh step, 2026-12-22) | 7.2 item 9, 12 |
 
 ### 17.2 Kinds of statements after this step
 
@@ -2372,8 +2430,8 @@ approved**.
   16.11 full `metadata/true` response). They describe those responses,
   not guarantees.
 * **Approved design decisions**: D1, D2, D4, D5 (future), D6, D7, D8,
-  D9, D10, D11, D12, marked [approved] in 3, 6.1, 6.6, 6.7, 7, 7.1, 7.2,
-  7.3, 8.1 and 12.1.
+  D9, D10, D11, D12, D13, D14, marked [approved] in 3, 6.1, 6.6, 6.7, 7,
+  7.1, 7.2, 7.3, 8.1 and 12.1.
 * **Unconfirmed assumptions**: that the metadata keeps the structure
   observed once and that `Total` is the full match count; that a
   `FILE > N` delta returns the records of the uploads since N
@@ -2401,7 +2459,7 @@ approved**.
 
 | Phase | Resolved now | Still open |
 | --- | --- | --- |
-| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D12 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, `external_catalog_import_outcomes`), worked out in the implementation design, before the migration is written. (2) Decision on the LL2 limit configuration (7.2). (3) Approval of the D12 schema: the columns, constraints and indexes of `external_api_account_scopes` and `external_data_source_account_scopes` and the exact code of their triggers, including the one deferred constraint trigger on `external_data_sources` whose existence is decided (7.3, decision 45), the downgrade procedure, and the scope of `launch_library_2` if that source exists when the migration runs. (4) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
+| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D14 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10) | (1) Approval of the concrete schema for the new tables (`external_api_requests`, `external_api_auth_events`, the rejected-row registration, `external_catalog_import_outcomes`), worked out in the implementation design, before the migration is written. (2) Decision on the LL2 limit configuration (7.2). (3) Approval of the D12 schema: the columns, constraints and indexes of `external_api_account_scopes` and `external_data_source_account_scopes` and the exact code of their triggers, including the one deferred constraint trigger on `external_data_sources` whose existence is decided (7.3, decision 45), the downgrade procedure, and the scope of `launch_library_2` if that source exists when the migration runs. (4) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
 | **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
 | **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
 | **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
@@ -2739,3 +2797,52 @@ migration downgrade; whether requests record their scope; the
 procedure for moving a source; whether the gate also locks the source
 row; the scope of `launch_library_2` and the verification of LL2
 account identities), together with the items still open from 17.7.
+
+### 17.9 Sixth step: LL2 run outcome on a request-gate refusal (D13, 2026-12-22)
+
+| # | Approved decision | Processed in |
+| --- | --- | --- |
+| 46 | **D13.** When the generic request gate refuses an LL2 request because a request in the same account scope is still unresolved, the existing LL2 import run ends with error category `rate_limit`. The error message states explicitly that the refusal comes from the internal request gate, that it is not the same as an HTTP 429 from Launch Library 2, that an unresolved `sending` request can be the cause, and that `ingestion fail-stale` may be needed to recover. The existing handling of real HTTP 429 responses, waits, retries and LL2 run semantics stays unchanged | 7.2 item 8, 12, 14, 17.1 |
+
+**Consistency changes:**
+
+1. 7.2 item 6 called the register failure "the only intended change in
+   failure behaviour". With D13 there are two: `database_error` when
+   the register cannot be written or read (item 6, unchanged), and
+   `rate_limit` when the gate refuses because of an unresolved request
+   (item 8). Item 6 now says so.
+2. `rate_limit` was used for LL2 only after real HTTP 429 responses
+   (`LL2RateLimitError`). It now has two causes, told apart only by the
+   error summary; hence the required wording (7.2 item 8, risk in 14).
+3. The 3.5.3 acceptance criteria (12) and the risk on LL2 regressions
+   (14) now include the gate refusal.
+
+**Not decided by this step** (unchanged, still open): whether a refused
+`/api-throttle/` request ends the run like a refused data request or is
+treated as "throttle status unavailable" (existing fallback to the
+default wait) (since decided by D14, 17.10); LL2 windows, the counting of `/api-throttle/`, LL2
+request class and type names and the stored parameters (7.2); the
+final state and "possibly delivered" mapping of `httpx` errors; whether
+a new attempt references the previous one; the scope of
+`launch_library_2`; and every other item listed as open in 7.3, 17.7
+and 17.8.
+
+### 17.10 Seventh step: gate refusal of `/api-throttle/` (D14, 2026-12-22)
+
+| # | Approved decision | Processed in |
+| --- | --- | --- |
+| 47 | **D14.** When the generic request gate refuses an LL2 `/api-throttle/` request: (1) the throttle status is treated as unavailable ("throttle status unavailable"); (2) the LL2 client uses the existing default wait as the fallback; (3) the refusal does not end the `ImportRun` by itself; (4) the next actual LL2 request passes the normal request gate again; (5) if the gate refuses that actual request because of an unresolved request status, D13 (decision 46) applies: the run ends with `rate_limit` and the error message makes clear that it is an internal gate refusal, not an HTTP 429. The existing default wait and the existing HTTP 429 handling stay unchanged; retries, request budgets, rate-limit counters and other LL2 import semantics are not changed | 7.2 item 9, 12, 17.1 |
+
+**Consistency changes:** 7.2 item 8 pointed to this question as open;
+it now refers to item 9. The D13 row in 17.1 and the open list of 17.9
+are annotated as decided by D14. The 3.5.3 acceptance criteria (12)
+include the new behaviour. No contradiction with D10, D12 or D13 was
+found: D14 reuses the existing "throttle status unavailable" path of
+the client and only adds the gate refusal as one more cause for it.
+
+**Still open** (not decided by this step): LL2 windows and whether
+`/api-throttle/` counts towards them; LL2 request class and type names
+and the stored parameters; the final state and "possibly delivered"
+mapping of `httpx` errors; whether a new attempt references the
+previous one; the scope of `launch_library_2`; and every other item
+listed as open in 7.3, 17.7, 17.8 and 17.9.
