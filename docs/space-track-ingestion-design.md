@@ -59,7 +59,13 @@ refusal without changing the run, `completed` as soon as response
 headers are received, an active administrator for unblocking, locked
 downgrade checks, retry rules in the database, the remaining auth
 reason categories and LL2 request types by HTTP operation. Where
-earlier text differs, 17.13 takes precedence. Everything in this
+earlier text differs, 17.13 takes precedence. The eleventh step
+(17.14, 2026-12-22, decision group D24) corrects the documents: a
+throttle request of a run that has already ended is never a D14 case,
+the unblock checks and records the administrator atomically under a
+row lock, the XID check before heartbeat commits is a conservative
+guard, PostgreSQL 13 is the minimum for the register, and a start-up
+check compares the stale threshold with the heartbeat gap. Everything in this
 document is design: no code, schema, migration, configuration or test
 has been changed for it.
 
@@ -1213,10 +1219,27 @@ boundary: when that session has no uncommitted data and holds no row
 lock, so a heartbeat commit never commits half of a data transaction
 and never competes with the importer's own `ImportRun` lock. A second
 session is never used to write a heartbeat while the importer may hold
-the run lock (that would wait on the importer itself). The stale
-threshold must be larger than the longest possible gap between two
-committed heartbeats; the implementation validates this against the
-configured timeouts.
+the run lock (that would wait on the importer itself). The safe
+boundary is guaranteed by the importer's structure and guarded in the
+database by the transaction-id check `pg_current_xact_id_if_assigned()`
+[approved, D24]: `NULL` means no transaction id has been assigned in
+the transaction (no row written, no row lock taken), and allows the
+heartbeat; any other result refuses it, conservatively. The check is
+not an exact detector of uncommitted writes or locks: an id stays
+assigned for example after a write that was rolled back to a
+savepoint, so a safe heartbeat can be refused; a refusal stops the run
+with `internal_error` instead of risking a partial commit. The
+register therefore requires **PostgreSQL 13 or later**, checked at
+start-up [approved, D24]; the repository documents PostgreSQL 16 for
+development and tests and declares no general minimum version. The
+stale threshold must be at least **twice** the configured maximum gap
+between two committed heartbeats; a start-up check refuses any
+configuration that does not meet this [approved, D24]. Because HTTP
+timeouts apply per operation and some database phases have no
+configured bound, that maximum is conditional, not proven (open,
+O-32); the start-up check states its assumptions instead of declaring
+a configuration safe. The PostgreSQL behaviour of the transaction-id
+check is to be proven by tests.
 
 **Recovery** [approved, D16]. `ingestion fail-stale` recovers request
 rows together with their run:
@@ -1455,6 +1478,16 @@ maximum). Only what is needed to register requests correctly changes:
    consecutive-429 counter and every other part of the LL2 import
    semantics. Item 6 (register cannot be written or read) is not
    changed by D14.
+
+   **Scope of D14** [approved, D24, clarification only]: D14 applies to
+   a gate refusal of the throttle request **while the own run is still
+   `running`**. When the own run has already ended (detected by the
+   heartbeat before the request, by the gate with
+   `import_run_not_running`, or while the body is read), the throttle
+   request is handled as in item 8 ("Distinguished from a refusal
+   because the own run is no longer running", D22): no HTTP request,
+   `internal_error` with `import_run_not_running`, no "throttle status
+   unavailable" and no default wait. D14 itself is unchanged.
 10. **Uncertain HTTP-client errors are handled conservatively**
     [approved, D15]: for every LL2 attempt that reached `sending`, the
     client records a final state, also when an unexpected error occurs
@@ -2051,6 +2084,17 @@ exact options and implementation are part of phase 3.5.3), which:
   explicitly and resolved to an existing user in `users`) and a
   mandatory, non-empty `--reason` [approved, D20, D23]; without either
   it refuses; actor and reason are recorded append-only;
+* checks the administrator and records the event **atomically**
+  [approved, D24]: in one transaction it takes the account-scope lock,
+  then locks the actor's `users` row with `SELECT … FOR SHARE`, checks
+  `role` and `is_active` under that lock, derives the block status and
+  inserts the event, then commits. A concurrent deactivation or role
+  change waits for the commit (or is seen, if it committed first), so
+  the recorded actor was an active administrator when the event was
+  committed. Lock order: account scope, then the user row; transactions
+  that write `users` rows never take the scope lock, so no deadlock
+  cycle arises. To be proven by PostgreSQL concurrency tests
+  (implementation design 12.3);
 * refuses when no block is active;
 * appends one `auth_block_cleared` event under the account-scope lock
   (7.3);
@@ -2945,8 +2989,8 @@ phase 3.5.3 (second step, 17.5), finalised the remaining open points
 step, 17.7), decision D12 on the same day (fifth step, 17.8), and
 decision D13 (sixth step, 17.9), decision D14 (seventh step, 17.10),
 decisions D15–D17 (eighth step, 17.11), decisions D18–D20 (ninth
-step, 17.12) and decisions D21–D23 (tenth step, 17.13). This section
-records the
+step, 17.12), decisions D21–D23 (tenth step, 17.13) and the corrections
+D24 (eleventh step, 17.14). This section records the
 decisions and their status; the design itself is in the sections
 referenced. Nothing is implemented. Table names and functional
 requirements are approved; **no concrete schema or migration is
@@ -2979,6 +3023,7 @@ approved**.
 | D21 | Run timestamps and heartbeat visibility: `started_at`, `heartbeat_at` and `completed_at` of every `ImportRun` are set by PostgreSQL (`clock_timestamp()`), with the existing timestamp checks kept valid; a heartbeat is committed and visible to other transactions before every potentially long HTTP wait (each HTTP attempt, and periodically while a response body is read and while waiting), written by the importer's own session only at safe commit boundaries (no uncommitted data, no row lock held), never by a second session competing for the `ImportRun` lock; the LL2 lookup batch performs its HTTP lookups before its data writes and commits those writes before the scope-check request (an explicit change of transaction semantics); observations and payloads already collected stay intact | **Approved** (tenth step, 2026-12-22); the PostgreSQL proofs (implementation design 6.9) not yet run | 7.1, 7.2 items 5 and 11, 12.1, 14 |
 | D22 | Request outcomes and LL2 types: when the gate (or the heartbeat before an attempt) finds that the own run has already ended, nothing is sent, the request registration is finalised correctly, LL2 reports `internal_error` with `import_run_not_running`, the run status is left unchanged and the CLI exits non-zero; as soon as response headers are received the request is `completed`, also when reading or decoding the body fails afterwards, with that body failure recorded separately and never as `transport_error`; the retry rules are also enforced in the database (no branches, at most one direct follow-up, allowed status of the previous attempt per approved retry reason); LL2 request types follow the actual HTTP operation (`launch_id_lookup`, `launch_scope_check`, `launch_detail`, listings as `launch_window_list`/`launch_next_page`), with no separate reconciliation type | **Approved** (tenth step, 2026-12-22); the per-exception-type mapping stays an implementation and test item | 7.1, 7.2 items 2, 8 and 10 |
 | D23 | Auth administration and downgrade, refined: unblocking requires an existing **and active** administrator and a non-empty reason, both recorded append-only; `auth_success` has the reason category `whoami_logged_in_true`; a catch-all `unrecognized_auth_outcome` records unrecognised authentication outcomes as `auth_failure_unknown`, which count towards the existing blocking rule; non-authentication failures (transport errors, unreadable bodies, gate refusals, register or internal errors) are never recorded as unknown authentication failures; the downgrade locks all new tables in a fixed, documented order before its emptiness check | **Approved** (tenth step, 2026-12-22) | 7.3, 8.1 |
+| D24 | Document corrections for phase 3.5.3: a gate or heartbeat finding that the own run has ended always yields `LL2ImportRunNotRunningError` (`internal_error`, `import_run_not_running`), also for `/api-throttle/`, and never "throttle status unavailable" or the default wait; D14 applies only while the own run is `running`; the unblock checks the active administrator and records the event in one transaction, with the account-scope lock first and then `FOR SHARE` on the user row; the XID check before a heartbeat commit is a conservative, fail-closed guard, not an exact detector; the register requires PostgreSQL 13 or later, checked at start-up; a start-up check requires the stale threshold to be at least twice the configured heartbeat gap | **Approved** (eleventh step, 2026-12-22); D13, D14, D21–D23 unchanged in content; a reliable upper bound for the heartbeat gap open (O-32) | 7.1, 7.2 item 9, 8.1 |
 
 ### 17.2 Kinds of statements after this step
 
@@ -2989,7 +3034,7 @@ approved**.
   not guarantees.
 * **Approved design decisions**: D1, D2, D4, D5 (future), D6, D7, D8,
   D9, D10, D11, D12, D13, D14, D15, D16, D17, D18, D19, D20, D21, D22,
-  D23, marked
+  D23, D24, marked
   [approved] in 3, 6.1, 6.6, 6.7, 7, 7.1, 7.2, 7.3, 8.1 and 12.1.
 * **Recommendations, not approved**: the pure decision function for
   testing the database clock (14), now worked out in the implementation
@@ -3036,7 +3081,7 @@ approved**.
 
 | Phase | Resolved now | Still open |
 | --- | --- | --- |
-| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D23 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10); register details, LL2 classes, types, allowlist and no LL2 windows (D15), run lock, unresolved requests and recovery (D16), scope keys including `launch_library_2`, `account_scope_key`, rejected-row table name, auth actor and SQLite exclusion (D17) decided (17.11); stale threshold, missing heartbeat, database clock and `fail-stale` locks (D18), outcome classification, linear retry chain and own-run refusal (D19), unblock, auth reason categories and downgrade (D20) decided (17.12); run timestamps and heartbeat visibility (D21), own-run refusal, `completed` on received headers, retry rules in the database and LL2 types (D22), active administrator, final reason categories and locked downgrade check (D23) decided (17.13); the implementation design exists ([phase-3-5-3-implementation-design.md](phase-3-5-3-implementation-design.md)) | (1) The separate **implementation design** (written, under review; its remaining open points are listed in its section 13 and in 17.12): exact DDL of the new tables (`external_api_account_scopes`, `external_data_source_account_scopes`, `external_api_requests`, `external_api_auth_events`, `external_catalog_import_outcomes`, `external_catalog_rejected_records`), the final code of all triggers including the one deferred constraint trigger on `external_data_sources` (decision 45), the transaction sequences, the migration with backfill and downgrade, the SQLAlchemy implementation, the handling of deferred-trigger errors and the test plan. (2) Approval of that implementation design, before the migration is written. The PostgreSQL proofs it lists (lock compatibility of `FOR NO KEY UPDATE` with foreign-key checks, the TRUNCATE assumption, the `fail-stale` lock order, the database clock, the heartbeat visibility of D21) stay open until they pass; they are the first implementation step and gate the register and the LL2 integration.  (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
+| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D24 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10); register details, LL2 classes, types, allowlist and no LL2 windows (D15), run lock, unresolved requests and recovery (D16), scope keys including `launch_library_2`, `account_scope_key`, rejected-row table name, auth actor and SQLite exclusion (D17) decided (17.11); stale threshold, missing heartbeat, database clock and `fail-stale` locks (D18), outcome classification, linear retry chain and own-run refusal (D19), unblock, auth reason categories and downgrade (D20) decided (17.12); run timestamps and heartbeat visibility (D21), own-run refusal, `completed` on received headers, retry rules in the database and LL2 types (D22), active administrator, final reason categories and locked downgrade check (D23) decided (17.13); the implementation design exists ([phase-3-5-3-implementation-design.md](phase-3-5-3-implementation-design.md)) | (1) The separate **implementation design** (written, under review; its remaining open points are listed in its section 13 and in 17.12): exact DDL of the new tables (`external_api_account_scopes`, `external_data_source_account_scopes`, `external_api_requests`, `external_api_auth_events`, `external_catalog_import_outcomes`, `external_catalog_rejected_records`), the final code of all triggers including the one deferred constraint trigger on `external_data_sources` (decision 45), the transaction sequences, the migration with backfill and downgrade, the SQLAlchemy implementation, the handling of deferred-trigger errors and the test plan. (2) Approval of that implementation design, before the migration is written. The PostgreSQL proofs it lists (lock compatibility of `FOR NO KEY UPDATE` with foreign-key checks, the TRUNCATE assumption, the `fail-stale` lock order, the database clock, the heartbeat visibility of D21, the XID sentinel, the atomic unblock of D24) stay open until they pass; they are the first implementation step and gate the register and the LL2 integration.  (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
 | **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
 | **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
 | **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
@@ -3604,6 +3649,9 @@ changed.
    own-run refusal. Not decided: the run row is already final in this
    case (finished runs are immutable, `import_runs_guard_update`), so
    "the run ends with `internal_error`" cannot overwrite it (O-28).
+   *Superseded by D24 (17.14):* a throttle request of an ended run is
+   not a D14 case; it raises the own-run error directly, without the
+   default wait.
 9. **Downgrade "refuse while any of the new tables contains rows"** (7.3
    recommendation) versus the seed rows that always exist: resolved by
    decision 77.
@@ -3671,7 +3719,10 @@ changed, and no PostgreSQL test has been run.
    "throttle status unavailable" (D14); when the heartbeat before that
    request already finds the run ended, decision 81 applies directly,
    because no request is attempted (D14 covers gate refusals of a
-   throttle request, not a run that has ended).
+   throttle request, not a run that has ended). *Made explicit by D24
+   (17.14):* the same holds when only the gate (reason
+   `import_run_not_running`) or the body-read heartbeat detects the
+   ended run.
 2. **State machine**: unchanged. `completed` on received headers is the
    existing transition `sending` → `completed`; the separate body
    outcome is an additional field, not a status. `transport_error` is
@@ -3728,4 +3779,62 @@ changed, and no PostgreSQL test has been run.
   (implementation design 6.9);
 * the approval of the implementation design as a whole;
 * outside phase 3.5.3: LL2 account identities (O-18), the scope move
+  procedure, outcome rows for deltas.
+
+### 17.14 Eleventh step: document corrections (D24, 2026-12-22)
+
+A targeted correction round on both design documents. It resolves two
+inconsistencies, clarifies one mechanism and decides O-30 and O-31 of
+the implementation design. Numbering continues from 86. Nothing is
+implemented; no code, schema, migration, configuration or test was
+changed, and no PostgreSQL test has been run.
+
+| # | Approved decision | O-point | Processed in |
+| --- | --- | --- | --- |
+| 87 | When the own `ImportRun` is no longer `running`, no HTTP request is sent, also not to `/api-throttle/`; the result is always `LL2ImportRunNotRunningError` with `internal_error` and `import_run_not_running`, whether detected by the heartbeat before the request, by the gate or while a body is read. It is never turned into "throttle status unavailable" and never leads to the default wait. D14 applies only to a gate refusal of `/api-throttle/` while the own run is still `running`, and its handling in that case is unchanged | O-33 | 7.2 item 9; implementation design 9.5 |
+| 88 | `spacetrack-auth-unblock` checks the actor and records `auth_block_cleared` in one transaction: account-scope lock first, then `SELECT … FOR SHARE` on the actor's `users` row, then the check of `role` and `is_active`, the block status and the insert, then commit. The check and the event are atomic | O-34 | 8.1; implementation design 6.1, 6.2, 8.3 |
+| 89 | The check `pg_current_xact_id_if_assigned()` before a heartbeat commit is a conservative, fail-closed guard: `NULL` means that no transaction id has been assigned in the transaction; a non-`NULL` result does not prove that uncommitted writes or relevant locks exist (for example after a write rolled back to a savepoint) and refuses the heartbeat anyway. The requirement that heartbeats are only committed at a safe transaction boundary (decision 79) is unchanged | O-35 | 7.1; implementation design 6.8 |
+| 90 | The register requires PostgreSQL 13 or later (for `pg_current_xact_id_if_assigned()`), checked at start-up; no compatibility implementation with `txid_current_if_assigned()`. Basis: the repository documents PostgreSQL 16 (`postgis/postgis:16-3.4`) for development and tests and no older version; it declares no project-wide minimum, and none is claimed here | O-30 | 7.1; implementation design 6.10 |
+| 91 | A start-up check refuses any configuration in which the stale threshold is less than twice the configured maximum heartbeat gap, computed from the actual client timeouts and constants (193 s with the current defaults, against 1,800 s); because that gap is conditional (per-operation HTTP timeouts, register lock waits and database phases are not bounded), the check states its assumptions and does not declare a configuration safe; a reliable bound is open (O-32) | O-31 | 7.1; implementation design 6.10 |
+
+**Inconsistencies resolved:**
+
+1. **Throttle request of an ended run**: the implementation design
+   (9.5) treated every gate refusal of `/api-throttle/`, including
+   `import_run_not_running`, as D14, which contradicted decision 81 and
+   17.13. Corrected by decision 87 and an explicit decision table in
+   9.5. 17.12 contradiction 8 and 17.13 consistency item 1 are
+   annotated, not rewritten.
+2. **Race at unblocking**: the active-administrator check and the event
+   insert were not guaranteed to be atomic. Corrected by decision 88.
+
+**Consistency checks:**
+
+* D13 and D14 are unchanged in content; decision 87 only states the
+  limit of D14 that 17.13 already implied.
+* D21, D22 and D23 stay; decision 89 clarifies how decision 79 is
+  guarded and does not weaken the boundary; decision 88 refines how
+  decision 85 is executed.
+* The lock order account scope → source → `ImportRun` (decision 61) is
+  unchanged; the user row is locked only by the unblock, after the
+  scope lock, and no transaction that writes `users` rows takes a scope
+  lock.
+* The earlier estimate of the heartbeat gap in the implementation
+  design (about 130 s) was too low (it left out the pool and write
+  timeouts and the backoff); the corrected conditional bound is 193 s.
+* No contradiction with D1–D23 otherwise.
+
+**Still open after this step:**
+
+* O-32: a reliable upper bound for the heartbeat gap (user decision;
+  options in the implementation design 6.10);
+* PostgreSQL evidence, none of it run yet, including the new tests for
+  the sentinel (PG-H8, PG-H13), the start-up checks (PG-H14, PG-H15)
+  and the atomic unblock (PG-A13 … PG-A17), besides the evidence listed
+  in 17.13;
+* the per-exception-type mapping (decision 72); confirmation by a unit
+  test that the client's httpx timeout sets the write and pool timeouts
+  to the read value;
+* the approval of the implementation design as a whole;
+* outside phase 3.5.3: LL2 account identities, the scope move
   procedure, outcome rows for deltas.

@@ -8,7 +8,9 @@ starts only after this design is approved (design document
 Revised on 2026-12-22 after the owner's decisions on O-1 … O-24
 (design document 17.12, D18–D20), and again after the decisions on
 O-26 … O-29, O-7a, O-8a, O-11a, O-14a and O-16 (design document 17.13,
-D21–D23); see the change history in section 16. **No PostgreSQL test
+D21–D23), and after the document corrections of D24 (design document
+17.14: throttle request of an ended run, atomic unblock, XID sentinel,
+O-30, O-31); see the change history in section 16. **No PostgreSQL test
 mentioned in this document has been run.**
 
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
@@ -1359,6 +1361,7 @@ transaction with category `rate_limit`, and the client raises
 | L-req | row lock on a request row, implicit `FOR NO KEY UPDATE` from `UPDATE` | gate, finalisation, recovery | one register transaction |
 | KS-req | `FOR KEY SHARE` on a request row | FK checks of outcome, rejected-row, auth-event and retry inserts | the inserting transaction |
 | KS-source | `FOR KEY SHARE` on the source row | FK checks of auth-event inserts and link inserts | the inserting transaction |
+| S-user | row lock on the actor's `users` row, `FOR SHARE` [Approved, decision 88] | `spacetrack-auth-unblock` only | the unblock transaction |
 
 PostgreSQL row-lock conflicts (documented behaviour; the relevant cells
 must be proven in this code base, section 6.6):
@@ -1382,7 +1385,13 @@ ImportRun** [Approved, decision 61]. Applied:
   rows of that run.
 * Backstop: L-scope, then L-req rows; no run lock (finished runs are
   immutable).
-* Unblock: L-scope; KS-source and KS-user from the event insert.
+* Unblock: L-scope, then S-user (`FOR SHARE` on the actor's `users`
+  row) [Approved, decision 88]; KS-source and KS-user from the event
+  insert (KS-user is compatible with the S-user lock the same
+  transaction holds). No other transaction that takes L-scope locks a
+  `users` row, and the transactions that write `users` rows (login,
+  password reset, session handling, `create-admin`) never take L-scope,
+  so this order cannot form a cycle.
 * Run creation (LL2, Space-Track): L-source, inserts into `import_runs`;
   no scope lock.
 * Importer data transactions: L-run, inserts of payloads, observations,
@@ -1618,32 +1627,64 @@ while the importer holds the run lock (`FOR NO KEY UPDATE`, from a
 data write), an `UPDATE` of the run row from another session would
 wait for the importer itself, a hang PostgreSQL cannot detect.
 
-**Safe commit boundary.** A heartbeat commit is allowed only when the
-importer's transaction has no uncommitted writes and holds no row
-lock. This is checked in the database, not inferred from the ORM
-(flushed writes are invisible to `Session.new`/`dirty`):
+**Safe commit boundary** [Approved requirement, decision 79]. A
+heartbeat may only be committed at a safe transaction boundary: the
+importer's transaction must contain no uncommitted data and hold no
+row lock. The importer's structure guarantees this (every heartbeat
+point lies after a commit, section 6.8 phases), and a database
+**sentinel** checks it as a conservative, fail-closed guard, because
+flushed writes are invisible to `Session.new`/`dirty`:
 
 ```python
 def commit_heartbeat(db: Session, run_id: int) -> None:
-    pending = db.scalar(text("SELECT pg_current_xact_id_if_assigned()"))
-    if pending is not None:          # the transaction wrote a row or holds a row lock
-        raise HeartbeatBoundaryError(run_id)   # programming error: never commit half a batch
+    xid = db.scalar(text("SELECT pg_current_xact_id_if_assigned()"))
+    if xid is not None:              # a transaction id was assigned at some point in this transaction
+        raise HeartbeatBoundaryError(run_id)   # fail closed: never risk committing half a batch
     ImportRunService(db, registry).heartbeat_import_run(run_id)   # run lock, _touch(_db_now)
     db.commit()
 ```
 
-PostgreSQL assigns a transaction id at the first write, including a
-row lock (`FOR NO KEY UPDATE` sets `xmax`), and not for plain reads;
-`pg_current_xact_id_if_assigned()` (PostgreSQL 13 and later;
-`txid_current_if_assigned()` on older versions) therefore returns NULL
-exactly when the transaction has nothing to commit except reads.
-Both properties are to be proven by PG-H7 and PG-H8; the server
-version is to be confirmed (it is not recorded in the repository).
-`HeartbeatBoundaryError` is an internal error (category
-`internal_error`), so a violation of the boundary stops the run loudly
-instead of committing partial data. The heartbeat itself takes the run
-lock in the importer's own session and releases it at the commit, so
-it never competes with a lock the importer holds.
+**Semantics of the sentinel** [Clarified, decision 89; PostgreSQL
+behaviour to be proven]:
+
+* `NULL` means that **no transaction id has been assigned** in the
+  current transaction. PostgreSQL assigns one at the first row write
+  and at the first row lock (`SELECT … FOR UPDATE / FOR NO KEY UPDATE /
+  FOR SHARE / FOR KEY SHARE`, which set `xmax`), also when that
+  happens inside a savepoint (the top-level transaction then gets an
+  id as well). Plain reads assign none. So `NULL` implies that the
+  transaction has written no row and taken no row lock, which is what
+  the boundary needs.
+* A non-`NULL` result does **not** prove that uncommitted writes or
+  relevant locks exist *now*. An id, once assigned, stays assigned for
+  the rest of the transaction: for example after a write inside a
+  savepoint that was rolled back (`ROLLBACK TO SAVEPOINT`), the write
+  is gone, its row locks are released, and the id remains.
+* The sentinel does **not** detect locks that assign no transaction
+  id, such as table-level locks (`LOCK TABLE`) or advisory locks; the
+  importer takes neither, and they are not relevant to the boundary
+  (the run-row lock is a row lock).
+* It is therefore **not** an exact detector of uncommitted writes or
+  locks. It is used only as a conservative guard: `NULL` → the
+  heartbeat may be committed; non-`NULL` → refuse, even when the
+  transaction would in fact have been safe to commit. A refusal raises
+  `HeartbeatBoundaryError` (category `internal_error`): nothing is
+  committed, the importer rolls back its transaction and fails the run
+  with `internal_error`, as for any internal error. In the designed
+  flow a refusal does not occur, because every heartbeat point follows
+  a commit or a rollback (which start a new transaction without an
+  id); a refusal therefore signals a code path that violates the
+  boundary, or a false positive such as a rolled-back savepoint write
+  without a following commit. Both are made visible instead of being
+  committed.
+
+The behaviour (id assignment by writes and row locks, persistence after
+a savepoint rollback, `NULL` after plain reads and after a new
+transaction) is a PostgreSQL property that is **to be proven** by
+PG-H7, PG-H8 and PG-H13 in this code base. The function requires
+PostgreSQL 13 or later (O-30, section 6.10). The heartbeat itself
+takes the run lock in the importer's own session and releases it at
+the commit, so it never competes with a lock the importer holds.
 
 **Hooks in the client** (both call `commit_heartbeat`):
 
@@ -1653,14 +1694,10 @@ it never competes with a lock the importer holds.
 | `on_body_progress` | while a streamed body is read (section 9.4) | at most every `HEARTBEAT_INTERVAL_SECONDS` (60 s), measured with a monotonic process clock; it decides only *when* to write, never whether a run is stale |
 | `on_wait` (existing) | during rate-limit waits | every 60 s chunk, as today; now with the boundary check |
 
-Maximum age of the committed heartbeat while the run is alive ≈ one
-connect timeout + one read timeout (waiting for headers) or one
-heartbeat interval + one read timeout (during a body), about 130 s with
-the defaults (10 s, 60 s, 60 s). **Configuration check** [Proposal]: the
-importer refuses to start (`configuration` error) unless the central
-stale threshold is at least twice that bound; with the default of 30
-minutes the margin is large. Tests use small values with the same
-ratio.
+The maximum gap between two committed heartbeats and the start-up
+check against the stale threshold are worked out in section 6.10 (O-31).
+(The earlier estimate of about 130 s in this section was too low: it
+left out the pool and write timeouts and the backoff; see 6.10.)
 
 **Restructured lookup batch** [Approved, decision 80]. Every other LL2
 HTTP call already happens with no uncommitted writes (`_walk` and
@@ -1724,11 +1761,102 @@ clock only.
 | PG-H5 | as PG-H2, at a moment the importer holds the run lock (phase B) | `fail-stale` | `SKIP LOCKED` | run skipped, no wait, no deadlock | — |
 | PG-H6 | importer stopped mid-batch (thread abandoned with a request `sending`, session closed without commit) | after the threshold: gate of the second source, then `fail-stale`, then the gate again | real stale run | first gate refuses (D13); `fail-stale` fails the run (`interrupted`) and makes the row `unknown`; second gate `ALLOW` | unrecovered dead runs |
 | PG-H7 | importer session after a data write (insert) and after `_lock_import_run` without a write | `commit_heartbeat` | boundary check | `HeartbeatBoundaryError`, nothing committed (negative controls); a read-only transaction passes | half-committed batches |
-| PG-H8 | session that only ran `SELECT` / that ran `SELECT ... FOR NO KEY UPDATE` | `pg_current_xact_id_if_assigned()` | the PostgreSQL property the check relies on | NULL / not NULL | a check that cannot detect row locks |
+| PG-H8 | session that only ran `SELECT` / that ran `SELECT ... FOR NO KEY UPDATE` / `FOR SHARE` / `FOR KEY SHARE` / a write inside a savepoint that was released; and a new transaction after `COMMIT` and after `ROLLBACK` | `pg_current_xact_id_if_assigned()` | the PostgreSQL property the sentinel relies on | NULL / not NULL / not NULL / not NULL / not NULL; NULL after `COMMIT` and after `ROLLBACK` | a sentinel that misses row locks or savepoint writes |
 | PG-H9 | two `fail-stale` workers and a live importer heartbeating, plus a really stale run in the same scope | concurrent threads | concurrent recovery | the stale run is failed once, the live run never; no deadlock (no `deadlock_timeout` error), no wait longer than the lock timeout | deadlocks, double recovery |
 | PG-H10 | as PG-H1; the scope-check request fails (transport) after phase B | importer | changed commit point | the batch's registrations and failed records are committed, the run is `failed`; a retry run records them as `duplicate` | undocumented semantics |
 | PG-H11 | run failed by `fail-stale` while the importer is in phase A | next `before_attempt` | own run ended | no request row planned; `internal_error`, `import_run_not_running`; run row unchanged; non-zero exit | heartbeats on ended runs |
 | PG-H12 | importer heartbeat and a concurrent `complete_import_run`-like writer of the same run (raw SQL holding `FOR NO KEY UPDATE`) | heartbeat waits | serialisation | heartbeat waits until the holder commits (proven via `pg_stat_activity`), then proceeds | lost updates of the run row |
+| PG-H13 | importer session: `SAVEPOINT`, insert (for example a failed record), `ROLLBACK TO SAVEPOINT`, no commit | `commit_heartbeat` | conservative refusal of the sentinel (decision 89) | `pg_current_xact_id_if_assigned()` is not NULL although the write was rolled back and no row lock is held; `commit_heartbeat` raises `HeartbeatBoundaryError`; nothing is committed (the heartbeat value is unchanged when read from another session); after the importer's rollback the run fails with `internal_error`. The test documents this false positive as expected behaviour | a sentinel presented as exact |
+| PG-H14 | server version reported below / at / above `130000` (version check function fed with the value read from `current_setting`, plus one real call against the test database) | start-up check (O-30) | minimum version | refuse with `configuration` error below 13; pass at 13 and on the test database (PostgreSQL 16) | running on a server without `pg_current_xact_id_if_assigned()` |
+| PG-H15 | settings with `stale threshold < 2 · B` (for example read timeout 900 s with the default threshold) and with the defaults | start-up check (O-31) | margin rule | refuse with `configuration` error naming the values; defaults pass and the assumptions warning is logged | silently accepting an unsafe configuration |
+
+### 6.10 Start-up checks: PostgreSQL version and heartbeat margin (O-30, O-31)
+
+**O-30, minimum PostgreSQL version** [Decided, decision 90].
+
+Facts from the repository: the development database is
+`postgis/postgis:16-3.4` (`docker-compose.yml`), and the documented
+PostgreSQL test database uses the same image (`docs/data-model.md`,
+"PostgreSQL tests"). That is PostgreSQL 16. No other version is named
+anywhere in the repository documentation or configuration, and **no
+general minimum PostgreSQL version of the project is declared**; no
+production database version is recorded.
+
+Choice: the new ingestion register requires **PostgreSQL 13 or
+later**, the version that provides `pg_current_xact_id_if_assigned()`.
+No compatibility implementation with the deprecated
+`txid_current_if_assigned()` is built, because no supported
+environment older than 13 is documented. This sets a requirement for
+this feature; it does not claim an existing project-wide minimum
+version. **Start-up check** [Proposal: code]: before an importer
+(LL2 or Space-Track) creates or starts a run, it reads
+`current_setting('server_version_num')::int` and refuses with a
+`configuration` error below `130000`, naming the found version. The
+check runs once per process, in its own read-only transaction. If a
+deployment older than 13 must be supported later, that is a new
+decision (compatibility implementation or upgrade).
+
+**O-31, heartbeat margin** [Decided structure, decision 91; values
+below are from the repository; the bound is conditional, O-32].
+
+Values from the repository:
+
+| Value | Source | Default |
+| --- | --- | --- |
+| connect timeout | `LL2Settings.connect_timeout_seconds` (`LL2_CONNECT_TIMEOUT_SECONDS`) | 10 s |
+| read timeout | `LL2Settings.read_timeout_seconds` (`LL2_READ_TIMEOUT_SECONDS`) | 60 s |
+| write and pool timeout | `httpx.Timeout(read_timeout, connect=connect_timeout)` in `LL2Client` sets write and pool to the read value (httpx semantics; to be confirmed by a unit test that reads the client's `timeout`) | 60 s each |
+| heartbeat interval, wait chunk | `HEARTBEAT_INTERVAL_SECONDS` in `client.py`; `_wait` calls `on_wait` before each chunk of at most that length | 60 s |
+| backoff before attempt 2 / 3 | `BACKOFF_BASE_SECONDS · 2^(n−1) + jitter`, `jitter = random.random()` (< 1 s), `MAX_ATTEMPTS = 3` | < 2 s / < 3 s |
+| longest rate-limit wait | `max_rate_limit_wait_seconds` | 3,600 s, but split into 60 s chunks with a heartbeat each |
+| stale threshold | central setting (decision 67) | 30 min = 1,800 s |
+
+Gap components between two committed heartbeats of a live run:
+
+| Phase | Bound from configuration | Default |
+| --- | --- | --- |
+| before headers (heartbeat at `before_attempt`, then `plan`, gate, send) | pool + connect + write + read timeout, **assuming the headers arrive within one read operation** | 190 s |
+| during a streamed body | heartbeat interval + read timeout (one chunk read after the last progress heartbeat) | 120 s |
+| during a rate-limit wait | wait chunk | 60 s |
+| between a failed attempt and the next `before_attempt` | maximum backoff | < 3 s |
+
+Configured bound `B = max(before headers, body, wait) + maximum backoff`
+= 190 s + 3 s = **193 s** with the defaults. **Start-up validation**:
+the importer refuses to start (`configuration` error naming the values)
+unless `stale threshold ≥ 2 · B`; defaults: 1,800 s ≥ 386 s, satisfied
+with a wide margin. `B` is computed from the client's actual timeout
+object and constants, so changed environment values (for example
+`LL2_READ_TIMEOUT_SECONDS=900`) are checked as well. The same rule
+applies to the Space-Track client once its timeouts exist; no
+Space-Track values are assumed here.
+
+**Why `B` is not a proven maximum (O-32, open).** The repository does
+not allow a reliable upper bound:
+
+1. httpx timeouts apply **per operation**, not per request: the read
+   timeout limits each wait for data, so a server that sends header
+   bytes slowly, each within the read timeout, can keep the phase
+   before headers going longer than `B`. During the body this is
+   covered by the progress heartbeat; before the headers no hook runs.
+2. The register transactions before sending (`plan`, the gate) wait
+   for the account-scope lock without a lock timeout; their duration is
+   bounded only by the other register transactions of the scope.
+3. Database work between heartbeats (lookup-batch phase B, SATCAT
+   storage batches, in-memory validation) has no configured bound; no
+   database margin value exists in the repository, and none is
+   invented.
+
+Therefore the start-up validation does **not** declare a configuration
+safe. It refuses every configuration that fails even the conditional
+bound, and on every start it logs that the check rests on assumptions
+1–3 (until O-32 is decided). In addition [Proposal], the importer
+measures with a monotonic process clock the time since its last
+committed heartbeat; when a gap exceeds half the stale threshold it
+logs an error with run id and gap, so a violated assumption becomes
+visible. Possible ways to close O-32, each a separate decision because
+it changes behaviour: a total deadline per attempt until the headers
+arrive; a lock timeout for register transactions; a heartbeat inside
+long database phases.
 
 ---
 
@@ -1909,11 +2037,56 @@ SELECT count(*) FROM external_api_auth_events
     characters, stored after `redact_sensitive_text`.
   * No `--source` option in 3.5.3: the only Space-Track source key is
     `spacetrack` [Proposal].
-  * One transaction: L-scope of the source's scope; derive the block
-    status (section 8.2); refuse when no block is active; insert
-    `auth_block_cleared` with `reason_category = 'administrator_unblock'`,
-    `actor_type = 'administrator'`, `actor_user_id`, the reason, and no
-    run or request; commit.
+  * **One atomic transaction** [Approved, decision 88; SQL Proposal].
+    Checking the actor and registering the event happen in the same
+    transaction, with the actor's row locked, so the administrator
+    cannot be deactivated or lose the role between the check and the
+    event:
+
+    ```sql
+    BEGIN;
+    SET LOCAL lock_timeout = '10s';                                   -- Proposal
+    SELECT id FROM external_api_account_scopes
+     WHERE id = :scope_id FOR UPDATE;                                 -- 1. L-scope
+    SELECT id, role, is_active FROM users
+     WHERE email = :normalised_email FOR SHARE;                       -- 2. S-user
+    -- 3. refuse (ROLLBACK) when no row, role <> 'admin' or NOT is_active
+    -- 4. derive the block status (section 8.2); refuse when not blocked
+    INSERT INTO external_api_auth_events (... 'auth_block_cleared',
+           'administrator_unblock', :reason, 'administrator', :user_id ...);
+    COMMIT;                                                           -- 5. releases both locks
+    ```
+
+    * `FOR SHARE` conflicts with every `UPDATE` of that row (an
+      `UPDATE` takes `FOR NO KEY UPDATE` or `FOR UPDATE`), so a
+      concurrent deactivation or role change waits until the unblock
+      commits; an `UPDATE` committed before the lock is seen, because
+      under `READ COMMITTED` a locking read returns the newest committed
+      version after any wait. The event therefore always records an
+      actor who was an active administrator when the event was
+      committed. `FOR SHARE` does not block other readers or other
+      `FOR SHARE`/`FOR KEY SHARE` lockers (for example the FK check of
+      the event insert).
+    * Repository facts the design relies on: `users` has `role`
+      (`ck_users_role`, only `admin` today) and `is_active`
+      (`backend/app/models/user.py`); the existing user commands look
+      users up by normalised email (`get_user_by_email`); no row lock on
+      `users` is used anywhere today; login updates `last_login_at`
+      (`backend/app/auth/router.py`), so a login of the same
+      administrator during the unblock waits a few milliseconds for it.
+      There is **no** code path today that changes `is_active` or
+      `role` (only direct SQL or a future command); the lock protects
+      against those as well. No new field, role or authorization model
+      is introduced.
+    * Lock order: account scope first, then the user row, consistent
+      with the global order (account scope → source → `ImportRun`,
+      decision 61; the user row is not part of that chain and is only
+      locked here). Holding the scope lock while waiting for the user
+      row can delay gates of the `spacetrack` scope by at most the
+      duration of a concurrent `users` transaction; the lock timeout
+      bounds it and refuses the unblock instead (repeatable).
+    * The `actor_user_id` foreign key (`ON DELETE RESTRICT`) keeps the
+      actor resolvable afterwards; users have no delete path.
   * Prints the event id, the actor's user id and "block cleared"; never
     the reason's redacted parts, credentials or the `whoami` identity.
     Exit codes follow the existing CLI conventions (0 success, non-zero
@@ -1982,6 +2155,7 @@ that reached `sending`:
 | headers received, body read completely | `completed` with `http_status` | `complete` | — | per status (for example `rate_limit` for 429, `source_error` for 5xx), else empty |
 | headers received, reading the body fails (an `httpx.TransportError` such as `ReadTimeout` or `RemoteProtocolError` during the body) | `completed` with `http_status` | `read_error` | — | `network` |
 | headers received, decoding the body fails (for example `httpx.DecodingError`) | `completed` with `http_status` | `decode_error` | — | `parse_error` |
+| headers received, body reading stopped because `on_body_progress` found that the own run has ended (`LL2ImportRunNotRunningError`, decision 81) | `completed` with `http_status` | `read_error` | — | `internal_error`, summary `import_run_not_running` |
 | headers received, another exception while reading the body | `completed` with `http_status` | `read_error` | — | `unknown_error` |
 | response finalised, later processing fails (invalid JSON, schema errors, `LL2ParseError`) | stays `completed` (already final) | `complete` | — | unchanged; the failure is recorded on the run as today |
 | transport failure (an `httpx.TransportError` subclass) **before** headers | `transport_error` | — | `true`, unless the exception type is proven (by test evidence) to occur only before any byte was sent | `network` |
@@ -2082,35 +2256,57 @@ while True:
   (`database_error`) after the HTTP result is known, except that an
   exception already propagating is not replaced.
 
-### 9.5 `/api-throttle/` [Approved, D14, decision 58]
+### 9.5 `/api-throttle/` [Approved, D14, decisions 58, 81 and 87]
+
+**Decision logic** [Approved, decision 87]. D14 applies **only** to a
+gate refusal of the throttle request while the own run is still
+`running`. When the own run has ended, the outcome is always decision
+81 (`LL2ImportRunNotRunningError`, `internal_error`,
+`import_run_not_running`), never "throttle status unavailable" and
+never the default wait:
+
+| Situation | Detected by | Result | D14? |
+| --- | --- | --- | --- |
+| own run ended | `before_attempt` (heartbeat refused) | `LL2ImportRunNotRunningError` propagates; no row planned; no HTTP; no wait | no |
+| own run ended | gate, reason `import_run_not_running` (run ended between heartbeat and gate) | row `not_sent` (`internal_error`); `LL2ImportRunNotRunningError` raised; no HTTP; no wait | no |
+| own run ended | `on_body_progress` while the throttle body is read | row `completed`, `read_error`, `internal_error` (section 9.4); `LL2ImportRunNotRunningError` propagates; no wait | no |
+| own run `running`, gate refuses for another reason (for LL2 in 3.5.3: an unresolved request in the scope) | gate | row `not_sent` (`rate_limit`); `throttle_status()` returns `None`; existing default wait (60 s) with heartbeats; the next actual request passes the gate again (D13 if refused for the same reason) | **yes**, unchanged |
+| register cannot be written or read | plan / gate / finalisation | `LL2RequestRegisterError` (`database_error`) propagates | no (§7.2 items 6 and 9) |
+| HTTP outcome of an allowed throttle request | send | classified as in section 9.4 (D22); an `httpx.HTTPError` still means "throttle status unavailable" as today | — |
 
 ```text
 def throttle_status(self):
-    self.before_attempt()                      # committed heartbeat; run ended → decision 81
+    self.before_attempt()                      # run ended → LL2ImportRunNotRunningError, propagates
     handle = register.plan("throttle_status", {})
     try:
         register.gate(handle)
-    except RequestGateRefused:
-        return None                            # D14: "throttle status unavailable" → existing 60 s fallback
+    except RequestGateRefused as refusal:
+        if refusal.reason == "import_run_not_running":
+            raise LL2ImportRunNotRunningError(refusal.summary)   # decision 87: never None, no wait
+        return None                            # D14, own run running: "throttle status unavailable"
     try:
         response = <send THROTTLE_PATH with headers before body, as in 9.4>
     except httpx.HTTPError as exc:           # unchanged: today every HTTPError means "unavailable"
         <classified as in 9.4: before headers transport_error / unknown,
          after headers completed with read_error or decode_error>; return None
-    except BaseException:
+    except BaseException:                    # including LL2ImportRunNotRunningError from on_body_progress
         <classified as in 9.4>; raise
-    register.finish_completed(handle, http_status=response.status_code)
+    register.finish_completed(handle, http_status=response.status_code, body_status="complete")
     ... unchanged parsing ...
 ```
 
+* `LL2ImportRunNotRunningError` derives from `LL2ClientError`, not
+  from `httpx.HTTPError`, so the `except httpx.HTTPError` branch can
+  never turn it into a missing throttle status; `_rate_limit_wait`
+  does not catch it either, so no default wait starts.
 * Not counted in `request_count` (no `_count_request`), as today.
 * `RequestRegisterUnavailable` is **not** caught: a register that
   cannot be written ends the run with `database_error` (§7.2 items 6
   and 9).
 * The throttle row has no retry reference.
-* A refusal for any reason, including `import_run_not_running`, means
-  "throttle status unavailable" (D14, unchanged); the next actual
-  request then meets the same refusal and ends the run (section 9.6).
+* D13 and D14 are unchanged in content; decision 87 only states that
+  D14's "throttle status unavailable" never covers a run that has
+  already ended (design document 17.14).
 
 ### 9.6 Gate refusals and run outcomes [Approved, D13, D14]
 
@@ -2167,9 +2363,11 @@ In both cases the client raises `LL2ImportRunNotRunningError`
 
 D13 and D14 are unaffected: D13 (`rate_limit`) is only raised for an
 unresolved request while the own run is still `running`; a refused
-`/api-throttle/` request still means "throttle status unavailable",
-but when the heartbeat before it already finds the run ended, no
-throttle request is attempted and this paragraph applies.
+`/api-throttle/` request means "throttle status unavailable" only
+while the own run is `running` (D14); when the run has ended, whether
+detected by the heartbeat, by the gate or during the body, this
+paragraph applies and no default wait starts (decision 87, section
+9.5).
 
 ### 9.7 What stays identical
 
@@ -2508,6 +2706,12 @@ MockTransport or a fake Space-Track server. Concurrency tests: section
 | PG-A10 | unblock with an inactive administrator (decision 85). The role check cannot be exercised today, because `ck_users_role` allows only `admin`; it is kept for future roles and covered by a unit test of the command with a stub user | refused, no event |
 | PG-A11 | an unrecognised complete authentication outcome, twice in a row | two `auth_failure_unknown` events with `unrecognized_auth_outcome`; block after the second |
 | PG-A12 | `whoami` 200 with a body read error / decode error; a transport error; a gate refusal of `login` | no auth event; the series is neither counted nor reset |
+| PG-A13 | unblock transaction paused after locking the user row `FOR SHARE`; second session runs `UPDATE users SET is_active = false` for that user | the update waits (proven via `pg_stat_activity`, `wait_event_type = 'Lock'`) until the unblock commits; the event exists with that `actor_user_id`; afterwards the user is inactive |
+| PG-A14 | second session has deactivated the user in an open transaction; the unblock then locks the row | the unblock waits; after the second session commits, the unblock sees `is_active = false`, refuses, writes no event |
+| PG-A15 | as PG-A14, but the second session rolls back | the unblock proceeds and writes the event |
+| PG-A16 | negative control: the same scenario as PG-A13 with a plain `SELECT` instead of `FOR SHARE` | the update does **not** wait (with `lock_timeout = '2s'` it succeeds), proving that PG-A13 detects the lock |
+| PG-A17 | unblock waiting for the user row while a gate of the `spacetrack` scope and a login of the same user (update of `last_login_at`) run | no deadlock; the gate waits at most until the unblock ends; the login waits until the unblock commits or the unblock's lock timeout refuses it |
+| PG-A18 | role check | not executable today (`ck_users_role` allows only `admin`); covered by the unit test of PG-A10 |
 | PG-S1 | outcome `validated` with run left `running` at commit | commit refused |
 | PG-S2 | outcome `validated` and run completed in one tx | commit succeeds |
 | PG-S3 | outcome `not_validated` with run completed | commit refused |
@@ -2564,7 +2768,8 @@ Client tests (MockTransport, in-memory fake register):
 | LL2-12 | budget exceeded | no row for the refused attempt |
 | LL2-13 | each `httpx` exception type raised from a `MockTransport` (decision 72) | `transport_error` possibly delivered unless the type is in the proven-not-sent table; never `not_sent`; unlisted types `unknown` |
 | LL2-14 | own run not `running` at a data request, detected by the gate / by `before_attempt` | no HTTP request; `not_sent` row / no row; `LL2ImportRunNotRunningError`, `internal_error`, summary `import_run_not_running`; not `rate_limit` |
-| LL2-15 | own run ended before a throttle request | detected by `before_attempt`: no throttle request, decision 81 directly; if only the gate detects it: throttle unavailable (D14), default wait, then the next data request is stopped as in LL2-14 |
+| LL2-15 | own run ended before or during a throttle request (detected by `before_attempt`, by the gate with `import_run_not_running`, or by `on_body_progress`) | always `LL2ImportRunNotRunningError`: no throttle HTTP request (or none further), no `None` returned, no default wait; `internal_error`, `import_run_not_running` (decision 87) |
+| LL2-15b | own run `running`, throttle request refused because of an unresolved request | `None`, default wait of 60 s with heartbeats, next data request gated again (D14 unchanged) |
 | LL2-17 | heartbeat hooks | `before_attempt` once per attempt; `on_body_progress` at most once per interval during a slow streamed body; `on_wait` as before |
 | LL2-18 | request types in a reconciliation run | listings `launch_window_list`/`launch_next_page`, counts `launch_count`, lookups `launch_id_lookup`, `launch_detail`, `launch_scope_check`; no other type (decision 84) |
 | LL2-16 | retry chain | every follow-up references the immediately preceding attempt; no attempt has two follow-ups |
@@ -2599,7 +2804,7 @@ test `decision.decide` with explicit times (section 6.7).
 
 ## 13. Status of the design points
 
-Status after the tenth step of the design document (17.13, D21–D23). **No PostgreSQL test in this table has been run.**
+Status after the eleventh step of the design document (17.14, D24). **No PostgreSQL test in this table has been run.**
 "Decided" means approved by the owner; "covered" means already settled
 by an earlier approved decision; "implementation detail" means it is
 approved together with this implementation design and needs no
@@ -2642,15 +2847,20 @@ the decision does not replace it.
 | O-27 | Heartbeat visibility | **Decided**: committed heartbeats before every attempt, during body reads and waits, at safe boundaries; restructured lookup batch (6.8) | D21, decisions 79, 80 | **PG-H1 … PG-H12** | no |
 | O-28 | Own run already ended | **Decided**: no HTTP, registration finalised, `internal_error` / `import_run_not_running`, run unchanged, exit code 1 (9.6) | D22, decision 81 | PG-R13, PG-H11, LL2-I9 | no |
 | O-29 | `completed` once headers are received | **Decided**; body failure recorded in `response_body_status` plus category; streamed reading is the mechanism (9.4) | D22, decision 82 | PG-R15 (client tests LL2-1, LL2-10, LL2-10c) | column and mechanism with this design |
-| O-30 | PostgreSQL server version for `pg_current_xact_id_if_assigned()` (13+) or the older `txid_current_if_assigned()` | Implementation check; the version is not recorded in the repository (6.8) | D21 | PG-H8 | no |
-| O-31 | Start-up check that the stale threshold is at least twice the maximum heartbeat gap | Implementation proposal (6.8) | D21, decision 79 | PG-H1 | with this design |
+| O-30 | Minimum PostgreSQL version | **Decided**: PostgreSQL 13 or later for this feature, start-up check `server_version_num >= 130000`, no compatibility implementation; repository documents only PostgreSQL 16 (development and tests) and declares no project-wide minimum (6.10) | D24, decision 90 | PG-H8, PG-H14 | no |
+| O-31 | Start-up check of the heartbeat margin | **Decided**: refuse unless threshold ≥ 2 · B, B from the configured timeouts and constants (193 s with the defaults); assumptions logged; runtime gap warning (6.10) | D24, decision 91 | PG-H15, PG-H1 | no |
+| O-32 | A reliable upper bound for the heartbeat gap (per-operation httpx timeouts before headers, register lock waits, database phases) | **To decide**: options are a total deadline per attempt until headers, a lock timeout for register transactions, a heartbeat inside long database phases (6.10) | D21, decision 91 | PG-H1, PG-H15 (once decided) | **yes** |
+| O-33 | Throttle request when the own run has ended | **Decided**: always `LL2ImportRunNotRunningError`, never D14 (9.5) | D24, decision 87 | — (LL2-15, LL2-15b) | no |
+| O-34 | Race between the active-administrator check and the unblock event | **Decided**: one transaction, scope lock then `FOR SHARE` on the user row (8.3) | D24, decision 88 | **PG-A13 … PG-A17** | no |
+| O-35 | Semantics of the XID sentinel | **Decided**: conservative fail-closed guard, not an exact detector (6.8) | D24, decision 89 | **PG-H7, PG-H8, PG-H13** | no |
 
 **PostgreSQL proofs that must pass before the register and the LL2
 integration are accepted** (they are the first implementation step,
 WP1; none of them has been run): PG-L1 with negative control PG-L1n,
 PG-L2, PG-L3, PG-L4 (O-10); PG-L10, PG-L11, PG-L12 (O-4); PG-I4 (O-9);
 PG-K1, PG-K2, PG-K4, PG-K5 and PG-K6 (O-3, O-26); PG-H1 … PG-H12
-(O-27, in particular PG-H7 and PG-H8 for the commit boundary); PG-R7b,
+(O-27, in particular PG-H7, PG-H8 and PG-H13 for the sentinel);
+PG-H14, PG-H15 (O-30, O-31); PG-A13 … PG-A17 (O-34); PG-R7b,
 PG-R7c, PG-R7d (O-11a); MIG-6d, MIG-6e (O-8a); PG-T2 and PG-T7
 (deferred trigger at commit and under `SET CONSTRAINTS`). If one of
 them fails, the affected design part is revised and presented again;
@@ -2675,11 +2885,11 @@ existing tables.
 | `backend/alembic/versions/<new>_add_external_api_register.py` (new) | migration of section 11 | WP2 |
 | `backend/app/ingestion/requests/*` (new) | register, gate, decision, policies, recovery | WP4, WP5 |
 | `backend/app/ingestion/sources/launch_library_2/client.py` | register hooks, request types, new error classes (`LL2ImportRunNotRunningError`), streamed body reads with `response_body_status`, heartbeat hooks `before_attempt` / `on_body_progress` | WP6 |
-| `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; `commit_heartbeat` with the boundary check; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); threshold check at start (O-31) | WP6 |
+| `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; `commit_heartbeat` with the boundary check; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); start-up checks for the PostgreSQL version and the heartbeat margin, runtime gap warning (6.10, decisions 90, 91); `throttle_status` decision logic (9.5, decision 87) | WP6 |
 | `backend/app/ingestion/sources/launch_library_2/config.py` | `ACCOUNT_SCOPE_KEYS` | WP3 |
 | `backend/app/ingestion/sources/launch_library_2/commands.py` | pass the scope key; `fail_stale_command` loop and backstop | WP3, WP5 |
 | `backend/app/ingestion/sources/space_track/*` (new) | client, policy, SATCAT, importer, commands, adapter | WP7, WP8 |
-| `backend/app/cli.py` | Space-Track commands; `spacetrack-auth-unblock --admin-email --reason`; `--stale-after-minutes` removed and the docstring example updated (decision 67) | WP5, WP7, WP8 |
+| `backend/app/cli.py` | Space-Track commands; `spacetrack-auth-unblock --admin-email --reason` (one transaction, scope lock then `FOR SHARE` on the user row, decision 88); `--stale-after-minutes` removed and the docstring example updated (decision 67) | WP5, WP7, WP8 |
 | `backend/tests/conftest.py` | exclude the six new tables from SQLite | WP9 |
 | `backend/tests/ingestion_support.py` | seed scopes in `pg` | WP3 |
 | `backend/tests/ll2_fake.py`, LL2 and ingestion tests | setup (register fake, scope key); rewritten heartbeat and stale assertions that relied on an injected application clock (section 6.7); the new tests of section 12 | WP9 |
@@ -2721,3 +2931,4 @@ SQLAlchemy and Alembic are present).
 | 2026-12-22 | First version: inventory, six tables, deferred trigger, request lifecycle and gate, locking and test matrix, recovery, authentication, LL2 integration, SATCAT, migration, test strategy, open points O-1 … O-25. |
 | 2026-12-22 | Revised after the owner's decisions on O-1 … O-24 (design document 17.12, D18–D20, decisions 67–77): central stale threshold and removal of `--stale-after-minutes` (6.5); missing heartbeat stale in both paths (6.5, 7.1); database clock for heartbeats and stale decisions, new section 6.7, clock tests PG-K1…K6; `fail-stale` lock modes (7.1, 7.3); outcome classification and exception mapping as a test item, `finish_unknown`, headers before body (5.2, 9.4, 9.5); linear retry chain with validation table (3.4, 5.4); own-run refusal with `internal_error` / `import_run_not_running`, new error class, separated from D13 (5.3, 9.6); unblock syntax (8.3); controlled reason categories (3.5); exact downgrade order and FK dependencies (11); new section 6.8 (uncommitted heartbeats); facts F8–F10; section 13 rewritten as a full status table with new points O-7a, O-8a, O-11a, O-14a, O-26 … O-29; tests and change list updated. Corrected from the first version: a decoding error after received headers is `completed`, not `transport_error`; the own-run refusal is not `rate_limit` and its request category is not `interrupted`. |
 | 2026-12-22 | Revised after the decisions on O-26 … O-29, O-7a, O-8a, O-11a, O-14a and O-16 (design document 17.13, D21–D23, decisions 78–86): all run timestamps from the database clock with monotone rules and the consequences for existing tests (6.7); committed heartbeats before every HTTP attempt, during body reads and waits, with a database-checked commit boundary, and the lookup batch restructured into phases A/B/C with an explicitly changed commit point (6.8); new PostgreSQL test matrix PG-H1 … PG-H12 (6.9); own run ended handled without changing the run, with report field and exit code 1 (9.6); `completed` once headers are received, new column `response_body_status`, streamed body reads (3.4, 5.2, 9.4, 9.5); retry rules in the insert guard (3.4); active administrator (8.3); final reason categories with `whoami_logged_in_true` and `unrecognized_auth_outcome`, and the rule that non-authentication failures produce no event (3.5); downgrade lock order (11); request types by HTTP operation (9.3); tests PG-R7c/d, PG-R15, PG-A11/A12, MIG-6d/e, LL2-10c, LL2-17/18, LL2-I10/I11; section 13 updated with O-30, O-31. Corrected from the previous version: a body read failure after headers is `completed`, not `transport_error`; the own-run outcome returns a failed report instead of re-raising. |
+| 2026-12-22 | Corrections D24 (design document 17.14, decisions 87–91): `/api-throttle/` with an ended own run always raises `LL2ImportRunNotRunningError`, D14 only while the run is `running`, explicit decision table (9.5, 9.4, 9.6, LL2-15/15b); unblock check and event in one transaction with the scope lock and then `FOR SHARE` on the user row, lock inventory and order, tests PG-A13 … PG-A18 (8.3, 6.1, 6.2, 12.3); XID sentinel described as a conservative fail-closed guard, savepoint test PG-H13, PG-H8 extended (6.8, 6.9); new section 6.10: PostgreSQL 13 minimum with start-up check (O-30), heartbeat-margin start-up check with repository values and the conditional bound of 193 s, new open point O-32 (O-31); section 13: O-30, O-31 decided, O-32 … O-35 added; tests PG-H14, PG-H15. Corrected: the earlier heartbeat-gap estimate of about 130 s left out pool and write timeouts and backoff. |
