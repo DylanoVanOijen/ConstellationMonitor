@@ -1,0 +1,2723 @@
+# Phase 3.5.3: implementation design and technical build plan
+
+Status: **implementation design for review, not implemented.** Nothing in
+this document has been built. No code, test, model, migration,
+configuration or database has been changed for it. Implementation
+starts only after this design is approved (design document
+`docs/space-track-ingestion-design.md`, 17.3: blockers (1)–(3)).
+Revised on 2026-12-22 after the owner's decisions on O-1 … O-24
+(design document 17.12, D18–D20), and again after the decisions on
+O-26 … O-29, O-7a, O-8a, O-11a, O-14a and O-16 (design document 17.13,
+D21–D23); see the change history in section 16. **No PostgreSQL test
+mentioned in this document has been run.**
+
+Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
+(below "the design document"; section numbers such as "§7.1" and
+decision numbers such as "D16" or "decision 59" refer to it). Where
+this document and the design document differ, the design document's
+approved decisions win. This document only works them out technically
+and marks every remaining choice explicitly.
+
+Every statement is marked:
+
+* **[Existing]**: established directly in the repository at HEAD
+  `5a961e1` (file and line references are to that state);
+* **[Approved]**: already decided by the project owner (design
+  document, decision given);
+* **[Proposal]**: a concrete technical elaboration by the author of
+  this document; binding only after approval of this document;
+* **[To decide]**: needs an additional decision by the owner or a test
+  result before it can be fixed (collected in section 13).
+
+---
+
+## 1. Summary and build order
+
+Phase 3.5.3 adds a generic external request register with account
+scopes, authentication events and SATCAT import records, adapts the
+existing Launch Library 2 (LL2) integration to it, and builds the
+SATCAT import. In build order:
+
+| # | Work package | Main content | Depends on |
+| --- | --- | --- | --- |
+| WP1 | Run lock and run clock | `_lock_import_run` → `FOR NO KEY UPDATE` (D16, decision 59); all run timestamps from `clock_timestamp()` (decisions 69, 78); central stale threshold (decision 67); committed heartbeats at safe boundaries (decision 79); proof tests (sections 6.6 and 6.9, PG-L1/L1n/L2, PG-K1…K6, PG-H1…H12) | — |
+| WP2 | Schema | six new tables, functions and triggers in models (DDL events) and one migration (sections 3, 4, 11) | WP1 |
+| WP3 | Source registration | `create_data_source(..., account_scope_key=...)`, LL2 scope assignment, test fixtures with scopes (section 4.6) | WP2 |
+| WP4 | Request register | planning, gate, finalisation, decision function, policies (section 5) | WP2 |
+| WP5 | Recovery | `fail-stale` with scope → run order and request recovery, backstop (section 7) | WP4 |
+| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, heartbeat before every attempt and during body reads, restructured lookup batch (sections 6.8, 9) | WP4, WP5 |
+| WP7 | Authentication | `external_api_auth_events`, block derivation, `spacetrack-auth-unblock` (section 8) | WP4 |
+| WP8 | Space-Track client and SATCAT | client, policy, parser, validation, full/control/delta import, outcomes and rejected rows (section 10) | WP4, WP7 |
+| WP9 | Tests and documentation | matrix of section 12; update of `docs/data-model.md` and the LL2 design | all |
+
+WP1 is deliberately first: it is a precondition for every register
+write from a separate session (section 6), it changes the clock of
+existing run writes (section 6.7), and it can be proven in isolation.
+The PostgreSQL proofs of WP1 must pass before WP4–WP6 are accepted.
+
+---
+
+## 2. Inventory of the existing implementation [Existing]
+
+Files examined (read only): `backend/app/models/ingestion.py`,
+`backend/app/models/user.py`, `backend/app/services/ingestion_service.py`,
+`backend/app/schemas/ingestion.py` (outline), `backend/app/ingestion/registry.py`
+(outline), `backend/app/ingestion/redaction.py` (outline),
+`backend/app/ingestion/sources/launch_library_2/{client,importer,commands,config,schemas,windows}.py`,
+`backend/app/cli.py`, `backend/alembic/versions/d9a4f2c6b8e1_add_ingestion_foundation.py`,
+`backend/alembic/versions/b9e4c1d7a2f3_add_users_and_sessions.py` (outline),
+the `down_revision` chain of all migrations, `backend/alembic/env.py`
+(transaction handling), `backend/tests/{conftest,ingestion_support,postgres_test_database,ll2_fake}.py`,
+`backend/tests/test_ingestion_{concurrency,postgres,units,migration}.py`
+(relevant parts), `backend/tests/test_ll2_{client,importer}.py` (setup),
+`backend/requirements*.txt`.
+
+### 2.1 Models and constraints
+
+* `ExternalDataSource` (`external_data_sources`): INTEGER PK, `key`
+  VARCHAR(100) unique (`uq_external_data_sources_key`) with
+  `ck_external_data_sources_key_normalized`
+  (`key = lower(trim(key)) AND key <> '' AND key NOT LIKE '% %'`),
+  `name` VARCHAR(150) with a trimmed/non-blank check, `base_url`,
+  `description`, `is_active`, `configuration` (JSONB), `created_at`,
+  `updated_at`. **No triggers** on this table; no immutability
+  (`models/ingestion.py:144-207`).
+* `ImportRun` (`import_runs`): INTEGER PK; FK to sources `ON DELETE
+  RESTRICT`; unique constraints `uq_import_runs_id_external_data_source_id`
+  (target of composite FKs), `uq_import_runs_source_run_key_attempt`,
+  `uq_import_runs_retry_of_import_run_id`; composite FK
+  `fk_import_runs_retry_of_same_source`; CHECKs on status, trigger type,
+  error category (10 values, no `unknown_error`), attempt, counts,
+  lifecycle timestamps, period, heartbeat, failed-has-error;
+  partial index `ix_import_runs_running_heartbeat` on `heartbeat_at`
+  where `status = 'running'` (`models/ingestion.py:210-408`).
+* `ExternalRecord`, `ExternalRecordPayload`, `ExternalRecordObservation`:
+  composite FKs keep record, payload, run and observation within one
+  source (`fk_external_record_observations_import_run_source`:
+  `(import_run_id, external_data_source_id)` → `import_runs(id,
+  external_data_source_id)`), uniqueness of content per record and of
+  an observation per (record, run, payload).
+* Every FK is `ON DELETE RESTRICT`; every one-to-many relationship uses
+  `passive_deletes="all"` and `lazy="raise"`; composite relationships
+  use explicit `primaryjoin` with `foreign(...)`.
+* JSON columns use `JSONB_TYPE = JSON().with_variant(JSONB(), "postgresql")`
+  so the SQLite test database can create the tables
+  (`models/ingestion.py:79`).
+* Exclusion constraints exist only in the domain model
+  (`satellite.py:107,188`, migrations `b4d7e2a9c8f1`, `c2e7a5d9b1f3`);
+  none in the ingestion tables.
+
+### 2.2 Triggers and DDL events
+
+* `ingestion_prevent_modification()` raises with `ERRCODE =
+  'restrict_violation'` (SQLSTATE 23001, so psycopg/SQLAlchemy report
+  an `IntegrityError`). Used by `trg_<table>_immutable` (BEFORE UPDATE
+  OR DELETE, row) and `trg_<table>_no_truncate` (BEFORE TRUNCATE,
+  statement) on payloads and observations only.
+* `import_runs_guard_update()` (BEFORE UPDATE): finished runs frozen,
+  identity columns frozen, allowed transitions, `started_at` frozen,
+  counts never decrease, heartbeat never goes back.
+* ORM events additionally raise `ImmutableIngestionDataError` on
+  update/delete of payloads and observations.
+* The model registers the same SQL as `after_create` DDL events
+  (`execute_if(dialect="postgresql")`, `%` escaped), so
+  `Base.metadata.create_all` creates the triggers in the PostgreSQL
+  tests; `DROP_FUNCTIONS_SQL` (with `CASCADE`) runs `after_drop` of the
+  metadata. The migration holds frozen copies.
+
+### 2.3 Services and transactions
+
+* Services only flush; the caller owns transactions
+  (`ingestion_service.py:3-18`). `_flush` turns an `IntegrityError` into
+  `ServiceConflictError`.
+* `_lock_import_run` (`ingestion_service.py:229-250`) runs
+  `SELECT ... FOR UPDATE` with `populate_existing=True`. It is the only
+  run lock of the services and is used by: `retry_import_run`,
+  `start_import_run`, `resume_import_run`, `heartbeat_import_run`,
+  `register_failed_record`, `complete_import_run`, `fail_import_run`
+  (all via `ImportRunService._lock`) and `ExternalRecordService.register_payload`
+  (directly). The lock is held until the caller commits.
+* `fail_stale_import_runs` (`ingestion_service.py:619-658`) takes its
+  **own** lock: `SELECT ... FOR UPDATE SKIP LOCKED` on all candidate
+  runs at once, re-checks staleness, marks them failed with category
+  `interrupted`; one transaction for all runs, committed by the command.
+* **Staleness uses the application clock** and falls back to
+  `started_at` when the heartbeat is missing:
+  `coalesce(heartbeat_at, started_at) < now - stale_after`, with `now`
+  from `datetime.now(timezone.utc)` (`commands.py:306`). Heartbeats are
+  written with the caller's (application) clock (`_touch`).
+* `start_import_run` always sets `heartbeat_at = started_at`
+  (`ingestion_service.py:458-460`), so a run started through the
+  service never has a NULL heartbeat while `running`; the column is
+  nullable and the CHECK allows NULL.
+* **The stale threshold is a CLI argument**:
+  `ingestion fail-stale --stale-after-minutes N`, default 30
+  (`cli.py:175-176`), not a shared setting.
+* `ExternalDataSourceService.create_data_source(data)`
+  (`ingestion_service.py:270-291`): duplicate-key check, configuration
+  validation through the registry, insert, flush. No scope handling.
+
+### 2.4 LL2
+
+* `LL2Client` (`client.py`): `httpx.Client` with explicit timeouts, no
+  redirects, injectable transport, `sleep`, `on_wait`, `jitter`.
+  Constants: `MAX_ATTEMPTS=3`, `MAX_ATTEMPTS_ON_500=2`,
+  `MAX_CONSECUTIVE_RATE_LIMITS=5`, `DEFAULT_RATE_LIMIT_WAIT_SECONDS=60`,
+  `HEARTBEAT_INTERVAL_SECONDS=60`, backoff `1 s·2^(n−1) + jitter`.
+* `_request` (`client.py:302-373`): per attempt `_count_request()`
+  (budget, raises `LL2BudgetExceededError` before sending), then
+  `self._http.get`. `httpx.TransportError` → retry up to 3 attempts,
+  then `LL2NetworkError`. Other `httpx.HTTPError` subclasses (for
+  example `DecodingError`) are **not caught** and propagate; the
+  importer classifies them as `internal_error` and re-raises them. 429 →
+  `_rate_limit_wait` (Retry-After, else `throttle_status()`, else 60 s),
+  `_wait` with heartbeats, `attempt = 0`, retry; at most 5 consecutive
+  429s or more than `max_rate_limit_wait_seconds` → `LL2RateLimitError`.
+  502/503/504 retried, 500 once more, 400 → configuration, 401/403 →
+  authentication, 3xx/other → source error.
+* `throttle_status()` (`client.py:239-252`): plain `self._http.get`,
+  **not budgeted**, catches `httpx.HTTPError`, returns `None` when
+  unavailable.
+* The client does not know a request's purpose: `list_launches(params)`
+  serves window listings, counts, id lookups and scope checks; the
+  purpose is only visible in the importer.
+* `LL2Importer` (`importer.py`): `_lock_source` (`FOR UPDATE` on
+  `external_data_sources`) only while creating/retrying a run;
+  `_refuse_active_run`; one commit per window, tie page or lookup batch.
+  `on_wait` heartbeats **and commits** the importer session
+  (`importer.py:355-358`).
+* **HTTP inside an open data transaction holding the run lock** (the
+  basis of D16): in `_lookup_batch` (`importer.py:682-737`)
+  `_fail_record` → `register_failed_record` (run lock) is followed by
+  `client.get_launch` without a commit, and `_register_launch` →
+  `register_payload` (run lock) is followed by the scope-check `_fetch`.
+* `_lookup_batch` catches `LL2SourceError` and `LL2ParseError` from
+  `get_launch` (`importer.py:701`) and turns them into failed records.
+  **Any new error class used for gate refusals must not derive from
+  those classes**, or a refusal would be swallowed as a lookup failure.
+* `_classify_failure`: `LL2ClientError` → its `category`;
+  `SQLAlchemyError` → `database_error`; anything else →
+  `internal_error` (re-raised).
+* Request purposes per call site: `_walk` → window listing;
+  `_paged_pass` (re-fetch of a tie window, or the reconciliation
+  "scope" pass with the base parameters only) → listing;
+  `follow_next` → next page; `_count` (`mode=list`, `limit=1`) →
+  count; `_lookup_batch` first fetch (`id`, `mode=detailed`, `limit`) →
+  id lookup; `get_launch` (`mode=detailed`) → detail; the second
+  `_lookup_batch` fetch (`id`, `mode=list`, `limit`, scope fields) →
+  scope check; `_rate_limit_wait` → throttle status.
+* Query keys in use: scope fields `net__gte`, `net__lte`,
+  `include_suborbital` (`schemas.py:56-66`); window fields
+  `last_updated__gte`, `last_updated__lte` (`windows.py:57-61`); `mode`,
+  `limit`, `id`; `offset` only inside `next` URLs.
+* `register_source_command` (`commands.py:69-123`) creates the source
+  through `create_data_source` and commits; it catches
+  `ServiceConflictError`, `ServiceValidationError` and `ValueError`, not
+  `IntegrityError`.
+* LL2 source keys and hosts: `launch_library_2` → `ll.thespacedevs.com`;
+  `launch_library_2_dev`, `launch_library_2_dev_historical` →
+  `lldev.thespacedevs.com` (`config.py:25-34`).
+
+### 2.5 Users and actor identification
+
+* `users` (`models/user.py`, migration `b9e4c1d7a2f3`): INTEGER PK,
+  unique normalised `email`, Argon2id `password_hash`, `role`
+  restricted by `ck_users_role` to `UserRole` (only `admin`),
+  `is_active`, timestamps. Migration `b9e4c1d7a2f3` precedes
+  `d9a4f2c6b8e1` in the chain.
+* CLI commands identify users by email (`create-admin`,
+  `reset-password`, `revoke-sessions` use `get_user_by_email`). There
+  is **no delete path** for users.
+
+### 2.6 Migrations
+
+* Head: `d9a4f2c6b8e1` (ingestion foundation), down revision
+  `c8d2e4f6a1b3`. `alembic/env.py` runs migrations inside
+  `context.begin_transaction()`.
+* Convention of `d9a4f2c6b8e1`: new tables only; frozen SQL copies;
+  `downgrade()` first calls `_ensure_ingestion_tables_are_empty` and
+  refuses when any of its tables has rows; then drops triggers,
+  functions (`DROP FUNCTION IF EXISTS ingestion_prevent_modification()`,
+  without `CASCADE`) and tables.
+* Consequence: a new migration that reuses
+  `ingestion_prevent_modification()` must **not** drop it in its own
+  downgrade (it belongs to `d9a4f2c6b8e1`).
+
+### 2.7 Tests
+
+* SQLite API-test database (`tests/conftest.py:48-58`): all metadata
+  tables except `satellite_constellation_memberships` and
+  `satellite_assignments`.
+* `tests/test_ingestion_units.py` has its own SQLite database with only
+  the five foundation tables (`INGESTION_TABLES`), and inserts an
+  `ExternalDataSource` directly (line 453).
+* PostgreSQL tests: `postgres_test_database.temporary_postgres_schema`
+  (validated `TEST_DATABASE_URL`, isolated schema); `ingestion_support.pg`
+  builds the schema with `Base.metadata.create_all` (no migration, so no
+  seed rows).
+* `tests/test_ingestion_concurrency.py` proves lock waits
+  deterministically: a background thread is confirmed waiting via
+  `pg_stat_activity` before the holder commits.
+* Source creation in tests: `create_data_source` in
+  `test_ingestion_{concurrency,fingerprint,postgres}.py` and
+  `test_ll2_importer.py`; `register_source_command` in
+  `test_ll2_{cli,sources}.py`; direct ORM inserts that only flush
+  (expect `IntegrityError`, no commit) at
+  `test_ingestion_postgres.py:214,222`.
+* LL2 tests: client tests (17) use `httpx.MockTransport`, no database,
+  and assert sleeps and request counts; importer tests (20) use the
+  `pg` fixture, `FakeLL2` (`ll2_fake.py`, `client(settings, on_wait)`)
+  and a **fixed fake application clock** (`Clock`, `NOW`).
+* Test counts: `test_ll2_*` 102, `test_ingestion_*` 122.
+
+### 2.8 Facts that sharpen or differ from the design document
+
+| # | Design document | Repository | Consequence |
+| --- | --- | --- | --- |
+| F1 | Unresolved: "same stale threshold as `fail-stale`" (D16, decision 60) | The threshold is a per-invocation CLI argument (default 30 min) | **Decided** (decision 67): one central setting, CLI option removed (section 6.5) |
+| F2 | "A missing heartbeat counts as stale" (decision 60) | `fail-stale` falls back to `started_at`; runs started through the service always have a heartbeat | **Decided** (decision 68): both treat a missing heartbeat as stale; the `started_at` fallback is removed (sections 6.5, 7.1) |
+| F3 | Gate reads `clock_timestamp()` after the lock (D12) | Heartbeats and staleness use the application clock | **Decided** (decision 69): heartbeats and stale decisions on the database clock; all run timestamps too (decision 78, section 6.7) |
+| F4 | `fail-stale` recovers under the scope lock (D16) | `fail-stale` locks all candidate runs in one statement, `FOR UPDATE SKIP LOCKED`, one transaction | **Decided** (decision 70): one run per transaction, scope → (source) → run `FOR NO KEY UPDATE SKIP LOCKED` (section 7) |
+| F5 | Uncertain HTTP-client errors conservative (D15) | Non-transport `httpx` errors escape `_request` and end the run as `internal_error` | Registration must finalise them too; their run category stays; classification by decision 71, per-type mapping an implementation and test item (section 9.4) |
+| F6 | — | `_lookup_batch` swallows `LL2SourceError`/`LL2ParseError` | Gate and register errors get their own classes (section 9.6) |
+| F7 | — | LL2 importer tests use a fixed fake application clock | Decided (decision 69): tests do not mix clocks; tests that assert heartbeats from a fake clock are rewritten (sections 6.7, 12.6) |
+| F8 | — | `ck_import_runs_heartbeat` (`heartbeat_at >= started_at`), `ck_import_runs_period` (`completed_at >= started_at`) and `_assert_not_before_start` compare run timestamps; `started_at`/`completed_at` come from the caller's clock (LL2: a fake clock in tests) | **Decided** (decision 78): all run timestamps from the database clock, monotone rules keep the checks valid (section 6.7) |
+| F9 | — | Finished runs are immutable (`import_runs_guard_update`); `fail_import_run` on a finished run raises `ServiceConflictError` (`_assert_transition`) | **Decided** (decision 81): run row unchanged, `internal_error` reported, non-zero exit (section 9.6) |
+| F10 | — | The importer commits heartbeats only at its commit points; `_lookup_batch` keeps one transaction across up to 50 lookups | **Decided** (decisions 79, 80): heartbeats committed before every HTTP attempt; lookup batch restructured (section 6.8) |
+
+---
+
+## 3. Database architecture
+
+### 3.1 Conventions for all new tables [Proposal unless marked]
+
+* INTEGER primary keys, `ON DELETE RESTRICT` on every FK [Approved].
+* Composite FKs keep related rows within one source, following the
+  observation pattern [Approved principle]. Every composite FK target
+  is a UNIQUE constraint (PostgreSQL requires it).
+* **Direct foreign keys to `external_api_account_scopes` are avoided on
+  frequently written tables.** Reason: the gate locks the scope row
+  `FOR UPDATE` [Approved]; a foreign-key check on an insert takes `FOR
+  KEY SHARE` on the referenced row, which conflicts with `FOR UPDATE`.
+  `external_api_requests` therefore references the scope only through
+  the link table (composite FK to `external_data_source_account_scopes`),
+  whose rows are never locked for update. Only link-row inserts (source
+  registration, rare) reference the scope row directly.
+* `external_api_requests` has **no simple FK to `external_data_sources`**:
+  the source is enforced through the composite FKs to `import_runs` and
+  to the link table. This avoids a `FOR KEY SHARE` wait on the source
+  row while the LL2 importer holds `_lock_source` (`FOR UPDATE`) during
+  run creation of the same source. The other new tables keep a simple
+  source FK where no run reference exists.
+* Vocabularies are CHECK constraints generated from Python tuples
+  (`_in_list`), as in `models/ingestion.py`.
+* Mutation protection reuses `ingestion_prevent_modification()` and the
+  existing `immutable_table_trigger_sql(table)` helper for append-only
+  tables. Request rows get their own guard functions.
+* All functions raise with an SQLSTATE of class 23 (integrity
+  constraint violation), so SQLAlchemy raises `IntegrityError` as for
+  the existing triggers.
+* New models live in a new module `backend/app/models/external_api.py`
+  (imported from `app/models/__init__.py`), so that
+  `models/ingestion.py` keeps its foundation scope. No relationship
+  attribute is added to the existing `ExternalDataSource` or `ImportRun`
+  classes; queries are explicit.
+* Each model registers its PostgreSQL DDL as `after_create` events with
+  the existing `_ddl()` helper; the migration holds frozen copies.
+* Timestamps that the design requires from the database clock are set
+  by the database (`clock_timestamp()` in triggers or in the SQL of the
+  register), never by the application.
+
+Counting predicate, defined once as a Python constant and used in the
+gate, the partial indexes and tests [Approved semantics, §7.1 state
+machine]:
+
+```sql
+status IN ('sending', 'completed', 'unknown')
+OR (status = 'transport_error' AND possibly_delivered)
+```
+
+### 3.2 `external_api_account_scopes` [Approved: table, keys; Proposal: columns]
+
+```sql
+CREATE TABLE external_api_account_scopes (
+    id          INTEGER PRIMARY KEY,
+    key         VARCHAR(100) NOT NULL,
+    name        VARCHAR(150) NOT NULL,
+    description TEXT,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT uq_external_api_account_scopes_key UNIQUE (key),
+    CONSTRAINT ck_external_api_account_scopes_key_normalized
+        CHECK (key = lower(trim(key)) AND key <> '' AND key NOT LIKE '% %'),
+    CONSTRAINT ck_external_api_account_scopes_name_not_blank_and_trimmed
+        CHECK (name = trim(name) AND trim(name) <> '')
+);
+-- append-only
+CREATE TRIGGER trg_external_api_account_scopes_immutable
+    BEFORE UPDATE OR DELETE ON external_api_account_scopes
+    FOR EACH ROW EXECUTE FUNCTION ingestion_prevent_modification();
+CREATE TRIGGER trg_external_api_account_scopes_no_truncate
+    BEFORE TRUNCATE ON external_api_account_scopes
+    FOR EACH STATEMENT EXECUTE FUNCTION ingestion_prevent_modification();
+```
+
+(In all DDL sketches `id INTEGER PRIMARY KEY` stands for
+`mapped_column(Integer, primary_key=True)` as in the existing models,
+which yields the same auto-incrementing INTEGER key as the existing
+tables.)
+
+* No credentials, account identity or window values [Approved, §7.3].
+* Seed rows (migration only) [Approved, decision 48]:
+
+  | key | name |
+  | --- | --- |
+  | `spacetrack` | `Space-Track` |
+  | `launch_library_2_production` | `Launch Library 2 (production)` |
+  | `launch_library_2_development` | `Launch Library 2 (development)` |
+
+  The names are a [Proposal].
+* `SELECT ... FOR UPDATE` on a row of this table is allowed by the
+  immutability trigger (row locks do not fire UPDATE triggers).
+* SQLAlchemy: `ExternalApiAccountScope`; no relationships; ORM
+  `before_update`/`before_delete` events raise
+  `ImmutableIngestionDataError` (same helpers as payloads).
+
+| Operation | Behaviour |
+| --- | --- |
+| INSERT | allowed (migration, tests) |
+| UPDATE / DELETE | refused by trigger (23001) and ORM event |
+| TRUNCATE | refused by trigger |
+| `FOR UPDATE` lock | allowed; used by gate, finalisation, recovery, unblock |
+
+### 3.3 `external_data_source_account_scopes` [Approved: decisions 44, 45, 49; Proposal: details]
+
+```sql
+CREATE TABLE external_data_source_account_scopes (
+    external_data_source_id INTEGER NOT NULL,
+    account_scope_id        INTEGER NOT NULL,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT pk_external_data_source_account_scopes
+        PRIMARY KEY (external_data_source_id),
+    CONSTRAINT fk_external_data_source_account_scopes_source
+        FOREIGN KEY (external_data_source_id)
+        REFERENCES external_data_sources (id) ON DELETE RESTRICT,
+    CONSTRAINT fk_external_data_source_account_scopes_scope
+        FOREIGN KEY (account_scope_id)
+        REFERENCES external_api_account_scopes (id) ON DELETE RESTRICT,
+    -- target of the composite FK from external_api_requests
+    CONSTRAINT uq_external_data_source_account_scopes_source_scope
+        UNIQUE (external_data_source_id, account_scope_id)
+);
+CREATE INDEX ix_external_data_source_account_scopes_scope
+    ON external_data_source_account_scopes (account_scope_id);
+-- immutable (no move procedure exists yet, decision 45)
+CREATE TRIGGER trg_external_data_source_account_scopes_immutable
+    BEFORE UPDATE OR DELETE ON external_data_source_account_scopes
+    FOR EACH ROW EXECUTE FUNCTION ingestion_prevent_modification();
+CREATE TRIGGER trg_external_data_source_account_scopes_no_truncate
+    BEFORE TRUNCATE ON external_data_source_account_scopes
+    FOR EACH STATEMENT EXECUTE FUNCTION ingestion_prevent_modification();
+```
+
+* The existing primary-key naming of the project is implicit
+  (`<table>_pkey`); whether to name it explicitly is cosmetic.
+* SQLAlchemy: `ExternalDataSourceAccountScope` with
+  `data_source` (many-to-one, `lazy="raise"`) and `account_scope`
+  (many-to-one); ORM immutability events.
+* An `UPDATE` of `external_data_sources.id` is refused by the link FK
+  (default `ON UPDATE NO ACTION`); sources have no update path for `id`.
+
+| Operation | Behaviour |
+| --- | --- |
+| INSERT | in the same transaction as the source (section 4); FK to an unknown scope fails immediately (23503) |
+| UPDATE / DELETE / TRUNCATE | refused (trigger, ORM event) |
+| DELETE of the referenced source | refused by `ON DELETE RESTRICT` (and sources have no delete path) |
+
+### 3.4 `external_api_requests` [Approved: D2, D15 content and transitions; Proposal: DDL]
+
+```sql
+CREATE TABLE external_api_requests (
+    id                       INTEGER PRIMARY KEY,
+    external_data_source_id  INTEGER NOT NULL,
+    import_run_id            INTEGER NOT NULL,
+    account_scope_id         INTEGER NOT NULL,
+    request_class            VARCHAR(50) NOT NULL,
+    request_type             VARCHAR(50) NOT NULL,
+    parameters               JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status                   VARCHAR(20) NOT NULL DEFAULT 'planned',
+    planned_at               TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    sending_started_at       TIMESTAMPTZ,
+    finished_at              TIMESTAMPTZ,
+    class_slot               VARCHAR(50),
+    http_status              SMALLINT,
+    response_body_status     VARCHAR(20),                        -- decision 82, Proposal: column
+    possibly_delivered       BOOLEAN,
+    error_category           VARCHAR(50),
+    error_summary            TEXT,
+    records_received         INTEGER,
+    retry_of_request_id      INTEGER,
+    retry_reason             VARCHAR(30),
+
+    CONSTRAINT uq_external_api_requests_id_source
+        UNIQUE (id, external_data_source_id),          -- target: retries, auth events
+    CONSTRAINT uq_external_api_requests_id_import_run
+        UNIQUE (id, import_run_id),                    -- target: outcomes, rejected rows
+    CONSTRAINT uq_external_api_requests_retry_of
+        UNIQUE (retry_of_request_id),                  -- linear chain [Approved, decision 73]
+    CONSTRAINT fk_external_api_requests_import_run_source
+        FOREIGN KEY (import_run_id, external_data_source_id)
+        REFERENCES import_runs (id, external_data_source_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_external_api_requests_source_account_scope
+        FOREIGN KEY (external_data_source_id, account_scope_id)
+        REFERENCES external_data_source_account_scopes
+            (external_data_source_id, account_scope_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_external_api_requests_retry_of_same_source
+        FOREIGN KEY (retry_of_request_id, external_data_source_id)
+        REFERENCES external_api_requests (id, external_data_source_id) ON DELETE RESTRICT,
+
+    CONSTRAINT ck_external_api_requests_class_format
+        CHECK (request_class ~ '^[a-z][a-z0-9_]{0,49}$'),
+    CONSTRAINT ck_external_api_requests_type_format
+        CHECK (request_type ~ '^[a-z][a-z0-9_]{0,49}$'),
+    CONSTRAINT ck_external_api_requests_parameters_object
+        CHECK (jsonb_typeof(parameters) = 'object'),
+    CONSTRAINT ck_external_api_requests_status
+        CHECK (status IN ('planned','sending','completed','transport_error','unknown','not_sent')),
+    CONSTRAINT ck_external_api_requests_http_status
+        CHECK (http_status IS NULL OR http_status BETWEEN 100 AND 599),
+    CONSTRAINT ck_external_api_requests_response_body_status
+        CHECK (response_body_status IS NULL
+               OR response_body_status IN ('complete','read_error','decode_error')),
+    CONSTRAINT ck_external_api_requests_error_category
+        CHECK (error_category IS NULL OR error_category IN (
+            'configuration','authentication','network','rate_limit','source_error',
+            'parse_error','validation_error','database_error','interrupted',
+            'internal_error','unknown_error')),
+    CONSTRAINT ck_external_api_requests_records_received
+        CHECK (records_received IS NULL OR records_received >= 0),
+    CONSTRAINT ck_external_api_requests_retry_pair
+        CHECK ((retry_of_request_id IS NULL AND retry_reason IS NULL)
+            OR (retry_of_request_id IS NOT NULL AND retry_reason IS NOT NULL
+                AND retry_of_request_id <> id)),
+    CONSTRAINT ck_external_api_requests_retry_reason
+        CHECK (retry_reason IS NULL OR retry_reason IN (
+            'network_error','http_5xx','after_rate_limit_wait','administrator')),
+    CONSTRAINT ck_external_api_requests_lifecycle CHECK (
+        (status = 'planned' AND response_body_status IS NULL
+            AND sending_started_at IS NULL AND finished_at IS NULL
+            AND class_slot IS NULL AND http_status IS NULL
+            AND possibly_delivered IS NULL AND records_received IS NULL)
+     OR (status = 'sending' AND response_body_status IS NULL
+            AND sending_started_at IS NOT NULL AND finished_at IS NULL
+            AND http_status IS NULL AND possibly_delivered IS NULL
+            AND records_received IS NULL)
+     OR (status = 'completed'
+            AND sending_started_at IS NOT NULL AND finished_at IS NOT NULL
+            AND http_status IS NOT NULL AND possibly_delivered IS NULL
+            AND response_body_status IS NOT NULL
+            AND (response_body_status = 'complete' OR records_received IS NULL))
+     OR (status = 'transport_error' AND response_body_status IS NULL
+            AND sending_started_at IS NOT NULL AND finished_at IS NOT NULL
+            AND http_status IS NULL AND possibly_delivered IS NOT NULL
+            AND records_received IS NULL)
+     OR (status = 'unknown' AND response_body_status IS NULL
+            AND sending_started_at IS NOT NULL AND finished_at IS NOT NULL
+            AND http_status IS NULL AND possibly_delivered IS NULL
+            AND records_received IS NULL)
+     OR (status = 'not_sent' AND response_body_status IS NULL
+            AND sending_started_at IS NULL AND finished_at IS NOT NULL
+            AND class_slot IS NULL AND http_status IS NULL
+            AND possibly_delivered IS NULL AND records_received IS NULL)
+    )
+);
+```
+
+Indexes:
+
+```sql
+-- sliding account windows (gate step 5)
+CREATE INDEX ix_external_api_requests_scope_window
+    ON external_api_requests (account_scope_id, sending_started_at)
+    WHERE status IN ('sending','completed','unknown')
+       OR (status = 'transport_error' AND possibly_delivered);
+-- unresolved check and recovery
+CREATE INDEX ix_external_api_requests_scope_open
+    ON external_api_requests (account_scope_id, status)
+    WHERE status IN ('planned','sending');
+CREATE INDEX ix_external_api_requests_import_run_id
+    ON external_api_requests (import_run_id);
+-- class-slot backstop [Approved, decision 56]
+CREATE UNIQUE INDEX ux_external_api_requests_class_slot
+    ON external_api_requests (account_scope_id, request_class, class_slot)
+    WHERE class_slot IS NOT NULL
+      AND (status IN ('sending','completed','unknown')
+           OR (status = 'transport_error' AND possibly_delivered));
+```
+
+Guard functions and triggers:
+
+```sql
+CREATE OR REPLACE FUNCTION external_api_requests_guard_insert()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.status <> 'planned' THEN
+        RAISE EXCEPTION 'external API requests are registered as planned, not %', NEW.status
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    NEW.planned_at := clock_timestamp();   -- database clock, never the caller's
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION external_api_requests_guard_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.status IN ('completed','transport_error','unknown','not_sent') THEN
+        RAISE EXCEPTION 'external API request % is final and cannot be changed', OLD.id
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF NEW.id <> OLD.id
+        OR NEW.external_data_source_id <> OLD.external_data_source_id
+        OR NEW.import_run_id <> OLD.import_run_id
+        OR NEW.account_scope_id <> OLD.account_scope_id
+        OR NEW.request_class <> OLD.request_class
+        OR NEW.request_type <> OLD.request_type
+        OR NEW.parameters IS DISTINCT FROM OLD.parameters
+        OR NEW.planned_at <> OLD.planned_at
+        OR NEW.retry_of_request_id IS DISTINCT FROM OLD.retry_of_request_id
+        OR NEW.retry_reason IS DISTINCT FROM OLD.retry_reason THEN
+        RAISE EXCEPTION 'identity of external API request % cannot be changed', OLD.id
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF NOT ((OLD.status = 'planned' AND NEW.status IN ('sending','not_sent'))
+         OR (OLD.status = 'sending'
+             AND NEW.status IN ('completed','transport_error','unknown'))) THEN
+        RAISE EXCEPTION 'external API request % cannot change from % to %',
+            OLD.id, OLD.status, NEW.status
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    IF OLD.status = 'sending'
+        AND (NEW.sending_started_at IS DISTINCT FROM OLD.sending_started_at
+             OR NEW.class_slot IS DISTINCT FROM OLD.class_slot) THEN
+        RAISE EXCEPTION 'start of sending of external API request % cannot be changed', OLD.id
+            USING ERRCODE = 'restrict_violation';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER trg_external_api_requests_guard_insert
+    BEFORE INSERT ON external_api_requests
+    FOR EACH ROW EXECUTE FUNCTION external_api_requests_guard_insert();
+CREATE TRIGGER trg_external_api_requests_guard_update
+    BEFORE UPDATE ON external_api_requests
+    FOR EACH ROW EXECUTE FUNCTION external_api_requests_guard_update();
+CREATE TRIGGER trg_external_api_requests_no_delete
+    BEFORE DELETE ON external_api_requests
+    FOR EACH ROW EXECUTE FUNCTION ingestion_prevent_modification();
+CREATE TRIGGER trg_external_api_requests_no_truncate
+    BEFORE TRUNCATE ON external_api_requests
+    FOR EACH STATEMENT EXECUTE FUNCTION ingestion_prevent_modification();
+```
+
+Notes:
+
+* The insert guard is a [Proposal] beyond the approved minimum: it
+  makes it impossible to insert a forged final row and pins
+  `planned_at` to the database clock.
+* **Linear retry chain** [Approved, decisions 73 and 83; SQL Proposal].
+  `uq_external_api_requests_retry_of` (UNIQUE on `retry_of_request_id`;
+  NULLs are not compared, so any number of first attempts is allowed)
+  guarantees at most one direct follow-up per attempt: a second row
+  referencing the same attempt fails with 23505, also when two
+  processes try at the same time. The chain cannot form a cycle: the
+  referenced row must already exist (FK), `ck_external_api_requests_retry_pair`
+  forbids a self-reference, and the retry columns are frozen by the
+  update guard. The FK keeps the chain within one source. Validation
+  of the retry reason against the previous attempt:
+
+  | `retry_reason` | Previous attempt must be | Same `import_run_id` |
+  | --- | --- | --- |
+  | `network_error` | `transport_error`, or `completed` with `response_body_status = 'read_error'` (body read failed after headers, decision 82; LL2 still retries it as a network error) | yes |
+  | `http_5xx` | `completed` with `http_status` 500–599 | yes |
+  | `after_rate_limit_wait` | `completed` with `http_status` 429 | yes |
+  | `administrator` | any final status, including `unknown` and `not_sent` (an explicit administrator attempt still passes the gate, and an `unknown` row keeps counting) | no (normally a new run) |
+
+  In every case the previous attempt must be final; a `planned` or
+  `sending` row cannot be retried, and `unknown` can only be followed
+  by an `administrator` attempt, so unknown requests are never retried
+  automatically. The register validates this table before it inserts
+  (clear error), and the **database enforces it as well** [Approved,
+  decision 83] in the insert guard:
+
+  ```sql
+  -- added to external_api_requests_guard_insert(), after the status check;
+  -- the function gets: DECLARE prev external_api_requests%ROWTYPE;
+  IF NEW.retry_of_request_id IS NOT NULL THEN
+      SELECT * INTO prev FROM external_api_requests
+       WHERE id = NEW.retry_of_request_id;       -- exists and same source: FK
+      IF prev.status NOT IN ('completed','transport_error','unknown','not_sent') THEN
+          RAISE EXCEPTION 'request % is not final and cannot be retried', prev.id
+              USING ERRCODE = 'check_violation';
+      END IF;
+      IF NEW.retry_reason <> 'administrator' AND (
+             prev.import_run_id <> NEW.import_run_id
+          OR (NEW.retry_reason = 'network_error' AND NOT (
+                  prev.status = 'transport_error'
+               OR (prev.status = 'completed' AND prev.response_body_status = 'read_error')))
+          OR (NEW.retry_reason = 'http_5xx' AND NOT (
+                  prev.status = 'completed' AND prev.http_status BETWEEN 500 AND 599))
+          OR (NEW.retry_reason = 'after_rate_limit_wait' AND NOT (
+                  prev.status = 'completed' AND prev.http_status = 429))) THEN
+          RAISE EXCEPTION 'retry reason % is not allowed after request % (status %)',
+              NEW.retry_reason, prev.id, prev.status
+              USING ERRCODE = 'check_violation';
+      END IF;
+  END IF;
+  ```
+
+  The referenced row is final and therefore immutable (update guard),
+  so reading it without a lock has no race; the FK check already holds
+  `FOR KEY SHARE` on it. Branches are excluded by the UNIQUE
+  constraint, not by the trigger: two concurrent follow-ups both pass
+  the trigger, and the second fails at the unique index (23505). The
+  FK makes the order of insertion explicit (the previous row must
+  exist), so the trigger cannot be bypassed by inserting out of order.
+* An update that keeps the status (for example `planned → planned`) is
+  refused by the transition rule: every update is exactly one approved
+  transition.
+* "Key" columns in PostgreSQL's row-lock sense are the columns of
+  non-partial unique indexes usable by FKs: `id`,
+  `(id, external_data_source_id)`, `(id, import_run_id)`,
+  `retry_of_request_id`. The register's updates never touch them, so
+  they take `FOR NO KEY UPDATE` row locks and do not conflict with the
+  `FOR KEY SHARE` locks of FK checks from outcome, rejected-row and
+  retry inserts. The partial unique index on the class slot does **not**
+  count as a key (PostgreSQL ignores partial indexes for this).
+* No CHECK on the ordering of `planned_at`, `sending_started_at` and
+  `finished_at`: all three come from `clock_timestamp()` in different
+  transactions, and a clock step backwards must not make a final
+  transition fail (and so leave a `sending` row unfinished)
+  [Proposal; O-12].
+* SQLAlchemy: `ExternalApiRequest`; relationships `import_run`
+  (many-to-one, `primaryjoin="ImportRun.id == foreign(ExternalApiRequest.import_run_id)"`,
+  `viewonly=True`), `retry_of` (self, viewonly). The register writes
+  with Core statements (`insert`, `update ... where status = :expected`),
+  not through ORM attribute changes.
+
+| Operation | Behaviour |
+| --- | --- |
+| INSERT | only `planned`; `planned_at` forced to `clock_timestamp()`; FKs check run (same source), link (same source and scope), retry (same source) |
+| UPDATE | exactly one allowed transition; identity frozen; final rows frozen; lifecycle CHECK on the result |
+| DELETE / TRUNCATE | refused |
+| Counting | per counting predicate (section 3.1) |
+
+### 3.5 `external_api_auth_events` [Approved: D4, decision 63; Proposal: DDL]
+
+```sql
+CREATE TABLE external_api_auth_events (
+    id                       INTEGER PRIMARY KEY,
+    external_data_source_id  INTEGER NOT NULL
+        CONSTRAINT fk_external_api_auth_events_source
+        REFERENCES external_data_sources (id) ON DELETE RESTRICT,
+    import_run_id            INTEGER,
+    external_api_request_id  INTEGER,
+    event_type               VARCHAR(30) NOT NULL,
+    reason_category          VARCHAR(50) NOT NULL,
+    reason                   TEXT,
+    actor_type               VARCHAR(20) NOT NULL,
+    actor_user_id            INTEGER
+        CONSTRAINT fk_external_api_auth_events_actor_user
+        REFERENCES users (id) ON DELETE RESTRICT,
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT fk_external_api_auth_events_import_run_source
+        FOREIGN KEY (import_run_id, external_data_source_id)
+        REFERENCES import_runs (id, external_data_source_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_external_api_auth_events_request_source
+        FOREIGN KEY (external_api_request_id, external_data_source_id)
+        REFERENCES external_api_requests (id, external_data_source_id) ON DELETE RESTRICT,
+    CONSTRAINT ck_external_api_auth_events_event_type CHECK (event_type IN (
+        'auth_success','auth_failure_confirmed','auth_failure_unknown',
+        'auth_block_activated','auth_block_cleared')),
+    CONSTRAINT ck_external_api_auth_events_actor CHECK (
+        (actor_type = 'system' AND actor_user_id IS NULL)
+     OR (actor_type = 'administrator' AND actor_user_id IS NOT NULL)),
+    CONSTRAINT ck_external_api_auth_events_shape CHECK (
+        (event_type IN ('auth_success','auth_failure_confirmed',
+                        'auth_failure_unknown','auth_block_activated')
+            AND actor_type = 'system'
+            AND import_run_id IS NOT NULL AND external_api_request_id IS NOT NULL)
+     OR (event_type = 'auth_block_cleared'
+            AND actor_type = 'administrator'
+            AND import_run_id IS NULL AND external_api_request_id IS NULL
+            AND reason IS NOT NULL AND trim(reason) <> '')),
+    CONSTRAINT ck_external_api_auth_events_reason_category CHECK (   -- [Approved rules, decision 76]
+        (event_type = 'auth_failure_confirmed' AND reason_category IN (
+            'whoami_logged_in_false','whoami_http_401_403','login_http_401_403'))
+     OR (event_type = 'auth_failure_unknown' AND reason_category IN (
+            'login_unexpected_http_status','whoami_unexpected_http_status',
+            'whoami_body_not_json_object','whoami_logged_in_not_boolean',
+            'unrecognized_auth_outcome'))                -- catch-all, decision 85
+     OR (event_type = 'auth_block_activated' AND reason_category IN (
+            'confirmed_failure','second_consecutive_unknown_outcome'))
+     OR (event_type = 'auth_block_cleared' AND reason_category = 'administrator_unblock')
+     OR (event_type = 'auth_success' AND reason_category = 'whoami_logged_in_true')  -- decision 85
+    ),
+    CONSTRAINT ck_external_api_auth_events_reason_length CHECK (
+        reason IS NULL OR char_length(reason) <= 1000)
+);
+CREATE INDEX ix_external_api_auth_events_source_type
+    ON external_api_auth_events (external_data_source_id, event_type, id);
+-- append-only
+CREATE TRIGGER trg_external_api_auth_events_immutable
+    BEFORE UPDATE OR DELETE ON external_api_auth_events
+    FOR EACH ROW EXECUTE FUNCTION ingestion_prevent_modification();
+CREATE TRIGGER trg_external_api_auth_events_no_truncate
+    BEFORE TRUNCATE ON external_api_auth_events
+    FOR EACH STATEMENT EXECUTE FUNCTION ingestion_prevent_modification();
+```
+
+* **Three fields, three meanings** [Approved, decision 76]:
+  `event_type` is what happened, `reason_category` why (a closed list
+  per event type, enforced by the CHECK above), `reason` an optional
+  sanitised explanation (mandatory and non-empty only for
+  `auth_block_cleared`). `reason` passes `redact_sensitive_text` and
+  never contains a response body, the `whoami` identity, credentials,
+  cookies or headers; for system events it holds at most a short
+  description such as the HTTP status or the JSON type found.
+* **Category per outcome** (classification order, design document
+  8.1): status first, then body.
+
+  | Request and observation | `event_type` | `reason_category` |
+  | --- | --- | --- |
+  | `login` answered 401/403 | `auth_failure_confirmed` | `login_http_401_403` |
+  | `login` answered with another non-200 status | `auth_failure_unknown` | `login_unexpected_http_status` |
+  | `whoami` answered 401/403 | `auth_failure_confirmed` | `whoami_http_401_403` |
+  | `whoami` answered with another non-200 status | `auth_failure_unknown` | `whoami_unexpected_http_status` |
+  | `whoami` 200, body not a JSON object | `auth_failure_unknown` | `whoami_body_not_json_object` |
+  | `whoami` 200, JSON object, `logged_in` missing or not a JSON boolean (including `"true"`, `1`, `null`) | `auth_failure_unknown` | `whoami_logged_in_not_boolean` |
+  | `whoami` 200, `logged_in: false` | `auth_failure_confirmed` | `whoami_logged_in_false` |
+  | `whoami` 200, `logged_in: true` | `auth_success` | `whoami_logged_in_true` |
+  | `login` or `whoami` with a complete response that no row above describes | `auth_failure_unknown` | `unrecognized_auth_outcome` (catch-all) |
+  | `whoami` 200 whose body could not be read or decoded (`response_body_status` `read_error` or `decode_error`) | no event (treated like a transport error: no complete response) | — |
+  | gate refusal, register or database failure, internal client error, request status `unknown` | no event (not an authentication outcome) | — |
+  | block after a confirmed failure | `auth_block_activated` | `confirmed_failure` |
+  | block after the second consecutive unclear outcome | `auth_block_activated` | `second_consecutive_unknown_outcome` |
+  | unblock command | `auth_block_cleared` | `administrator_unblock` |
+  | transport error on `login` or `whoami` | no event (request row only) | — |
+
+  [Approved, decision 85]. The classifier is one function that returns
+  either an authentication outcome (event type and category) or "not
+  an authentication outcome". The catch-all is its last branch for a
+  complete response (headers and a completely read body, or a status
+  that decides on its own); it is recorded as `auth_failure_unknown`
+  and counts towards the series like every unclear outcome. Failures
+  without a complete response or outside the authentication exchange
+  never reach the classifier's catch-all, so they are never recorded as
+  unknown authentication failures. The status is classified first: a
+  401/403 or another non-200 status decides the outcome even when the
+  body is unreadable.
+* With `MATCH SIMPLE` (PostgreSQL's default) a composite FK with a NULL
+  column is not checked, so `auth_block_cleared` without run and
+  request is valid.
+* The FK to `users` takes `FOR KEY SHARE` on the user row; updates of
+  users (`last_login_at`, password) are no-key updates and do not
+  conflict. Users have no delete path; `RESTRICT` keeps actors
+  resolvable.
+* `auth_block_activated` references the request whose outcome caused
+  it (same transaction, section 8).
+* SQLAlchemy: `ExternalApiAuthEvent`, ORM immutability events, no
+  relationships besides viewonly ones.
+
+### 3.6 `external_catalog_import_outcomes` [Approved: D9, D11; Proposal: DDL]
+
+```sql
+CREATE TABLE external_catalog_import_outcomes (
+    id                       INTEGER PRIMARY KEY,
+    external_data_source_id  INTEGER NOT NULL,
+    import_run_id            INTEGER NOT NULL,
+    external_api_request_id  INTEGER NOT NULL,
+    import_kind              VARCHAR(20) NOT NULL,
+    rule_set_version         SMALLINT NOT NULL,
+    rule_1 VARCHAR(15) NOT NULL, rule_2 VARCHAR(15) NOT NULL,
+    rule_3 VARCHAR(15) NOT NULL, rule_4 VARCHAR(15) NOT NULL,
+    rule_5 VARCHAR(15) NOT NULL, rule_6 VARCHAR(15) NOT NULL,
+    rule_7 VARCHAR(15) NOT NULL, rule_8 VARCHAR(15) NOT NULL,
+    outcome_case             SMALLINT NOT NULL,
+    baseline_status          VARCHAR(15) NOT NULL,
+    records_received         INTEGER,
+    records_validated        INTEGER,
+    records_rejected         INTEGER,
+    metadata_total           BIGINT,
+    metadata_returned_rows   BIGINT,
+    metadata_limit           BIGINT,
+    metadata_limit_offset    BIGINT,
+    data_length              INTEGER,
+    extra_metadata_keys      JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+
+    -- one outcome per request [Approved, §6.1 A.6]
+    CONSTRAINT uq_external_catalog_import_outcomes_request UNIQUE (external_api_request_id),
+    CONSTRAINT fk_external_catalog_import_outcomes_import_run_source
+        FOREIGN KEY (import_run_id, external_data_source_id)
+        REFERENCES import_runs (id, external_data_source_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_external_catalog_import_outcomes_request_run
+        FOREIGN KEY (external_api_request_id, import_run_id)
+        REFERENCES external_api_requests (id, import_run_id) ON DELETE RESTRICT,
+
+    CONSTRAINT ck_external_catalog_import_outcomes_kind
+        CHECK (import_kind IN ('first_baseline','control')),
+    CONSTRAINT ck_external_catalog_import_outcomes_rule_set_version
+        CHECK (rule_set_version >= 1),
+    CONSTRAINT ck_external_catalog_import_outcomes_rule_values CHECK (
+        rule_1 IN ('passed','failed','not_evaluated') AND rule_2 IN ('passed','failed','not_evaluated')
+        AND rule_3 IN ('passed','failed','not_evaluated') AND rule_4 IN ('passed','failed','not_evaluated')
+        AND rule_5 IN ('passed','failed','not_evaluated') AND rule_6 IN ('passed','failed','not_evaluated')
+        AND rule_7 IN ('passed','failed','not_evaluated') AND rule_8 IN ('passed','failed','not_evaluated')),
+    CONSTRAINT ck_external_catalog_import_outcomes_baseline CHECK (
+        (baseline_status = 'validated' AND outcome_case = 4
+         AND rule_1 = 'passed' AND rule_2 = 'passed' AND rule_3 = 'passed' AND rule_4 = 'passed'
+         AND rule_5 = 'passed' AND rule_6 = 'passed' AND rule_7 = 'passed' AND rule_8 = 'passed')
+     OR (baseline_status = 'not_validated' AND outcome_case IN (1,2,3))),
+    CONSTRAINT ck_external_catalog_import_outcomes_case_1 CHECK (
+        outcome_case <> 1 OR (
+            (rule_1 = 'failed' OR rule_2 = 'failed')
+            AND rule_3 = 'not_evaluated' AND rule_4 = 'not_evaluated'
+            AND rule_5 = 'not_evaluated' AND rule_6 = 'not_evaluated'
+            AND rule_7 = 'not_evaluated' AND rule_8 = 'not_evaluated'
+            AND records_received IS NULL AND records_validated IS NULL
+            AND records_rejected IS NULL AND data_length IS NULL)),
+    CONSTRAINT ck_external_catalog_import_outcomes_case_2 CHECK (
+        outcome_case <> 2 OR (
+            rule_1 = 'passed' AND rule_2 = 'passed'
+            AND 'failed' IN (rule_3, rule_4, rule_5, rule_6)
+            AND rule_7 = 'passed' AND rule_8 = 'passed')),
+    CONSTRAINT ck_external_catalog_import_outcomes_case_3 CHECK (
+        outcome_case <> 3 OR (
+            rule_1 = 'passed' AND rule_2 = 'passed'
+            AND (rule_7 = 'failed' OR rule_8 = 'failed'))),
+    CONSTRAINT ck_external_catalog_import_outcomes_rule_dependencies CHECK (
+        (rule_1 <> 'failed' OR rule_2 = 'not_evaluated')
+        AND (rule_3 <> 'failed' OR (rule_4 = 'not_evaluated'
+             AND rule_5 = 'not_evaluated' AND rule_6 = 'not_evaluated'))),
+    CONSTRAINT ck_external_catalog_import_outcomes_counts CHECK (
+        outcome_case = 1 OR (
+            records_received IS NOT NULL AND records_validated IS NOT NULL
+            AND records_rejected IS NOT NULL AND data_length IS NOT NULL
+            AND records_received >= 0 AND records_validated >= 0 AND records_rejected >= 0
+            AND records_validated + records_rejected = records_received
+            AND records_received = data_length)),
+    CONSTRAINT ck_external_catalog_import_outcomes_metadata_non_negative CHECK (
+        (metadata_total IS NULL OR metadata_total >= 0)
+        AND (metadata_returned_rows IS NULL OR metadata_returned_rows >= 0)
+        AND (metadata_limit IS NULL OR metadata_limit >= 0)
+        AND (metadata_limit_offset IS NULL OR metadata_limit_offset >= 0)),
+    CONSTRAINT ck_external_catalog_import_outcomes_extra_keys_array
+        CHECK (jsonb_typeof(extra_metadata_keys) = 'array')
+);
+CREATE INDEX ix_external_catalog_import_outcomes_validated
+    ON external_catalog_import_outcomes (external_data_source_id, id)
+    WHERE baseline_status = 'validated';
+CREATE INDEX ix_external_catalog_import_outcomes_import_run_id
+    ON external_catalog_import_outcomes (import_run_id);
+-- append-only
+CREATE TRIGGER trg_external_catalog_import_outcomes_immutable ...;    -- immutable_table_trigger_sql
+CREATE TRIGGER trg_external_catalog_import_outcomes_no_truncate ...;
+
+-- "validated only with a completed run, in the same transaction" [Approved, §6.1 A.6]
+CREATE OR REPLACE FUNCTION external_catalog_import_outcomes_check_run()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    run_status     text;
+    request_status text;
+BEGIN
+    SELECT status INTO run_status FROM import_runs WHERE id = NEW.import_run_id;
+    SELECT status INTO request_status FROM external_api_requests
+        WHERE id = NEW.external_api_request_id;
+    IF request_status IS DISTINCT FROM 'completed' THEN
+        RAISE EXCEPTION 'catalog import outcome % needs a completed request', NEW.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.baseline_status = 'validated'
+        AND run_status NOT IN ('completed','completed_with_warnings') THEN
+        RAISE EXCEPTION 'validated catalog import outcome % needs a completed run at commit', NEW.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    IF NEW.baseline_status = 'not_validated' AND run_status <> 'failed' THEN
+        RAISE EXCEPTION 'not validated catalog import outcome % needs a failed run at commit', NEW.id
+            USING ERRCODE = 'check_violation';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+CREATE CONSTRAINT TRIGGER trg_external_catalog_import_outcomes_check_run
+    AFTER INSERT ON external_catalog_import_outcomes
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW EXECUTE FUNCTION external_catalog_import_outcomes_check_run();
+```
+
+* `UNIQUE (external_api_request_id)` is the constraint that prevents a
+  request from getting more than one outcome row [Approved principle].
+* The FK pair (run, source) + (request, run) guarantees that the
+  outcome, its run and its request belong together; the request's own
+  FK guarantees that its run belongs to its source.
+* The "not validated → failed run" check follows the approved outcome
+  cases (cases 1–3 end `failed`, §6.1 A.5; covered by decision 23,
+  O-20).
+* Whether `request_type = 'satcat_full'` is checked in the database is
+  left to the application: this table is generic (other catalog
+  sources later) and must not hard-code a Space-Track type [Proposal].
+* Rule dependencies: rules 4–6 use the metadata validated by rule 3;
+  rules 3–8 are not evaluated in case 1 (approved example, §6.1 A.6).
+
+### 3.7 `external_catalog_rejected_records` [Approved: D8, decision 64; Proposal: DDL]
+
+```sql
+CREATE TABLE external_catalog_rejected_records (
+    id                       INTEGER PRIMARY KEY,
+    external_data_source_id  INTEGER NOT NULL,
+    import_run_id            INTEGER NOT NULL,
+    external_api_request_id  INTEGER NOT NULL,
+    row_position             INTEGER NOT NULL,
+    norad_cat_id_raw         VARCHAR(50),
+    rejection_category       VARCHAR(40) NOT NULL,
+    description              TEXT NOT NULL,
+    row_excerpt              JSONB NOT NULL,
+    created_at               TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT uq_external_catalog_rejected_records_request_position
+        UNIQUE (external_api_request_id, row_position),
+    CONSTRAINT fk_external_catalog_rejected_records_import_run_source
+        FOREIGN KEY (import_run_id, external_data_source_id)
+        REFERENCES import_runs (id, external_data_source_id) ON DELETE RESTRICT,
+    CONSTRAINT fk_external_catalog_rejected_records_request_run
+        FOREIGN KEY (external_api_request_id, import_run_id)
+        REFERENCES external_api_requests (id, import_run_id) ON DELETE RESTRICT,
+    CONSTRAINT ck_external_catalog_rejected_records_position CHECK (row_position >= 0),
+    CONSTRAINT ck_external_catalog_rejected_records_category CHECK (rejection_category IN (
+        'missing_norad_cat_id','invalid_norad_cat_id','duplicate_norad_cat_id','row_not_object')),
+    CONSTRAINT ck_external_catalog_rejected_records_description
+        CHECK (trim(description) <> ''),
+    CONSTRAINT ck_external_catalog_rejected_records_excerpt CHECK (
+        jsonb_typeof(row_excerpt) = 'object'
+        AND octet_length(row_excerpt::text) <= 8192)                 -- cap: implementation detail, O-15
+);
+CREATE INDEX ix_external_catalog_rejected_records_import_run_id
+    ON external_catalog_rejected_records (import_run_id);
+-- append-only: immutable_table_trigger_sql('external_catalog_rejected_records')
+```
+
+* For a row that is not a JSON object, the excerpt is an object such as
+  `{"json_type": "array"}` [Proposal]; for an object row, its own
+  fields with string values truncated (for example to 200 characters)
+  until the cap is reached. Never the full response.
+* `norad_cat_id_raw`: the value as found, converted to text and
+  truncated to 50 characters; NULL when absent.
+* Every occurrence of a duplicate NORAD ID is one row with category
+  `duplicate_norad_cat_id` [Approved, decision 64].
+* Used for full imports and deltas [Approved, §6.1 A.7].
+
+### 3.8 What does not change [Approved, §12.1]
+
+* `external_data_sources`: columns, keys, constraints, data and
+  existing triggers unchanged. The only addition is the deferred
+  constraint trigger of section 4 (decision 45).
+* `import_runs`, `external_records`, payloads, observations: no DDL
+  change (no new column, constraint, index or trigger). The CHECK
+  `ck_import_runs_error_category` stays without `unknown_error`.
+* Code changes to existing modules (not table changes) are listed in
+  section 14.
+
+---
+
+## 4. Deferred constraint trigger for account scopes
+
+### 4.1 Requirements [Approved, decisions 44, 45, 49, 50]
+
+Link in `external_data_source_account_scopes`; `external_data_source_id`
+is its primary key; `account_scope_id` required; link table immutable;
+one deferred constraint trigger on `external_data_sources` (`AFTER
+INSERT`, `DEFERRABLE INITIALLY DEFERRED`); source and link in one
+transaction; existing sources migrated explicitly; no default scope;
+the migration fails on any source without an explicit assignment.
+
+### 4.2 Function and trigger [Proposal: exact code]
+
+```sql
+CREATE OR REPLACE FUNCTION external_data_sources_require_account_scope()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    -- A source inserted and removed again in the same transaction needs no link.
+    IF EXISTS (SELECT 1 FROM external_data_sources WHERE id = NEW.id)
+       AND NOT EXISTS (SELECT 1 FROM external_data_source_account_scopes
+                       WHERE external_data_source_id = NEW.id) THEN
+        RAISE EXCEPTION 'external data source % (%) has no account scope at commit',
+            NEW.id, NEW.key
+            USING ERRCODE = 'integrity_constraint_violation',
+                  CONSTRAINT = 'trg_external_data_sources_require_account_scope';
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER trg_external_data_sources_require_account_scope
+    AFTER INSERT ON external_data_sources
+    DEFERRABLE INITIALLY DEFERRED
+    FOR EACH ROW
+    EXECUTE FUNCTION external_data_sources_require_account_scope();
+```
+
+* SQLSTATE 23000 (`integrity_constraint_violation`) → SQLAlchemy
+  `IntegrityError` [Proposal; O-21]. `CONSTRAINT =` names the trigger in
+  the error, so callers can recognise it.
+* The function only reads; it never writes. It has no `SECURITY
+  DEFINER`.
+* The second `EXISTS` uses the primary-key index of the link table.
+
+### 4.3 Timing and transaction semantics
+
+* **Queueing.** Each inserted source row queues one trigger event at the
+  end of its `INSERT` statement; because the trigger is `INITIALLY
+  DEFERRED`, the event is executed at `COMMIT` (or `PREPARE`), inside
+  the committing transaction, and sees every row the transaction wrote,
+  including link rows inserted later.
+* **Failure.** If the function raises during `COMMIT`, the commit fails
+  and the whole transaction is rolled back (PostgreSQL turns the failed
+  `COMMIT` into a rollback). The source is never committed without its
+  link.
+* **Rollback.** A `ROLLBACK` discards the queued events: nothing is
+  checked and nothing remains.
+* **Savepoints.** An event queued inside a savepoint that is rolled
+  back is discarded with it (`begin_nested()` in SQLAlchemy). A source
+  inserted in a released savepoint is checked at commit like any other.
+* **Explicit timing changes.** `SET CONSTRAINTS
+  trg_external_data_sources_require_account_scope IMMEDIATE` (or `SET
+  CONSTRAINTS ALL IMMEDIATE`) executes the pending events of the
+  transaction at that moment and checks later inserts at the end of
+  their statement. A pending source without a link then fails at the
+  `SET CONSTRAINTS` statement; a source whose link already exists
+  passes. With immediate timing, inserting a source before its link
+  fails, so the creation path must not switch the timing [Approved
+  nuance, §7.3]. `SET CONSTRAINTS ... DEFERRED` restores deferral for
+  the rest of the transaction. No production code sets the timing
+  [Proposal].
+* **Updates.** The trigger fires on `INSERT` only. Changing a source's
+  `id` is refused by the link FK (no `ON UPDATE CASCADE`); other updates
+  (name, description, `is_active`) are irrelevant to the invariant.
+
+### 4.4 Consequences of the cases asked for
+
+| Case | Outcome |
+| --- | --- |
+| Several sources in one transaction, each with its link | one event per source row; every event finds its link at commit; commit succeeds |
+| Several sources in one transaction, one without a link | the event of that source raises at commit; the **whole** transaction (all sources and links) is rolled back |
+| Several changes in one transaction (insert source, update its name, insert link) | one event (from the insert); update fires nothing; passes at commit |
+| Link missing at commit | commit fails with `IntegrityError` (23000, constraint name = trigger name); nothing committed |
+| Invalid scope FK (link to a scope id that does not exist) | the link `INSERT` fails **immediately** with a FK violation (23503; the FK is not deferrable); the transaction is aborted; at rollback the queued source event is discarded |
+| Link to a source id that does not exist | immediate FK violation (23503) |
+| Second link for the same source | immediate primary-key violation (23505) |
+| Rollback after inserting source and link | everything discarded, no check executed |
+| `SET CONSTRAINTS ... IMMEDIATE` before the link exists | the check runs now and fails; transaction aborted |
+| `SET CONSTRAINTS ... IMMEDIATE` after the link exists | the check runs now and passes |
+| Source inserted and deleted again in the same transaction, no link | passes (the source no longer exists at commit) |
+| Existing sources (before the migration) | no event (the trigger did not exist when they were inserted); covered by the migration's backfill and completeness check (section 11) |
+
+### 4.5 SQLAlchemy integration [Proposal]
+
+* The DDL is registered as `after_create` events of the **link table**
+  (`ExternalDataSourceAccountScope.__table__`): first the function, then
+  the `CREATE CONSTRAINT TRIGGER ... ON external_data_sources`. The link
+  table is created after `external_data_sources` (FK dependency), so the
+  referenced table exists. This keeps the trigger definition in the new
+  module instead of the foundation model.
+* `DROP_FUNCTIONS_SQL` gets the new functions (with `CASCADE`) for the
+  test metadata drop.
+* Insert order inside one flush: SQLAlchemy's unit of work orders the
+  link after the source because of the FK; the service flushes
+  explicitly anyway (section 4.6).
+* A failed deferred check surfaces from `Session.commit()` as
+  `sqlalchemy.exc.IntegrityError`, not from `flush()`. The service's
+  `_flush` cannot convert it. Because the creation path looks up the
+  scope before inserting anything (section 4.6), this error can only
+  come from a programming error (a source inserted outside
+  `create_data_source`). How callers report it is an implementation detail (O-13);
+  proposal: `register_source_command` additionally catches
+  `IntegrityError` at commit, rolls back and returns an error message,
+  without retry.
+
+### 4.6 Source creation with the required `account_scope_key` [Approved, decision 50; Proposal: code]
+
+```python
+def create_data_source(self, data: ExternalDataSourceCreate, *,
+                       account_scope_key: str) -> ExternalDataSource:
+    # 1. existing duplicate-key check (unchanged)
+    # 2. scope lookup BEFORE any insert; no lock (the link FK takes KEY SHARE)
+    scope_id = self.db.scalar(select(ExternalApiAccountScope.id)
+                              .where(ExternalApiAccountScope.key == account_scope_key))
+    if scope_id is None:
+        raise ServiceValidationError(f"Unknown account scope '{account_scope_key}'")
+    # 3. existing configuration validation, insert source, _flush (unchanged)
+    # 4. insert link, _flush
+    self.db.add(ExternalDataSourceAccountScope(
+        external_data_source_id=source.id, account_scope_id=scope_id))
+    _flush(self.db, "External data source account scope")
+    return source
+```
+
+* `account_scope_key` is keyword-only and has no default: a call
+  without it is a `TypeError`.
+* The link insert's FK check takes `FOR KEY SHARE` on the scope row; if
+  a gate currently holds that scope row `FOR UPDATE`, registration
+  waits until the gate commits (milliseconds). No deadlock: the gate
+  never waits for anything a registration holds.
+* LL2: `config.py` gets a fixed mapping [Proposal for the location;
+  approved content, decision 48]:
+
+  ```python
+  ACCOUNT_SCOPE_KEYS: dict[str, str] = {
+      PRODUCTION_SOURCE_KEY: "launch_library_2_production",
+      DEVELOPMENT_SOURCE_KEY: "launch_library_2_development",
+      DEVELOPMENT_HISTORICAL_SOURCE_KEY: "launch_library_2_development",
+  }
+  ```
+
+  `register_source_command` passes `ACCOUNT_SCOPE_KEYS[source_key]`; its
+  arguments, checks and results stay as they are. A key without a
+  mapping cannot occur (the command refuses unknown keys already), and
+  an import-time assertion checks that the mapping covers `SOURCE_KEYS`.
+* Space-Track registration passes `"spacetrack"`.
+* Tests: the `pg` fixture (or a helper in `ingestion_support.py`)
+  inserts the three production scopes plus a scope `test_scope`; the
+  generic tests pass `account_scope_key="test_scope"`.
+
+### 4.7 PostgreSQL tests for the trigger
+
+See section 12.1, tests PG-T1 … PG-T10.
+
+---
+
+## 5. Request registration and request gate
+
+### 5.1 Components [Proposal]
+
+New package `backend/app/ingestion/requests/`:
+
+| Module | Content |
+| --- | --- |
+| `vocabulary.py` | statuses, counting statuses, error categories, retry reasons, `COUNTING_PREDICATE_SQL` |
+| `policy.py` | `RequestPolicy` protocol: `request_class_for(type)`, `validate_parameters(type, params)`, `account_windows`, `non_counting_classes`, `class_slot(class, now)`, `schedule_allows(class, now)`, `extra_refusal(db, request, now)` (authentication block, one login per run); `LL2RequestPolicy`, `SpaceTrackRequestPolicy` |
+| `decision.py` | pure function `decide(now, request, policy, facts) -> GateDecision` (no database access; facts are the rows read by the gate) |
+| `register.py` | `RequestRegister`: `plan`, `gate`, `finish_completed`, `finish_transport_error`, `finish_unknown`, `mark_not_sent`; owns one dedicated session |
+| `recovery.py` | stale-run request recovery and backstop (section 7) |
+| `errors.py` | `RequestGateRefused` (with a reason code), `RequestRegisterUnavailable` |
+| `liveness.py` | `stale_run_predicate(now, stale_after)`: the one SQL expression for "run is stale" shared by the gate and `fail-stale` (section 6.5) |
+
+The register is bound to one run: `RequestRegister(session_factory,
+source_id, import_run_id, policy)`. It resolves the account scope once
+(link row, no lock; links are immutable) and opens **its own session**
+from the session factory, separate from the importer's session
+[Approved: separate transactions, §7.1 step 2]. Every operation runs in
+its own short transaction (`with session.begin():`). A run therefore
+uses two database connections. The register receives the stale
+threshold from the central setting (section 6.5); it has no default of
+its own.
+
+### 5.2 Transitions
+
+| Transition | Transaction | Locks taken | Timestamps set | Immutable afterwards | Counts for limits | On exception / crash |
+| --- | --- | --- | --- | --- | --- | --- |
+| (insert) → `planned` | `plan`: one `INSERT`, commit | `FOR KEY SHARE` on the run row, the link row and (retry) the previous request row, from the FK checks; no explicit lock | `planned_at = clock_timestamp()` (insert trigger) | identity columns (source, run, scope, class, type, parameters, `planned_at`, retry pair) | no | insert fails → nothing registered → the client sends nothing (`RequestRegisterUnavailable`). Crash after commit → row stays `planned`, recovered to `not_sent` (section 7) |
+| `planned` → `sending` | `gate` (5.3), commit | scope row `FOR UPDATE`; own request row (`UPDATE`, no-key) | `sending_started_at = now` read with `clock_timestamp()` after the scope lock; `class_slot` where the class has slots | `sending_started_at`, `class_slot` | **yes** from now on | error before commit → rollback, row stays `planned`, nothing sent. Crash after commit before or during HTTP → row stays `sending` → unresolved once the run is stale or ended → recovered to `unknown` |
+| `planned` → `not_sent` | the refusing `gate` transaction, or `mark_not_sent`, or recovery | scope row `FOR UPDATE`; request row | `finished_at = clock_timestamp()`; `error_category`: `rate_limit` for a refusal because of an unresolved request or a window (D13), `authentication` for an auth block or a second login, `internal_error` with summary prefix `import_run_not_running` when the own run is no longer `running` [Approved, decision 74], `interrupted` for recovery | everything (final) | no | rollback → stays `planned` |
+| `sending` → `completed` | `finish_completed`, commit, as soon as response headers were received (decision 82) | scope row `FOR UPDATE` (Proposal O-25); request row | `finished_at = clock_timestamp()`; `http_status`; `response_body_status` (`complete`, `read_error`, `decode_error`); optional `error_category` (`network` for `read_error`, `parse_error` for `decode_error`), `error_summary` (redacted, exception type), `records_received` (only with a complete body) | everything (final) | yes | failure to write → row stays `sending` → unresolved after the run ends/stalls → backstop makes it `unknown`; the client raises `RequestRegisterUnavailable` (run fails `database_error`) |
+| `sending` → `transport_error` | `finish_transport_error`, commit, only when no response headers were received | as above | `finished_at`; `possibly_delivered` (true unless non-delivery is proven for that exception type, decision 72); `error_category = 'network'`; redacted summary | everything (final) | only if `possibly_delivered` | as above |
+| `sending` → `unknown` | `finish_unknown` by the client for an error it cannot classify [Approved, decision 71], or recovery (section 7) | client: scope row `FOR UPDATE`, request row; recovery: scope row, then the run (stale path) | `finished_at`; client: `error_category = 'unknown_error'`, summary with the exception type only; recovery: `error_category = 'interrupted'`, summary naming the recovery path | everything (final) | yes | rollback → unchanged; a client row left in `sending` is recovered |
+
+Every update statement names its expected old status
+(`UPDATE ... WHERE id = :id AND status = :expected`) and checks the row
+count. Zero rows means another path (recovery) has already finalised the
+row: the register logs a warning and does not raise again for a
+finalisation (the outcome already counts conservatively), but does
+raise for a gate (nothing may be sent) [Proposal].
+
+### 5.3 The gate [Approved order, §7.1; Proposal: SQL]
+
+```sql
+BEGIN;
+-- step 2: the account-scope lock
+SELECT id FROM external_api_account_scopes WHERE id = :scope_id FOR UPDATE;
+-- step 3: the database clock, after the lock
+SELECT clock_timestamp() AS now;
+-- own request and run (no extra lock: the scope lock serialises every writer of request status)
+SELECT r.status, r.request_class, r.request_type, ir.status AS run_status
+  FROM external_api_requests r JOIN import_runs ir ON ir.id = r.import_run_id
+ WHERE r.id = :request_id;
+-- step 5a: unresolved requests in the scope (definition, section 6.5)
+SELECT r.id FROM external_api_requests r JOIN import_runs ir ON ir.id = r.import_run_id
+ WHERE r.account_scope_id = :scope_id AND r.status = 'sending'
+   AND (ir.status <> 'running' OR ir.heartbeat_at IS NULL
+        OR ir.heartbeat_at < :now - :stale_after)
+ LIMIT 1;
+-- step 5b: one count per configured account window (none for LL2 in 3.5.3)
+SELECT count(*), min(sending_started_at) FROM external_api_requests
+ WHERE account_scope_id = :scope_id
+   AND (<counting predicate>)
+   AND request_class <> ALL(:non_counting_classes)
+   AND sending_started_at > :now - :window;
+-- step 4: source/class rules (Space-Track only): slot used? schedule? auth block? login already?
+-- step 6 (allowed):
+UPDATE external_api_requests
+   SET status = 'sending', sending_started_at = :now, class_slot = :slot
+ WHERE id = :request_id AND status = 'planned';
+-- or (final refusal):
+UPDATE external_api_requests
+   SET status = 'not_sent', finished_at = clock_timestamp(),
+       error_category = :category, error_summary = :summary
+ WHERE id = :request_id AND status = 'planned';
+COMMIT;   -- step 7; step 8 (HTTP) only after a successful commit of 'sending'
+```
+
+The order of checks inside the transaction is: own request still
+`planned`; own run still `running` (else refuse with reason
+`import_run_not_running`, category `internal_error` [Approved, decision
+74]); unresolved requests (refuse, D13 reason, category `rate_limit`);
+source and class rules (refuse or, for windows, defer); account windows
+(defer). Because the own-run check comes first, a process whose run was
+recovered by `fail-stale` gets `import_run_not_running`, never the D13
+refusal caused by its own leftover rows.
+The rows read are passed to `decision.decide(now, ...)`, which returns
+one of:
+
+| Decision | Effect in the gate transaction | Client behaviour |
+| --- | --- | --- |
+| `ALLOW` | `planned → sending`, commit | send |
+| `REFUSE(reason)` | `planned → not_sent` with category and summary, commit | raise `RequestGateRefused(reason)`; reasons: `unresolved_request` (D13), `import_run_not_running` (decision 74), `class_slot`, `schedule`, `auth_blocked`, `login_already_attempted` |
+| `DEFER(until)` | no change, commit | wait (heartbeats) and call `gate` again for the same row, within the run's time budget; deferral is not a retry and creates no new row [Approved, §6.6] |
+
+`DEFER` never occurs for LL2 in 3.5.3 (no windows, decision 58).
+
+If the class-slot backstop index raises a unique violation on the
+`UPDATE` (only possible if the gate logic were wrong), the transaction
+is rolled back, the row is moved to `not_sent` in a new gate
+transaction with category `rate_limit`, and the client raises
+`RequestGateRefused("class_slot")` [Proposal].
+
+### 5.4 Retries
+
+* Every HTTP attempt has exactly one row [Approved, decision 52].
+* A new attempt's row sets `retry_of_request_id` to the previous
+  attempt's row and `retry_reason` [Approved, decision 53]:
+
+  | Cause of the new attempt | `retry_reason` |
+  | --- | --- |
+  | transport error (LL2 in-client retry) | `network_error` |
+  | HTTP 500/502/503/504 (LL2 in-client retry) | `http_5xx` |
+  | request repeated after a 429 wait (LL2) | `after_rate_limit_wait` |
+  | explicit administrator attempt (Space-Track, new run) | `administrator` |
+
+* The FK keeps the chain within one source; it may cross runs only for
+  `administrator` (a new run) [Proposal]. The chain is linear: at most
+  one direct follow-up per attempt (decision 73; constraint and
+  validation in section 3.4).
+* The register passes the previous attempt only once it is final; the
+  client keeps the handle of the last attempt and uses it as
+  `retry_of` for the next one.
+* Uncertain requests (`unknown`, possibly delivered `transport_error`)
+  are never resent automatically by the register, the client (for
+  Space-Track) or recovery [Approved, §6.6, decision 61]. LL2's own
+  in-client retries stay as they are and are each registered [Approved,
+  decision 58].
+
+### 5.5 Parameters and secrets
+
+* Every source policy validates parameters against a per-type
+  allowlist of keys and value formats before `plan` (LL2: section 9.3;
+  Space-Track: section 10.3). An unknown key or an invalid value is a
+  programming error and raises before anything is written.
+* Defence in depth: `find_sensitive_keys` and `find_sensitive_values`
+  from `app.ingestion.redaction` must return nothing for the
+  parameters; otherwise `plan` refuses.
+* Never stored [Approved]: credentials, API keys, cookies, CSRF or
+  session tokens, `Authorization`/`Set-Cookie` headers, base URLs,
+  hosts, complete URLs, raw query strings, request or response bodies,
+  the `whoami` identity. `error_summary` always passes
+  `redact_sensitive_text`.
+
+---
+
+## 6. Locking and concurrency
+
+### 6.1 Lock inventory
+
+| Lock | Mode | Taken by | Held |
+| --- | --- | --- | --- |
+| L-scope | row lock on the scope row, `FOR UPDATE` [Approved] | gate, finalisation (Proposal), recovery, unblock | one short register transaction |
+| L-source | row lock on the source row, `FOR UPDATE` [Existing] | LL2 importer `_lock_source` (run creation/retry); Space-Track importer the same way [Proposal] | run-creation transaction only |
+| L-run | row lock on the run row, `FOR NO KEY UPDATE` [Approved, decision 59] | `_lock_import_run` (importer data transactions, heartbeat, completion, failure); `fail-stale` with `SKIP LOCKED` [Approved, decision 70] | until the importer commits (can span HTTP calls, `_lookup_batch`) |
+| KS-run | `FOR KEY SHARE` on the run row | FK checks of request, outcome, rejected-row and auth-event inserts | the inserting transaction |
+| KS-link | `FOR KEY SHARE` on the link row | FK check of request inserts | the inserting transaction |
+| KS-scope | `FOR KEY SHARE` on the scope row | FK check of link inserts (source registration) | registration transaction |
+| L-req | row lock on a request row, implicit `FOR NO KEY UPDATE` from `UPDATE` | gate, finalisation, recovery | one register transaction |
+| KS-req | `FOR KEY SHARE` on a request row | FK checks of outcome, rejected-row, auth-event and retry inserts | the inserting transaction |
+| KS-source | `FOR KEY SHARE` on the source row | FK checks of auth-event inserts and link inserts | the inserting transaction |
+
+PostgreSQL row-lock conflicts (documented behaviour; the relevant cells
+must be proven in this code base, section 6.6):
+
+| held \ requested | FOR KEY SHARE | FOR SHARE | FOR NO KEY UPDATE | FOR UPDATE |
+| --- | --- | --- | --- | --- |
+| FOR KEY SHARE | – | – | – | conflict |
+| FOR NO KEY UPDATE | – | conflict | conflict | conflict |
+| FOR UPDATE | conflict | conflict | conflict | conflict |
+
+### 6.2 Lock order
+
+The approved global order is **account scope → source (if needed) →
+ImportRun** [Approved, decision 61]. Applied:
+
+* The gate takes only L-scope (and the implicit L-req of its own row,
+  which no other transaction can hold without L-scope).
+* Finalisation: L-scope, then L-req; Space-Track auth events then take
+  KS-req, KS-run and KS-source (FK checks).
+* Recovery (stale path): L-scope, then L-run (`SKIP LOCKED`), then L-req
+  rows of that run.
+* Backstop: L-scope, then L-req rows; no run lock (finished runs are
+  immutable).
+* Unblock: L-scope; KS-source and KS-user from the event insert.
+* Run creation (LL2, Space-Track): L-source, inserts into `import_runs`;
+  no scope lock.
+* Importer data transactions: L-run, inserts of payloads, observations,
+  rejected rows (KS-run, KS-req), outcome (KS-req); never L-scope.
+* Planning: only KS-run, KS-link, KS-req (inserts); no explicit lock.
+
+No transaction acquires L-scope after L-source or L-run, and no
+transaction acquires a second scope lock while holding one. "Source (if
+needed)": no register transaction needs L-source; if a future
+transaction needs both, it must take L-scope first [Approved order].
+
+### 6.3 Why there is no deadlock and no hidden wait (argument to be proven)
+
+1. **Planning never waits for the importer.** Planning takes KS-run.
+   The importer holds L-run in `FOR NO KEY UPDATE`, which does not
+   conflict with `FOR KEY SHARE`. Before WP1 the importer held `FOR
+   UPDATE`, which conflicts: this is the hang D16 removes.
+2. **Planning never waits for run creation.** Requests have no simple
+   FK to the source (section 3.1), so L-source is never requested.
+3. **Planning never waits for the gate.** Planning references the scope
+   only through the link row (KS-link); links are never locked for
+   update. Without that design choice every planning insert would wait
+   for the scope's `FOR UPDATE`.
+4. **The importer never waits for register transactions.** It never
+   takes L-scope; its FK checks on request rows (outcome, rejected
+   rows) take KS-req, compatible with L-req (`FOR NO KEY UPDATE`)
+   because register updates never change key columns (section 3.4).
+5. **Register transactions wait only for each other at L-scope.** They
+   are short (no HTTP inside), so waits are bounded.
+6. **Recovery vs importer.** Recovery requests L-run with `SKIP
+   LOCKED`: if a live importer holds L-run, the run is skipped, as
+   today.
+7. **No cycle.** A deadlock needs two transactions that each wait for a
+   lock the other holds. Transactions holding L-scope can only wait for:
+   another L-scope (serialised, no further locks held by the waiter
+   that the holder needs), L-req of a row (only held by other L-scope
+   holders, which take it after their own L-scope, so they are not
+   waiting on this one), KS/L-source from FK checks (L-source holders
+   never request L-scope), and L-run, which they request only with
+   `SKIP LOCKED` (never a wait). Transactions without L-scope never
+   request it. Hence no cycle can form.
+8. **Several scopes.** A transaction holds at most one scope lock;
+   recovery handles one run (one scope) per transaction (section 7).
+   Two `fail-stale` workers therefore cannot lock scopes in opposite
+   orders.
+
+Points 1, 3, 4 and 6 rest on PostgreSQL's documented lock
+compatibility and are treated as **properties to prove** with the
+tests of section 6.6, including negative controls that show the tests
+would detect a conflict.
+
+### 6.4 Scenarios
+
+| Scenario | Behaviour |
+| --- | --- |
+| Two sources of one scope gate at the same time | both request L-scope; the second waits until the first commits; each reads `clock_timestamp()` after obtaining the lock; counts include the other's committed `sending` row |
+| Two scopes gate at the same time | different scope rows; no wait |
+| Gate while the same run's importer holds L-run in an open data transaction | the gate reads the run row without a lock (no wait) and updates only the request row |
+| Planning while the importer holds L-run (`_lookup_batch`) | no wait (point 1) |
+| Request registration while another process finalises the run (`complete_import_run` holds L-run) | planning: no wait; gate: reads run status; if the run is no longer `running` it refuses with `import_run_not_running` (`internal_error`, decision 74) |
+| `fail-stale` while a live run holds L-run | run skipped (`SKIP LOCKED`), as today |
+| `fail-stale` marks a run failed while its (presumed dead, actually alive) process is in the middle of an HTTP call | the `sending` row becomes `unknown`; the process's later finalisation updates 0 rows (logged); its next gate refuses because the run is not `running` (`import_run_not_running`); its next run write fails as today (run already failed) |
+| Two `fail-stale` workers | both iterate candidates; per run each takes L-scope (blocking) then L-run `SKIP LOCKED`; the second finds the run already failed or locked and skips; idempotent |
+| Gate while recovery holds L-scope | waits; afterwards sees the recovered rows |
+| Source registration while a gate holds L-scope of the target scope | the link insert waits for KS-scope until the gate commits |
+
+### 6.5 Definition of an unresolved request [Approved, decisions 60, 67–69; Proposal: SQL]
+
+A request **blocks** the gate of its account scope only when
+
+```sql
+r.status = 'sending'
+AND (ir.status <> 'running'                         -- run ended or was failed
+     OR ir.heartbeat_at IS NULL                     -- missing heartbeat counts as stale
+     OR ir.heartbeat_at < :now - :stale_after)      -- stale heartbeat
+```
+
+with `:now` the gate's `clock_timestamp()` read after the scope lock and
+`:stale_after` the stale threshold. A `sending` row of a running run
+with a recent heartbeat is in flight: it counts in the windows but does
+not block. `planned` rows never block.
+
+Decided points [Approved, D18]:
+
+* **One threshold (decision 67).** [Proposal for name and location]:
+  a new field `ingestion_stale_after_minutes` of the existing
+  application settings (`Settings` in `backend/app/config.py`, read
+  with `_parse_positive_int` from the environment variable
+  `INGESTION_STALE_AFTER_MINUTES`, default **30**, the existing
+  default). Both users read it through `get_settings()`:
+  `ingestion fail-stale` passes it to the recovery service, and the
+  importers pass it to `RequestRegister` (LL2: `LL2Importer._execute`;
+  Space-Track: its importer). The CLI option `--stale-after-minutes` is
+  **removed**; passing it is an argparse error (exit code 2). No code
+  path accepts a threshold from a CLI argument. Both log the value they
+  use. Residual risk [Existing nature of environment configuration]:
+  two processes started with different environments would use
+  different values; this is an operational misconfiguration, made
+  visible by the logged value.
+* **Missing heartbeat (decision 68).** The predicate above is the only
+  definition. `fail-stale` drops `coalesce(heartbeat_at, started_at)`
+  and uses the same predicate. Recovery of such a run: it is a
+  candidate as soon as it is `running` without heartbeat, it is locked
+  and re-checked like any stale run (section 7.1), failed with
+  `interrupted` and its request rows are recovered. Through the service
+  this state does not occur (`start_import_run` sets the heartbeat in
+  the same transaction as `running`); it is covered by PG-K4.
+* **One clock (decision 69).** `:now` is always `clock_timestamp()`,
+  read in the deciding transaction after its locks: in the gate after
+  the scope lock, in `fail-stale` after the scope and run locks.
+  Heartbeats are written with the database clock (section 6.7).
+
+The predicate is defined once in Python and used by both paths:
+
+```python
+def stale_run_predicate(now, stale_after: timedelta):
+    # now: a SQL expression or bound value holding clock_timestamp()
+    return or_(ImportRun.heartbeat_at.is_(None),
+               ImportRun.heartbeat_at < now - stale_after)
+```
+
+### 6.6 PostgreSQL concurrency test matrix
+
+All tests use `TEST_DATABASE_URL` (never the development database),
+separate sessions on separate connections, and the existing
+`pg_stat_activity` technique to prove that a session is waiting
+(`wait_event_type = 'Lock'`). "Proves no wait" means: the second
+session runs with `SET LOCAL lock_timeout = '2s'` and must succeed;
+every such test has a **negative control** that replaces the lock mode
+with the conflicting one and must fail with `LockNotAvailable`
+(SQLSTATE 55P03). This turns the documented compatibility into a
+tested property.
+
+| ID | Prepared | Sessions | Lock / constraint tested | Expected | Prevents |
+| --- | --- | --- | --- | --- | --- |
+| PG-L1 | running run | A: `_lock_import_run` (open tx); B: insert a request for that run | L-run (`FOR NO KEY UPDATE`) vs KS-run | B commits within the lock timeout while A still holds its lock | the D16 hang |
+| PG-L1n | as PG-L1 | A: `SELECT ... FOR UPDATE` on the run (raw SQL); B: same insert | negative control | B fails with 55P03 | a test that cannot detect the conflict |
+| PG-L2 | running run | A and B both call `_lock_import_run` | L-run vs L-run | B waits (proven via `pg_stat_activity`) until A commits; counters correct afterwards | loss of serialisation between writers of one run |
+| PG-L3 | LL2-like flow | A: importer session registers a failed record (holds L-run); B: register plans, gates, finalises a request | all register transactions vs L-run | B completes all three transactions without waiting | the hang in `_lookup_batch` |
+| PG-L4 | request `completed` | A: register holds L-scope in an open gate tx; B: insert an outcome row referencing the request | KS-req vs L-req; no scope reference from outcomes | B does not wait | outcome writes blocked by gates |
+| PG-L5 | two sources in one scope, each with a running run | A and B gate at the same time (threads) | L-scope `FOR UPDATE` | the second waits for the first (proven); its `now` is later than the first's commit; counts include the first request | lost updates in window counts |
+| PG-L6 | two sources in two scopes | A and B gate at the same time | separate scope rows | no wait | cross-scope coupling |
+| PG-L7 | A holds L-scope in an open tx | B: `SELECT clock_timestamp()` order | clock after lock | B's `sending_started_at` ≥ A's commit time | `now()`-based window bugs |
+| PG-L8 | scope with configured window 2/min (test policy) | three gates concurrently | window count under lock | exactly two `sending`, one `DEFER` | exceeding account windows |
+| PG-L9 | source being created | A: gate holds L-scope; B: `create_data_source` for that scope | KS-scope vs L-scope | B waits until A commits, then succeeds | — (documents the bounded wait) |
+| PG-L10 | stale run with `sending` row | A: importer-like session holds L-run on it; B: `fail-stale` | `SKIP LOCKED` | run skipped, request untouched | recovering a live run |
+| PG-L11 | stale run | A and B run `fail-stale` concurrently | L-scope then `SKIP LOCKED` | the run is failed exactly once; requests recovered once; no deadlock | double recovery |
+| PG-L12 | two stale runs in two scopes | A and B run `fail-stale` with opposite candidate orders | one scope per transaction | both finish, no deadlock (`deadlock_timeout` not hit) | cross-scope deadlock |
+| PG-U1 | scope with a `sending` row of a running run with fresh heartbeat | gate of another source in the scope | unresolved definition | `ALLOW` | spurious D13 refusals |
+| PG-U2 | as PG-U1, heartbeat older than the threshold | gate | stale heartbeat | `REFUSE(unresolved)` | sending into an unreliable count |
+| PG-U3 | as PG-U1, run `failed` | gate | run not running | `REFUSE(unresolved)` | — |
+| PG-U4 | as PG-U1, run `completed` (backstop case) | gate | run not running | `REFUSE(unresolved)` | — |
+| PG-U5 | running run with `heartbeat_at = NULL` (inserted with raw SQL) and a `sending` row | gate | missing heartbeat | `REFUSE(unresolved)` | — |
+| PG-U6 | `planned` row of a dead run | gate | planned never blocks | `ALLOW` | — |
+| PG-K1 | running run | `heartbeat_import_run` | heartbeat source | `heartbeat_at` equals a `clock_timestamp()` read in the same transaction (between a value read before and after the call), not the value passed by the caller | application clock in heartbeats |
+| PG-K2 | running run, heartbeat set to `clock_timestamp() - (threshold + 1 min)` | `fail-stale` and gate | one threshold, one clock | both treat the run as stale | gate and recovery disagreeing |
+| PG-K3 | as PG-K2 with `threshold - 1 min` | `fail-stale` and gate | — | neither treats the run as stale | — |
+| PG-K4 | `running` run with `heartbeat_at = NULL` (raw SQL) | `fail-stale` | missing heartbeat | run failed `interrupted`, requests recovered, even when `started_at` is recent | `started_at` fallback |
+| PG-K5 | running run with a heartbeat later than `clock_timestamp()` (raw SQL, simulating a clock step back) | `heartbeat_import_run` | `heartbeat never goes back` guard | no error; heartbeat unchanged (the service only advances it) | guard violation after a clock step |
+| PG-K6 | run started through the service (O-26 resolved as proposed) | `start_import_run`, `complete_import_run`, `fail_import_run` | run timestamps on one clock | `ck_import_runs_heartbeat` and `ck_import_runs_period` hold without an injected clock | constraint violations from mixed clocks |
+
+Heartbeats in PG-U tests are set relative to the database clock
+(`clock_timestamp() - interval ...`), never with a fake application clock (F7, decision 69).
+
+### 6.7 Database clock in the services [Approved, decisions 69 and 78; Proposal: code]
+
+* A helper `_db_now(db) -> datetime` runs `SELECT clock_timestamp()` in
+  the caller's transaction. It is called **after** the run lock in
+  every service method that writes a run timestamp, so the value is
+  read while the writer holds the run lock and serialised writers
+  cannot interleave their clocks.
+* **All run lifecycle timestamps from the database clock** [Approved,
+  decision 78]:
+
+  | Method | Writes | Rule |
+  | --- | --- | --- |
+  | `start_import_run` | `started_at`, `heartbeat_at` | both `= _db_now` (one value) |
+  | `resume_import_run`, `heartbeat_import_run`, `register_failed_record`, `ExternalRecordService.register_payload` | `heartbeat_at` | `_touch`: `heartbeat_at = max(heartbeat_at, _db_now)` (only forward) |
+  | `complete_import_run`, `fail_import_run`, `_mark_failed` (also used by `fail-stale`) | `completed_at` | `completed_at = max(_db_now, started_at, heartbeat_at)` |
+
+  **Existing checks stay valid**, also if the database clock steps
+  back: `ck_import_runs_heartbeat` (`heartbeat_at >= started_at`) holds
+  because the first heartbeat equals `started_at` and heartbeats only
+  move forward; `ck_import_runs_period` (`completed_at >= started_at`)
+  holds because of the `max`; the heartbeat guard of
+  `import_runs_guard_update` (never backwards) holds because of
+  `_touch`. `_assert_not_before_start` can no longer fail through a
+  clock difference and stays as a defensive check. No table,
+  constraint or trigger changes.
+* The `now` parameters of these methods no longer influence any run
+  timestamp. They stay only for business values: `retrieved_at` of
+  observations (a fact of the retrieval, caller's clock), and in the LL2
+  importer the windows, checkpoints and the clock-skew check against
+  the server's `Date`. No `now` parameter is used for a run timestamp,
+  a heartbeat or a stale decision.
+* `find_stale_import_runs`/`fail_stale_import_run` compute the cutoff in
+  SQL (`clock_timestamp() - :stale_after`), not in Python.
+* The ingestion services are only used against PostgreSQL (the SQLite
+  tests in `test_ingestion_units.py` do not call them), so
+  `clock_timestamp()` needs no SQLite variant.
+
+**Consequences for the existing tests** [Approved rule, decision 69:
+no decision combines a fake application clock with the database clock]:
+
+| Test file | Today | Consequence |
+| --- | --- | --- |
+| `test_ll2_importer.py` (20) | passes `now=self.clock()` (fixed `NOW` = 2026-12-21 12:00 UTC) to start, heartbeat, complete and fail; asserts reports, counts, findings, warnings, checkpoints, not run timestamps (no `started_at`/`completed_at`/`heartbeat_at` assertion in any `test_ll2_*.py`) | expected results unchanged; the fake clock keeps driving windows, checkpoints and `retrieved_at`; run timestamps become real database times. Setup changes only: the register fake and the heartbeat hook of section 6.8. The order of HTTP calls in a lookup batch is unchanged, so `FakeLL2` response sequences stay valid |
+| `test_ll2_cli.py::test_fail_stale` | backdates a run with `start_import_run(now=NOW - 2 h)` and calls `fail_stale_command(db, timedelta(minutes=30), now=NOW)` | rewritten: a stale `running` run is prepared with a raw `INSERT` (`started_at = heartbeat_at = clock_timestamp() - interval '2 hours'`; inserts are not guarded, while an `UPDATE` may not move a heartbeat back); `fail_stale_command(db)` without threshold or `now`, threshold from test settings; the asserted texts stay |
+| `test_ll2_cli.py` status tests | `status_command(..., now=NOW)` for checkpoint ages | unchanged (business clock) |
+| `test_ll2_client.py` (17) | no database | unchanged apart from the heartbeat hook fake |
+| `test_ingestion_postgres.py`, `test_ingestion_concurrency.py`, `test_ingestion_fingerprint.py` | 23 lines assert `started_at`, `heartbeat_at` or `completed_at` against injected times (for example `test_ingestion_postgres.py:299, 350, 637, 648`; `test_ingestion_concurrency.py:182, 212, 216, 219, 241`); `fail_stale_import_runs(..., now=...)` at `test_ingestion_postgres.py:668` and `test_ingestion_concurrency.py:338` | rewritten: values are asserted against `clock_timestamp()` read in the test before and after the call (and ordering), stale runs are prepared by raw `INSERT` relative to `clock_timestamp()` |
+
+A helper in `tests/ingestion_support.py` (for example
+`insert_running_run(db, source_id, heartbeat_age)`) prepares runs with
+database-relative timestamps. Pure time rules (17:00 UTC, UTC-day slot,
+windows) are tested through `decision.decide` with explicit times.
+
+### 6.8 Committed heartbeats before long HTTP waits [Approved, decisions 79 and 80; Proposal: code]
+
+**Problem (fact).** The gate and `fail-stale` read the committed
+`heartbeat_at`. Today a heartbeat is written only when the importer
+writes data (`register_payload`, `register_failed_record`) or waits
+(`on_wait`), and becomes visible only at the next commit. In
+`_lookup_batch` (up to 50 lookups, each up to three attempts with a
+60-second read timeout) no heartbeat is committed between the batch's
+start and its commit, and window splits and counts write nothing at
+all. A live run can therefore look stale.
+
+**Rule.** A heartbeat is committed by the importer's own session
+before every HTTP attempt, periodically while a response body is read,
+and (as today) while waiting. It is never written by a second session:
+while the importer holds the run lock (`FOR NO KEY UPDATE`, from a
+data write), an `UPDATE` of the run row from another session would
+wait for the importer itself, a hang PostgreSQL cannot detect.
+
+**Safe commit boundary.** A heartbeat commit is allowed only when the
+importer's transaction has no uncommitted writes and holds no row
+lock. This is checked in the database, not inferred from the ORM
+(flushed writes are invisible to `Session.new`/`dirty`):
+
+```python
+def commit_heartbeat(db: Session, run_id: int) -> None:
+    pending = db.scalar(text("SELECT pg_current_xact_id_if_assigned()"))
+    if pending is not None:          # the transaction wrote a row or holds a row lock
+        raise HeartbeatBoundaryError(run_id)   # programming error: never commit half a batch
+    ImportRunService(db, registry).heartbeat_import_run(run_id)   # run lock, _touch(_db_now)
+    db.commit()
+```
+
+PostgreSQL assigns a transaction id at the first write, including a
+row lock (`FOR NO KEY UPDATE` sets `xmax`), and not for plain reads;
+`pg_current_xact_id_if_assigned()` (PostgreSQL 13 and later;
+`txid_current_if_assigned()` on older versions) therefore returns NULL
+exactly when the transaction has nothing to commit except reads.
+Both properties are to be proven by PG-H7 and PG-H8; the server
+version is to be confirmed (it is not recorded in the repository).
+`HeartbeatBoundaryError` is an internal error (category
+`internal_error`), so a violation of the boundary stops the run loudly
+instead of committing partial data. The heartbeat itself takes the run
+lock in the importer's own session and releases it at the commit, so
+it never competes with a lock the importer holds.
+
+**Hooks in the client** (both call `commit_heartbeat`):
+
+| Hook | When | Pacing |
+| --- | --- | --- |
+| `before_attempt` | before `plan` of every HTTP attempt (data requests and `/api-throttle/`) | every attempt |
+| `on_body_progress` | while a streamed body is read (section 9.4) | at most every `HEARTBEAT_INTERVAL_SECONDS` (60 s), measured with a monotonic process clock; it decides only *when* to write, never whether a run is stale |
+| `on_wait` (existing) | during rate-limit waits | every 60 s chunk, as today; now with the boundary check |
+
+Maximum age of the committed heartbeat while the run is alive ≈ one
+connect timeout + one read timeout (waiting for headers) or one
+heartbeat interval + one read timeout (during a body), about 130 s with
+the defaults (10 s, 60 s, 60 s). **Configuration check** [Proposal]: the
+importer refuses to start (`configuration` error) unless the central
+stale threshold is at least twice that bound; with the default of 30
+minutes the margin is large. Tests use small values with the same
+ratio.
+
+**Restructured lookup batch** [Approved, decision 80]. Every other LL2
+HTTP call already happens with no uncommitted writes (`_walk` and
+`_paged_pass` commit after every page; counts and window splits write
+nothing). `_lookup_batch` is the only call site with writes before
+further HTTP calls. It becomes:
+
+| Phase | HTTP | Database | Transaction state |
+| --- | --- | --- | --- |
+| A | id lookup; one detail request per missing id (`launch_detail`) | none; lookup failures and `NOT_FOUND_AT_SOURCE` findings collected in memory | no writes (heartbeat commits allowed) |
+| B | none | in the original order: failed records for lookup failures, then `_register_launch` for every returned launch (savepoint per launch, as today); scope candidates and `OUT_OF_SCOPE` (`net`) findings determined from the registration results (as today) | one data transaction, then **commit** |
+| C | scope check (`launch_scope_check`) for the candidates | none; `MISSED_BY_LISTING` warnings and `OUT_OF_SCOPE` (`listing_filter`) findings in memory | no writes |
+
+Explicit change of transaction semantics: phase B commits **before**
+phase C; today the batch commits after the scope check. A failure of
+the scope-check request now leaves the batch's registrations, payloads
+and failed records committed in the failed run, exactly as windows and
+batches committed earlier already stay today; a retry run sees them as
+`duplicate`. Unchanged: the HTTP calls and their order and parameters,
+the candidate set (still decided after registration, because a launch
+whose registration fails is not a candidate), registration order,
+counters, findings and warnings and their order, checkpoints, run
+outcomes. Integrity of collected data: observations and payloads are
+written only in phase B, each launch in its own savepoint as today, and
+committed together; no heartbeat commit can fall inside phase B,
+because the boundary check would refuse it.
+
+The existing `on_wait` commit is covered by the same rule: after the
+restructuring no wait happens with uncommitted writes, and the
+boundary check turns any future violation into a loud error. This
+removes an existing case in which a 429 wait during a lookup batch
+committed half a batch.
+
+**Space-Track.** The same hooks and boundary apply: login, `whoami`,
+`satcat_full` (a large streamed body) and logout happen with no
+uncommitted data writes; the SATCAT storage batches (section 10.2)
+write and commit after the HTTP exchange; a heartbeat is committed
+before the in-memory validation step.
+
+**Own run ended.** `heartbeat_import_run` refuses a run that is no
+longer `running` (`ServiceConflictError`). Raised from
+`before_attempt`, `on_body_progress` or `on_wait`, it is mapped to the
+outcome of decision 81 (section 9.6): no request is planned or sent,
+`internal_error` with `import_run_not_running`, run unchanged,
+non-zero exit.
+
+### 6.9 PostgreSQL tests for heartbeat visibility (O-27; none run yet)
+
+Tests use small settings with the production ratio (for example
+threshold 6 s, heartbeat interval 0.5 s, read timeout 1 s), a
+`MockTransport` whose handler can block on an event (to keep an HTTP
+call open), and real time; heartbeats and staleness use the database
+clock only.
+
+| ID | Prepared | Sessions / threads | Tested | Expected | Prevents |
+| --- | --- | --- | --- | --- | --- |
+| PG-H1 | reconciliation run with a lookup batch of many missing ids; transport delays each detail request so the batch lasts longer than the threshold | importer thread; observer session | long batch, heartbeats committed | the observer sees `heartbeat_at` advance during phase A; its age never exceeds the bound of section 6.8 | a live run looking stale |
+| PG-H2 | as PG-H1; transport blocks one detail request until released | observer reads `heartbeat_at` while the request is blocked | heartbeat visible before the wait | the committed heartbeat is newer than the start of that request's attempt, and older than the threshold | uncommitted heartbeats |
+| PG-H3 | as PG-H2; a second source in the same scope with a running run | second source's register gates a request while the first run's request is `sending` and blocked | gate judges the first run alive | `ALLOW` (not D13); the first run's row counts but does not block | spurious D13 refusals |
+| PG-H4 | as PG-H2 | `fail-stale` runs while the importer holds **no** run lock (phase A) | heartbeat, not the lock, protects | run not failed, request untouched | `fail-stale` interrupting a healthy run |
+| PG-H5 | as PG-H2, at a moment the importer holds the run lock (phase B) | `fail-stale` | `SKIP LOCKED` | run skipped, no wait, no deadlock | — |
+| PG-H6 | importer stopped mid-batch (thread abandoned with a request `sending`, session closed without commit) | after the threshold: gate of the second source, then `fail-stale`, then the gate again | real stale run | first gate refuses (D13); `fail-stale` fails the run (`interrupted`) and makes the row `unknown`; second gate `ALLOW` | unrecovered dead runs |
+| PG-H7 | importer session after a data write (insert) and after `_lock_import_run` without a write | `commit_heartbeat` | boundary check | `HeartbeatBoundaryError`, nothing committed (negative controls); a read-only transaction passes | half-committed batches |
+| PG-H8 | session that only ran `SELECT` / that ran `SELECT ... FOR NO KEY UPDATE` | `pg_current_xact_id_if_assigned()` | the PostgreSQL property the check relies on | NULL / not NULL | a check that cannot detect row locks |
+| PG-H9 | two `fail-stale` workers and a live importer heartbeating, plus a really stale run in the same scope | concurrent threads | concurrent recovery | the stale run is failed once, the live run never; no deadlock (no `deadlock_timeout` error), no wait longer than the lock timeout | deadlocks, double recovery |
+| PG-H10 | as PG-H1; the scope-check request fails (transport) after phase B | importer | changed commit point | the batch's registrations and failed records are committed, the run is `failed`; a retry run records them as `duplicate` | undocumented semantics |
+| PG-H11 | run failed by `fail-stale` while the importer is in phase A | next `before_attempt` | own run ended | no request row planned; `internal_error`, `import_run_not_running`; run row unchanged; non-zero exit | heartbeats on ended runs |
+| PG-H12 | importer heartbeat and a concurrent `complete_import_run`-like writer of the same run (raw SQL holding `FOR NO KEY UPDATE`) | heartbeat waits | serialisation | heartbeat waits until the holder commits (proven via `pg_stat_activity`), then proceeds | lost updates of the run row |
+
+---
+
+## 7. Recovery and `fail-stale`
+
+### 7.1 Stale-run recovery [Approved, decisions 61, 68, 70; Proposal: code]
+
+`ingestion fail-stale` is restructured so that each stale run is
+handled in its own transaction:
+
+```text
+stale_after = get_settings().ingestion_stale_after_minutes              -- decision 67
+candidates = SELECT ir.id, l.account_scope_id
+               FROM import_runs ir
+               JOIN external_data_source_account_scopes l
+                 ON l.external_data_source_id = ir.external_data_source_id
+              WHERE ir.status = 'running'
+                AND (ir.heartbeat_at IS NULL                              -- decision 68
+                     OR ir.heartbeat_at < clock_timestamp() - :stale_after)  -- decision 69
+              ORDER BY ir.id                                              -- no lock
+for each (run_id, scope_id):
+    BEGIN
+      SELECT ... FROM external_api_account_scopes WHERE id = :scope_id FOR UPDATE
+      -- source row: not locked in 3.5.3 (no step needs it); if a later step
+      -- needs it, it is locked here, between scope and run (decision 70)
+      SELECT ... FROM import_runs WHERE id = :run_id
+             FOR NO KEY UPDATE SKIP LOCKED                                -- decision 70
+      now := clock_timestamp()                                            -- after the locks
+      if no row (locked by a live writer), or status <> 'running',
+         or NOT stale_run_predicate(now, stale_after): ROLLBACK; continue
+      UPDATE external_api_requests
+         SET status = 'not_sent', finished_at = clock_timestamp(),
+             error_category = 'interrupted', error_summary = :summary
+       WHERE import_run_id = :run_id AND status = 'planned'
+      UPDATE external_api_requests
+         SET status = 'unknown', finished_at = clock_timestamp(),
+             error_category = 'interrupted', error_summary = :summary
+       WHERE import_run_id = :run_id AND status = 'sending'
+      _mark_failed(run, 'interrupted', <existing summary>)               -- unchanged text
+    COMMIT
+```
+
+* The candidate query is only a pre-selection; the decision is the
+  re-check under the locks with a fresh `clock_timestamp()` (decisions
+  69, 70). `_mark_failed` sets `completed_at` from the same `now`
+  (consistent with O-26 as proposed).
+* The service keeps "caller owns the transaction": a new method
+  `ImportRunService.fail_stale_import_run(run_id, scope_id, stale_after,
+  now)` does one run and flushes; the command loops and commits per
+  run. The existing `fail_stale_import_runs` is replaced (its callers:
+  `fail_stale_command` and tests).
+* Output of the command: unchanged text plus the threshold used and the
+  number of recovered request rows.
+* CLI: `python -m app.cli ingestion fail-stale` (no options). The module
+  docstring example in `cli.py` is updated.
+
+### 7.2 Recovery backstop [Approved, decision 62; Proposal: code]
+
+Runs after the stale-run loop, in the same command:
+
+```text
+scopes = SELECT DISTINCT r.account_scope_id
+           FROM external_api_requests r JOIN import_runs ir ON ir.id = r.import_run_id
+          WHERE r.status IN ('planned','sending')
+            AND ir.status IN ('completed','completed_with_warnings','failed')
+for each scope_id:
+    BEGIN
+      SELECT ... FROM external_api_account_scopes WHERE id = :scope_id FOR UPDATE
+      UPDATE external_api_requests r
+         SET status = CASE r.status WHEN 'planned' THEN 'not_sent' ELSE 'unknown' END,
+             finished_at = clock_timestamp(),
+             error_category = 'interrupted',
+             error_summary = 'Recovered by the backstop: import run ' || r.import_run_id
+                             || ' had already ended'
+        FROM import_runs ir
+       WHERE ir.id = r.import_run_id
+         AND r.account_scope_id = :scope_id
+         AND r.status IN ('planned','sending')
+         AND ir.status IN ('completed','completed_with_warnings','failed')
+      RETURNING r.id
+    COMMIT
+```
+
+* Final rows are untouched (the `WHERE` names only open statuses; the
+  guard trigger would refuse anyway).
+* No run lock is needed: finished runs are immutable
+  (`import_runs_guard_update`).
+* Audit: nothing is deleted; the recovery is visible from the final
+  status, `finished_at`, `error_category = 'interrupted'` and the
+  summary. The command prints the recovered ids.
+* Whether the backstop also has its own command (for example
+  `ingestion recover-requests`) is an implementation choice; proposal:
+  part of `ingestion fail-stale` only.
+
+### 7.3 Double recovery, crashes, several workers
+
+* **Idempotent**: every update filters on the open status and is
+  re-checked under the scope lock; running the command twice changes
+  nothing the second time.
+* **Crash during recovery**: the transaction of the current run or
+  scope is rolled back; earlier runs are committed; rerunning continues.
+* **Several workers**: serialised per scope by L-scope; runs locked by
+  another worker are skipped (`SKIP LOCKED`); the run status and
+  staleness are re-checked after the locks, so the second worker finds
+  the run already `failed` and its requests already final, and changes
+  nothing; one scope per transaction prevents deadlocks (PG-L11,
+  PG-L12). Whether PostgreSQL behaves exactly like this is still to be
+  proven by those tests.
+* **Never retried**: recovered `unknown` rows keep counting; nothing is
+  resent [Approved, decision 61].
+
+---
+
+## 8. Authentication and audit events
+
+### 8.1 Rules [Approved, D4, §8.1, decision 63]
+
+Event types `auth_success`, `auth_failure_confirmed`,
+`auth_failure_unknown`, `auth_block_activated`, `auth_block_cleared`;
+append-only; administrator actor = existing `users.id` and a reason;
+block status and series derived from the events; a confirmed failure
+blocks immediately; the second consecutive unclear outcome blocks; a
+transport error neither counts nor resets; only an explicit unblock
+with a reason lifts a block.
+
+### 8.2 Derivation [Proposal: SQL]
+
+Event ids are assigned while L-scope is held (all auth writes take it),
+so id order equals commit order per scope.
+
+```sql
+-- blocked?
+SELECT coalesce(max(id) FILTER (WHERE event_type = 'auth_block_activated'), 0)
+     > coalesce(max(id) FILTER (WHERE event_type = 'auth_block_cleared'), 0)
+  FROM external_api_auth_events WHERE external_data_source_id = :source_id;
+
+-- length of the series of unclear outcomes
+SELECT count(*) FROM external_api_auth_events
+ WHERE external_data_source_id = :source_id
+   AND event_type = 'auth_failure_unknown'
+   AND id > coalesce((SELECT max(id) FROM external_api_auth_events
+                       WHERE external_data_source_id = :source_id
+                         AND event_type IN ('auth_success','auth_block_activated',
+                                            'auth_block_cleared')), 0);
+```
+
+### 8.3 Transactions and locks
+
+* **Login gate** (Space-Track policy `extra_refusal`), inside the gate
+  transaction under L-scope: refuse `login` when blocked, or when the
+  run already has a `login` row in any status (one login per run).
+  Category `authentication`, row → `not_sent`.
+* **Finalising `whoami` or `login`**, one transaction under L-scope:
+  finalise the request row; classify (section 8.1 of the design
+  document); insert `auth_success`, `auth_failure_confirmed` or
+  `auth_failure_unknown` (system actor, run and request set); for a
+  confirmed failure, or when the derived series reaches 2 including
+  the new event, insert `auth_block_activated` referencing the same
+  request; commit. Then the run is failed (`authentication`) in the
+  importer session. A transport error writes only the request row.
+* **Why two workers cannot derive a wrong status**: reading the block
+  status and series and writing new events happen only under L-scope,
+  which serialises every gate and every finalisation of the scope. A
+  login can only pass a gate after all earlier auth finalisations of
+  the scope have committed (PG-A5).
+* **Unblock** [Approved rules, decision 75; syntax Proposal]:
+
+  ```text
+  python -m app.cli spacetrack-auth-unblock --admin-email <email> --reason <text>
+  ```
+
+  * `--admin-email` (required): identifies the actor as the existing
+    user commands do (`get_user_by_email`, normalised email). Refused
+    when no user exists, when the user's role is not `admin`, or
+    [Approved, decision 85] when the user is not active. No new user, role or
+    permission structure.
+  * `--reason` (required): trimmed, must not be empty, at most 1,000
+    characters, stored after `redact_sensitive_text`.
+  * No `--source` option in 3.5.3: the only Space-Track source key is
+    `spacetrack` [Proposal].
+  * One transaction: L-scope of the source's scope; derive the block
+    status (section 8.2); refuse when no block is active; insert
+    `auth_block_cleared` with `reason_category = 'administrator_unblock'`,
+    `actor_type = 'administrator'`, `actor_user_id`, the reason, and no
+    run or request; commit.
+  * Prints the event id, the actor's user id and "block cleared"; never
+    the reason's redacted parts, credentials or the `whoami` identity.
+    Exit codes follow the existing CLI conventions (0 success, non-zero
+    refusal with a message).
+  * Never updates or deletes an event; the earlier
+    `auth_block_activated` and failure events stay, and the block
+    history remains derivable. Starts no run and no login.
+
+---
+
+## 9. LL2 integration
+
+### 9.1 Principle [Approved, D10, decisions 57, 58]
+
+Registration only; retry limits, backoff, 429 waits, heartbeats, the
+per-run budget, checkpoints, findings and run outcomes stay. No LL2
+windows. `/api-throttle/` registered, not budgeted.
+
+### 9.2 Wiring [Proposal]
+
+* `LL2Client.__init__` gets a required keyword argument
+  `register: LL2RequestRegistrar` (a small protocol: `plan`, `gate`,
+  `finish_completed`, `finish_transport_error`, `finish_unknown`). Production code always
+  passes the real register; unit tests pass an in-memory fake (tests
+  only).
+* `ClientFactory` becomes `Callable[[Callable[[], None],
+  LL2RequestRegistrar], LL2Client]`; `LL2Importer._execute` creates a
+  `RequestRegister(self.session_factory, source_id, run_id,
+  LL2RequestPolicy())` and passes it. Test factories (`ll2_fake.client`)
+  change their signature accordingly (setup only).
+* `list_launches(params, *, request_type)` and `follow_next(url,
+  original_params)` (type `launch_next_page`) carry the type; the
+  importer passes it at each call site.
+
+### 9.3 Types, call sites and parameter allowlist [Approved, decision 57; mapping Proposal]
+
+| Type | Class | Call site | Stored parameters (allowlist) |
+| --- | --- | --- | --- |
+| `launch_window_list` | `ll2_api` | `_walk` → `_fetch`; `_paged_pass` re-fetch of a tie window; reconciliation scope pass (`label="scope"`, no window keys; a listing operation, decision 84) | `mode`, `limit`, `net__gte`, `net__lte`, `include_suborbital`, `last_updated__gte`, `last_updated__lte` (the last two absent for the scope pass) |
+| `launch_count` | `ll2_api` | `_count` | `mode`, `limit`, `net__gte`, `net__lte`, `include_suborbital`, `last_updated__gte`, `last_updated__lte` |
+| `launch_next_page` | `ll2_api` | `follow_next` | `limit`, `offset` (parsed from the validated URL with `parse_qsl`), plus the original filter keys and values |
+| `launch_id_lookup` | `ll2_api` | `_lookup_batch` first `_fetch` | `mode`, `limit`, `ids` (JSON array of the public launch UUIDs) |
+| `launch_scope_check` | `ll2_api` | `_lookup_batch` scoped `_fetch` | `mode`, `limit`, `net__gte`, `net__lte`, `include_suborbital`, `ids` |
+| `launch_detail` | `ll2_api` | `get_launch` | `launch_id`, `mode` |
+| `throttle_status` | `ll2_throttle_status` | `throttle_status` | none (`{}`) |
+
+Value rules: `mode` ∈ {`list`, `detailed`}; `limit`, `offset` decimal
+digits; datetimes in the `format_api_datetime` format;
+`include_suborbital` ∈ {`true`, `false`}; ids and `launch_id` UUID
+format, at most 50 ids (`LOOKUP_BATCH_SIZE`). The comma-joined `id`
+query value is stored as a JSON array, not as text.
+
+Types follow the HTTP operation, not the run kind [Approved, decision
+84]: a reconciliation run uses `launch_window_list`/`launch_next_page`
+for its listings, `launch_count` for counts, `launch_id_lookup`,
+`launch_detail` and `launch_scope_check` in its lookup batches. There
+is no reconciliation type; the run kind is visible through the run.
+
+### 9.4 Registration points and outcome classification in `_request`
+
+**Classification** [Approved, decisions 71, 72 and 82]. Per attempt
+that reached `sending`:
+
+| Observation | Request status | `response_body_status` | `possibly_delivered` | Request `error_category` |
+| --- | --- | --- | --- | --- |
+| headers received, body read completely | `completed` with `http_status` | `complete` | — | per status (for example `rate_limit` for 429, `source_error` for 5xx), else empty |
+| headers received, reading the body fails (an `httpx.TransportError` such as `ReadTimeout` or `RemoteProtocolError` during the body) | `completed` with `http_status` | `read_error` | — | `network` |
+| headers received, decoding the body fails (for example `httpx.DecodingError`) | `completed` with `http_status` | `decode_error` | — | `parse_error` |
+| headers received, another exception while reading the body | `completed` with `http_status` | `read_error` | — | `unknown_error` |
+| response finalised, later processing fails (invalid JSON, schema errors, `LL2ParseError`) | stays `completed` (already final) | `complete` | — | unchanged; the failure is recorded on the run as today |
+| transport failure (an `httpx.TransportError` subclass) **before** headers | `transport_error` | — | `true`, unless the exception type is proven (by test evidence) to occur only before any byte was sent | `network` |
+| any other exception before headers that the client cannot classify (another `httpx.HTTPError` subclass, an unexpected exception, `KeyboardInterrupt`) | `unknown` | — | — | `unknown_error` |
+| the process dies | stays `sending` → recovery → `unknown` | — | — | `interrupted` |
+
+The body failure is recorded **separately** from the status (decision
+82): `response_body_status` says whether the body was read, and the
+error category and redacted summary (exception type) say why not.
+`records_received` is only set with a complete body.
+
+`not_sent` never results from an exception after the gate commit
+(design document 7.1); it only results from a refusal or abort before
+it. No exception type is assumed to be harmless: an unlisted type falls
+into the `unknown` row, never into `transport_error` with
+`possibly_delivered = false`.
+
+**Exception-type mapping** [To verify, decision 72]: which `httpx`
+exception types can be proven to occur before any byte of the request
+was sent (candidates: `httpx.ConnectError` on a new connection,
+`httpx.ConnectTimeout`, `httpx.UnsupportedProtocol`) is an
+implementation and test item. Until a type is proven, it is recorded as
+possibly delivered. The table of proven types lives in one place in the
+code and is covered by tests that raise each type from a
+`MockTransport` (LL2-13).
+
+**Headers before body** [Approved principle, decision 82; mechanism
+Proposal]: `self._http.get()` reads the whole body before returning, so
+it cannot tell whether headers had arrived. The client sends with
+`self._http.send(request, stream=True)`, notes that headers were
+received, then reads the body in chunks (`response.iter_bytes()`),
+calling `on_body_progress` (section 6.8) between chunks, and closes the
+response in `finally`. The LL2 behaviour stays identical: the same
+timeouts, the same retry decisions (a `TransportError` during the body
+is still retried as a network error), the same exceptions propagated;
+verified by the unchanged client tests (LL2-1).
+
+```text
+attempt = 0; rate_limited = 0; previous = None; reason = None
+while True:
+    attempt += 1
+    self._count_request()                      # unchanged; budget exceeded → no row, nothing sent
+    self.before_attempt()                      # committed heartbeat (6.8); run ended → decision 81
+    handle = register.plan(type, stored_params, retry_of=previous, retry_reason=reason)
+    register.gate(handle)                      # RequestGateRefused / RequestRegisterUnavailable
+    response = None
+    try:
+        response = self._http.send(request, stream=True)    # headers received when this returns
+        body = read_body(response, on_progress=self.on_body_progress)
+    except httpx.TransportError as exc:
+        if response is None:                   # before headers
+            register.finish_transport_error(handle, possibly_delivered=not proven_not_sent(exc),
+                                            category="network", summary=type(exc).__name__)
+        else:                                  # during the body (decision 82)
+            register.finish_completed(handle, http_status=response.status_code,
+                                      body_status="read_error", category="network",
+                                      summary=type(exc).__name__)
+        ... unchanged logging, MAX_ATTEMPTS check, backoff ...
+        previous, reason = handle, "network_error"; continue
+    except BaseException as exc:
+        if response is None:
+            register.finish_unknown(handle, summary=type(exc).__name__)
+        elif isinstance(exc, httpx.DecodingError):
+            register.finish_completed(handle, http_status=response.status_code,
+                                      body_status="decode_error", category="parse_error",
+                                      summary=type(exc).__name__)
+        else:
+            register.finish_completed(handle, http_status=response.status_code,
+                                      body_status="read_error", category="unknown_error",
+                                      summary=type(exc).__name__)
+        raise                                  # unchanged propagation (importer: internal_error)
+    finally:
+        <close response if opened>
+    register.finish_completed(handle, http_status=response.status_code, body_status="complete",
+                              category=<rate_limit for 429, source_error for 5xx, ...>)
+    ... unchanged status handling ...
+    on 429:   ... unchanged wait (throttle_status may be called) ...; previous, reason = handle, "after_rate_limit_wait"
+    on 5xx retry:  previous, reason = handle, "http_5xx"
+```
+
+* Every send is preceded by exactly one `plan` + `gate` and followed by
+  exactly one finalisation: one row per HTTP attempt.
+* A `TransportError` raised while reading the body after the headers
+  makes the row `completed` with `read_error` (decision 82), never
+  `transport_error`; the client still retries it as a network error,
+  and the new attempt references that row with `network_error`, which
+  the database retry rule allows (section 3.4).
+* `before_attempt` runs before `plan`, so when the run has ended no row
+  is planned at all (decision 81).
+* The 429 response itself is `completed` with `http_status = 429`
+  [Approved, §7.2 item 4]; the next attempt after the wait is a new row
+  with `after_rate_limit_wait`.
+* `_count_request` stays before `plan`: the budget semantics and
+  `request_count` are unchanged, and a refused budget creates no row.
+* `records_received` stays NULL for LL2 rows [Proposal, O-17].
+* If a finalisation itself fails, the row stays `sending` (recovered
+  later), and the client raises `LL2RequestRegisterError`
+  (`database_error`) after the HTTP result is known, except that an
+  exception already propagating is not replaced.
+
+### 9.5 `/api-throttle/` [Approved, D14, decision 58]
+
+```text
+def throttle_status(self):
+    self.before_attempt()                      # committed heartbeat; run ended → decision 81
+    handle = register.plan("throttle_status", {})
+    try:
+        register.gate(handle)
+    except RequestGateRefused:
+        return None                            # D14: "throttle status unavailable" → existing 60 s fallback
+    try:
+        response = <send THROTTLE_PATH with headers before body, as in 9.4>
+    except httpx.HTTPError as exc:           # unchanged: today every HTTPError means "unavailable"
+        <classified as in 9.4: before headers transport_error / unknown,
+         after headers completed with read_error or decode_error>; return None
+    except BaseException:
+        <classified as in 9.4>; raise
+    register.finish_completed(handle, http_status=response.status_code)
+    ... unchanged parsing ...
+```
+
+* Not counted in `request_count` (no `_count_request`), as today.
+* `RequestRegisterUnavailable` is **not** caught: a register that
+  cannot be written ends the run with `database_error` (§7.2 items 6
+  and 9).
+* The throttle row has no retry reference.
+* A refusal for any reason, including `import_run_not_running`, means
+  "throttle status unavailable" (D14, unchanged); the next actual
+  request then meets the same refusal and ends the run (section 9.6).
+
+### 9.6 Gate refusals and run outcomes [Approved, D13, D14]
+
+New client errors, both deriving **directly** from `LL2ClientError`
+(never from `LL2SourceError`/`LL2ParseError`, F6):
+
+| Error | `category` | Raised when | Run outcome |
+| --- | --- | --- | --- |
+| `LL2RequestGateRefusedError` | `rate_limit` | the gate refuses a data request because a request in the account scope is unresolved | run `failed`, `rate_limit` (D13) |
+| `LL2ImportRunNotRunningError` | `internal_error` | the gate refuses because the request's own run is no longer `running` (reason `import_run_not_running`) [Approved, decision 74] | outcome `internal_error`; see below for the run row |
+| `LL2RequestRegisterError` | `database_error` | planning, gate or finalisation cannot be written or read | run `failed`, `database_error` (§7.2 item 6) |
+
+Error summary for the D13 case [Approved content; Proposal wording]:
+
+> Request refused by the internal request gate: a request in account
+> scope '<scope key>' is unresolved (possibly a 'sending' request of an
+> interrupted run). This is not an HTTP 429 from Launch Library 2. Run
+> 'ingestion fail-stale' to recover, then retry this run.
+
+No credentials, headers, URLs or response content. `_classify_failure`
+needs no change (`LL2ClientError` → `category`, `str(exc)`).
+
+**Own run already ended** [Approved, decisions 74 and 81; mechanism
+Proposal]. Error summary [Proposal wording]:
+
+> import_run_not_running: import run <id> is no longer running (stored
+> status '<status>'). No request was sent. This is not a rate limit and
+> not an HTTP 429.
+
+Detection points and what happens:
+
+| Detected by | Request registration | HTTP |
+| --- | --- | --- |
+| the gate (own-run check, section 5.3) | the planned row becomes `not_sent`, `error_category = 'internal_error'`, summary as above | none |
+| `before_attempt`, `on_body_progress` or `on_wait` (the heartbeat refuses a run that is not `running`, section 6.8) | before `plan`: no row; during a body read: the row is finalised by the normal classification of that attempt (the response is already arriving) and the client stops after it | none further |
+
+In both cases the client raises `LL2ImportRunNotRunningError`
+(category `internal_error`). The importer:
+
+* does **not** call `fail_import_run`: the run row is already final
+  (`completed`, `completed_with_warnings` or `failed`, usually `failed`
+  with `interrupted` by `fail-stale`) and stays **unchanged**
+  (`import_runs_guard_update` would refuse a change anyway);
+* rolls back its open data transaction (there is none at the detection
+  points, by the boundary rule of section 6.8);
+* fills its `ImportReport` with `status = failed`,
+  `error_category = internal_error`, the summary, and the stored run
+  status (a new report field, so the output never suggests that the
+  run row was changed), and logs the same;
+* returns the report instead of re-raising: this is a detected
+  condition, not an unexpected exception. `import_command` already
+  returns `EXIT_ERROR` (1) for a failed report, so the CLI exits
+  non-zero and prints the report.
+
+D13 and D14 are unaffected: D13 (`rate_limit`) is only raised for an
+unresolved request while the own run is still `running`; a refused
+`/api-throttle/` request still means "throttle status unavailable",
+but when the heartbeat before it already finds the run ended, no
+throttle request is attempted and this paragraph applies.
+
+### 9.7 What stays identical
+
+`MAX_ATTEMPTS`, `MAX_ATTEMPTS_ON_500`, `MAX_CONSECUTIVE_RATE_LIMITS`,
+`DEFAULT_RATE_LIMIT_WAIT_SECONDS`, backoff and jitter, `_wait` with
+heartbeats every 60 s, `max_requests_per_run`, `_check_clock`, windows,
+tie passes, checkpoints, findings, warnings, run kinds, run outcomes
+and error categories of every existing scenario. The importer's commit
+pattern is unchanged (decision 59 makes that possible).
+
+---
+
+## 10. SATCAT import
+
+### 10.1 Package and policy [Proposal]
+
+`backend/app/ingestion/sources/space_track/` with `config` (credentials
+from `SPACETRACK_IDENTITY`/`SPACETRACK_PASSWORD`, `repr=False`), `client`
+(cookie jar in memory, host pinned, no redirects), `policy`
+(`SpaceTrackRequestPolicy`), `query` (allowlisted paths), `satcat`
+(parser and validation, pure functions), `importer`, `commands`,
+`adapter` (entity type `satcat`).
+
+Request classes and types: `auth` (`login`, `session_check`, `logout`),
+`satcat` (`satcat_full`, `satcat_delta`) [Approved examples, §7.1].
+Policy rules [Approved, §7]:
+
+* account windows 20/60 s and 200/3,600 s over all classes of the
+  `spacetrack` scope (login, `whoami`, logout included);
+* class `satcat`: one slot per UTC day, `class_slot = to_char(now AT
+  TIME ZONE 'UTC', 'YYYY-MM-DD')`, shared by full and delta; schedule:
+  refuse before 17:00 UTC;
+* auth block and one login per run (section 8);
+* no automatic retries (D6).
+
+### 10.2 Flow of a full import (first baseline or control) [Approved rules, §6.1 A]
+
+| Step | Transaction(s) | Writes |
+| --- | --- | --- |
+| 1 | run creation: L-source, refuse active run, create and start (`trigger_type` `manual`/`scheduled`, parameters incl. `import_kind`) | run |
+| 2 | `login`, `session_check` (`whoami`): plan / gate / send / finalise each; auth events in the finalisation (section 8) | request rows, auth events |
+| 3 | `satcat_full`: plan; gate (slot free, after 17:00 UTC, windows, no block, no unresolved); send; read the whole body | request row (`sending`) |
+| 4 | finalise `satcat_full` as `completed` (any HTTP status), `records_received` = length of a usable `data` array or NULL | request row final |
+| 5 | `logout` (failure ends nothing) | request row |
+| 6 | **validation in memory, no database writes**: rules 1–8, per-row NORAD canonical value, duplicate detection over the **whole** array (every occurrence of a duplicate is rejected), outcome case | — |
+| 7 | store individually valid unique rows as observations (`register_payload`, entity `satcat`, `external_id` = canonical NORAD), in batches, one commit per batch | payloads, observations, run counters |
+| 8 | store rejected rows: `external_catalog_rejected_records` + `register_failed_record` per row, in batches | rejected rows, run counters |
+| 9 | **final transaction**: `_lock_import_run`; insert the outcome row; complete (`completed`/`completed_with_warnings`) or fail the run; commit | outcome, run final |
+
+* Case 1 (no usable `data`): steps 7–8 write nothing; step 9 inserts the
+  outcome (rules 3–8 `not_evaluated`, counts NULL) and fails the run.
+* Category of a failed run: the lowest-numbered failed rule decides —
+  `source_error` for rules 1, 2, 3, 6; `validation_error` for 4, 5, 7, 8
+  [Approved mapping, §6.1 A.5; tie-breaking rule Proposal].
+* A non-200 status or unusable body is case 1 (rules 1–2 fail).
+* `not_sent`, `transport_error` or `unknown` for `satcat_full`: no
+  outcome row; the run fails (`network`, `rate_limit`, `interrupted`)
+  [Approved, §6.1 A.6]; an `unknown` recorded by the client
+  (`unknown_error`) ends the run with `internal_error` (D6), and a
+  refusal with `import_run_not_running` is handled as in section 9.6
+  (decision 81).
+
+### 10.3 Transaction boundaries and why a partial import is never a baseline
+
+* Everything that decides the baseline (the eight rules and the outcome
+  case) is computed **before** any row is written (step 6). Writes in
+  steps 7–8 never influence that decision.
+* Individually valid rows may be committed before the outcome is
+  written, also for imports that end up failed [Approved, §6.1 A.4/A.5,
+  decision 66]: they are observations of a run, never a baseline.
+* A baseline exists **only** as an outcome row with `baseline_status =
+  'validated'` [Approved]. That row is inserted in the same transaction
+  as the run's final status, and the deferred trigger of section 3.6
+  refuses the commit unless the run is `completed`/`completed_with_warnings`
+  at that moment. A crash between steps 7 and 9 leaves observations, no
+  outcome row, and a `running` run that `fail-stale` later fails:
+  no baseline, no bookmark movement (the bookmark uses completed runs
+  only).
+* An earlier baseline is never touched: outcomes are append-only; a
+  failed import only adds a `not_validated` row.
+* "Latest validated baseline": `SELECT ... WHERE external_data_source_id
+  = :s AND baseline_status = 'validated' ORDER BY id DESC LIMIT 1`
+  (index `ix_external_catalog_import_outcomes_validated`); members: the
+  observations with that outcome's `import_run_id`.
+* `UNIQUE (external_api_request_id)` prevents two outcome rows for one
+  request; the request is `completed` and immutable, so a repeated final
+  transaction fails with 23505 instead of creating a second baseline.
+
+### 10.4 Delta [Approved, §6.1 C]
+
+* Refused unless a validated outcome row exists.
+* Bookmark: highest `FILE` among `satcat` observations of SATCAT runs
+  that ended `completed`/`completed_with_warnings` (JSONB value parsed
+  as integer); stored in run and request parameters.
+* Request `class/satcat/FILE/>N`, type `satcat_delta`, same slot as the
+  full import: a control import that already used the day's slot makes
+  the delta's gate refuse, and vice versa [Approved, decision 66].
+* Only received rows are processed; no status or finding for absent
+  objects; rejected rows in `external_catalog_rejected_records`; no
+  outcome row for deltas in 3.5.3.
+
+### 10.5 What is never done
+
+No `Satellite`, membership, generation or assignment change [Approved];
+no statement about missing objects in 3.5.3 — `missing_from_latest_baseline`
+exists only in the future comparison (D5) and is not written anywhere
+in this phase.
+
+### 10.6 Space-Track parameters allowlist [Proposal]
+
+| Type | Stored parameters |
+| --- | --- |
+| `login`, `session_check`, `logout` | none |
+| `satcat_full` | `{"metadata": true, "format": "json"}` |
+| `satcat_delta` | `{"file_gt": N, "format": "json"}` |
+
+Never the identity, password, cookie or the URL.
+
+---
+
+## 11. Migration and downgrade plan [Proposal; Approved content where marked]
+
+One revision, `down_revision = "d9a4f2c6b8e1"`, executed in the single
+migration transaction of `alembic/env.py`:
+
+1. Create `external_api_account_scopes`.
+2. Create `external_data_source_account_scopes` (FKs, unique, index).
+3. Create `external_api_requests` (constraints; indexes after the
+   table).
+4. Create `external_api_auth_events`, `external_catalog_import_outcomes`,
+   `external_catalog_rejected_records`.
+5. Create functions: `external_data_sources_require_account_scope()`,
+   `external_api_requests_guard_insert()`,
+   `external_api_requests_guard_update()`,
+   `external_catalog_import_outcomes_check_run()`. Reuse
+   `ingestion_prevent_modification()` (exists since `d9a4f2c6b8e1`).
+6. Seed the three scopes [Approved, decision 49] with explicit `INSERT`
+   statements.
+7. Backfill [Approved]:
+
+   ```sql
+   INSERT INTO external_data_source_account_scopes (external_data_source_id, account_scope_id)
+   SELECT s.id, sc.id
+     FROM external_data_sources s
+     JOIN (VALUES ('launch_library_2',                'launch_library_2_production'),
+                  ('launch_library_2_dev',            'launch_library_2_development'),
+                  ('launch_library_2_dev_historical', 'launch_library_2_development'),
+                  ('spacetrack',                      'spacetrack'))
+          AS m(source_key, scope_key) ON m.source_key = s.key
+     JOIN external_api_account_scopes sc ON sc.key = m.scope_key;
+   ```
+
+8. Completeness check [Approved]: `SELECT key FROM external_data_sources
+   s WHERE NOT EXISTS (SELECT 1 FROM external_data_source_account_scopes
+   l WHERE l.external_data_source_id = s.id)`; if any row, raise
+   `RuntimeError` listing the keys (keys are not secret). The migration
+   transaction rolls back completely. No default scope.
+9. Create all triggers: the deferred constraint trigger on
+   `external_data_sources` (decision 45), immutability and TRUNCATE
+   triggers on scopes, links, auth events, outcomes, rejected rows;
+   request guards; the outcome constraint trigger. Triggers are created
+   **after** the backfill, so the backfill insert into the link table is
+   not affected by immutability triggers and the deferred source
+   trigger only applies to sources inserted later.
+
+Compatibility: existing ingestion data is read only (backfill). No
+existing table, column, constraint, index or trigger changes, except the
+one added trigger on `external_data_sources`.
+
+Downgrade [Approved rules, decision 77; exact SQL Proposal]. Seed data
+are the three scope rows inserted in step 6 (`spacetrack`,
+`launch_library_2_production`, `launch_library_2_development`);
+operational data are every row in the five other new tables and every
+scope row with another key. Foreign-key dependencies of the new tables:
+
+| Table | References (FK) | Referenced by |
+| --- | --- | --- |
+| `external_catalog_rejected_records` | `import_runs`, `external_api_requests` | — |
+| `external_catalog_import_outcomes` | `import_runs`, `external_api_requests` | — |
+| `external_api_auth_events` | `external_data_sources`, `import_runs`, `external_api_requests`, `users` | — |
+| `external_api_requests` | `import_runs`, `external_data_source_account_scopes`, itself | rejected records, outcomes, auth events, itself |
+| `external_data_source_account_scopes` | `external_data_sources`, `external_api_account_scopes` | `external_api_requests` |
+| `external_api_account_scopes` | — | `external_data_source_account_scopes` |
+
+The existing tables (`external_data_sources`, `import_runs`, `users`)
+are only referenced, never changed; dropping the referencing tables
+removes the FKs and leaves their rows untouched.
+
+Steps, all in the single migration transaction (a failure rolls back
+everything):
+
+1. **Lock** [Approved, decision 86; SQL Proposal]:
+
+   ```sql
+   SET LOCAL lock_timeout = '30s';
+   LOCK TABLE external_catalog_rejected_records,
+              external_catalog_import_outcomes,
+              external_api_auth_events,
+              external_api_requests,
+              external_data_source_account_scopes,
+              external_api_account_scopes
+         IN ACCESS EXCLUSIVE MODE;
+   ```
+
+   One statement, locks taken in the listed order: referencing tables
+   before the tables they reference (the reverse of the FK direction).
+   `ACCESS EXCLUSIVE` conflicts with every other lock mode, including
+   the `ROW EXCLUSIVE` lock of an `INSERT` and the `ROW SHARE` lock of
+   an FK check. Transactions that already hold such a lock make the
+   downgrade wait until they end, so their rows are visible to the
+   check; transactions that start later wait for the downgrade, and
+   after its commit the tables no longer exist, so their inserts fail
+   and nothing is written. No row can therefore appear during or after
+   the check. Locking children before parents avoids deadlocks with
+   plain inserts (an insert holds the child's lock and only briefly
+   needs the parent for its FK check). A transaction that writes a
+   parent and then a child (for example the auth finalisation: request
+   update, then auth event) can still deadlock with the downgrade;
+   PostgreSQL detects that and aborts one of the two, and if it is the
+   downgrade, the whole migration transaction is rolled back with
+   nothing changed and can be repeated (preferably in a maintenance
+   window). The lock timeout makes the downgrade fail
+   instead of hanging behind a long transaction. Existing tables are
+   not locked here; `external_data_sources` is locked only by the
+   `DROP TRIGGER` of step 3, after the check.
+2. **Emptiness check**: count the rows of
+   `external_data_source_account_scopes`, `external_api_requests`,
+   `external_api_auth_events`, `external_catalog_import_outcomes` and
+   `external_catalog_rejected_records`, and list the scope keys outside
+   the seed set. If any count is non-zero or any such key exists, raise
+   `RuntimeError` naming the tables, counts and keys (keys are not
+   secret), as `_ensure_ingestion_tables_are_empty` does. In practice
+   every installation with a registered source refuses, because every
+   source has a link.
+3. Drop `trg_external_data_sources_require_account_scope` on
+   `external_data_sources`, the only object this migration added to an
+   existing table.
+4. Drop the triggers on the new tables: request guards and no-delete /
+   no-truncate triggers, `trg_external_catalog_import_outcomes_check_run`,
+   and the immutability and no-truncate triggers of scopes, links, auth
+   events, outcomes and rejected records.
+5. **Remove the seed scopes explicitly**: `DELETE FROM
+   external_api_account_scopes WHERE key IN (<three seed keys>)`, then
+   verify that the table is empty (it must be, after step 2). Only rows
+   created by this migration are removed.
+6. Drop indexes and tables in dependency order:
+   `external_catalog_rejected_records`, `external_catalog_import_outcomes`,
+   `external_api_auth_events`, `external_api_requests`,
+   `external_data_source_account_scopes`, `external_api_account_scopes`.
+7. Drop this migration's functions:
+   `external_catalog_import_outcomes_check_run()`,
+   `external_api_requests_guard_update()`,
+   `external_api_requests_guard_insert()`,
+   `external_data_sources_require_account_scope()` (without `CASCADE`;
+   their triggers are gone). **Not** dropped:
+   `ingestion_prevent_modification()` and `import_runs_guard_update()`,
+   which belong to `d9a4f2c6b8e1` and are dropped only by its own
+   downgrade (which then succeeds, because no trigger of this migration
+   uses the function any more).
+
+Existing ingestion tables, their constraints, triggers and data are not
+touched by any step.
+
+Migration tests: section 12.4.
+
+---
+
+## 12. Test strategy
+
+Conventions: PostgreSQL tests only against `TEST_DATABASE_URL`
+(isolated schema, existing guards); no production API requests;
+MockTransport or a fake Space-Track server. Concurrency tests: section
+6.6 (PG-L*, PG-U*).
+
+### 12.1 PostgreSQL: schema, trigger, immutability
+
+| ID | Prepared | Sessions | Tested | Expected | Prevents |
+| --- | --- | --- | --- | --- | --- |
+| PG-T1 | scopes seeded | 1 | source + link in one tx via `create_data_source` | commit succeeds; one link | broken creation path |
+| PG-T2 | — | 1 | ORM insert of a source without link, commit | `IntegrityError` at commit; no source afterwards | sources without scope |
+| PG-T3 | — | 1 | two sources, both linked, one tx | commit succeeds | per-row events |
+| PG-T4 | — | 1 | two sources, one linked | commit fails; neither committed | partial commits |
+| PG-T5 | — | 1 | link with unknown `account_scope_id` | immediate FK error (23503) on flush | invalid scope FK |
+| PG-T6 | — | 1 | source without link, then `ROLLBACK` | no error, nothing stored | — |
+| PG-T7 | — | 1 | source without link, `SET CONSTRAINTS ... IMMEDIATE` | error at the `SET` statement | timing changes |
+| PG-T8 | — | 1 | source + link, then `SET CONSTRAINTS ... IMMEDIATE` | passes | — |
+| PG-T9 | — | 1 | source inserted in a savepoint that is rolled back, outer commit | commit succeeds | savepoint semantics |
+| PG-T10 | — | 1 | existing flush-only tests (`test_ingestion_postgres.py:214,222`) | unchanged results | regression |
+| PG-I1 | scope, link | 1 | UPDATE, DELETE, TRUNCATE on scopes and links | refused (23001) | silent re-scoping |
+| PG-I2 | events | 1 | UPDATE, DELETE, TRUNCATE on auth events, outcomes, rejected rows | refused | audit loss |
+| PG-I3 | requests | 1 | DELETE, TRUNCATE on requests | refused | register loss |
+| PG-I4 | — | 1 | `TRUNCATE external_data_sources` and `... CASCADE` | refused (FK / downstream TRUNCATE triggers) — **verifies the assumption** of §7.3 | O-9 |
+| PG-I5 | — | 1 | `create_data_source` with unknown `account_scope_key` | `ServiceValidationError`, nothing inserted | default scopes |
+
+### 12.2 PostgreSQL: request lifecycle and slots
+
+| ID | Tested | Expected |
+| --- | --- | --- |
+| PG-R1 | insert with status other than `planned` | refused |
+| PG-R2 | `planned_at` supplied by the client | replaced by `clock_timestamp()` |
+| PG-R3 | each allowed transition with the required fields | accepted |
+| PG-R4 | each forbidden transition (`planned→completed`, `sending→not_sent`, `sending→planned`, any change of a final row, same-status update) | refused |
+| PG-R5 | change of identity columns or of `sending_started_at` while `sending` | refused |
+| PG-R6 | lifecycle CHECK violations (for example `completed` without `http_status`, `transport_error` without `possibly_delivered`) | refused |
+| PG-R7 | retry pair: only one of the two set; reason outside the list; retry to a request of another source | refused |
+| PG-R7b | linear chain: a second follow-up for the same attempt (also from two sessions concurrently) | second refused (23505); exactly one follow-up stored |
+| PG-R7c | retry rules in the database (decision 83), inserted with raw SQL so the register validation is bypassed: automatic reason after `unknown`, after `planned`/`sending`, after a row of another run; `http_5xx` after a non-5xx row; `after_rate_limit_wait` after a non-429 row; `network_error` after `completed` with `complete` body | refused by the insert guard (23514) |
+| PG-R7d | allowed combinations: `network_error` after `transport_error` and after `completed`/`read_error`; `http_5xx` after 503; `after_rate_limit_wait` after 429; `administrator` after `unknown` in another run | accepted |
+| PG-R15 | `response_body_status` lifecycle: `completed` without it; another status with it; `records_received` with `read_error` | refused (CHECK) |
+| PG-R8 | class-slot backstop: two counting rows with the same (scope, `satcat`, date) via direct updates bypassing the gate | second refused (23505) |
+| PG-R9 | slot freed by a `transport_error` with `possibly_delivered = false` | a new row may take the slot |
+| PG-R10 | two concurrent processes request SATCAT on the same UTC day (gate) | one `sending`, one `not_sent` (`rate_limit`) |
+| PG-R11 | SATCAT before 17:00 UTC (decision function with a supplied time; PostgreSQL test only for "the gate passes its `clock_timestamp()` to the function") | refused |
+| PG-R12 | window counting: `planned`/`not_sent` and undelivered transport errors do not count; `sending`, `completed`, `unknown`, possibly delivered transport errors count | as stated |
+| PG-R13 | gate when the own run is not `running` | refused, `not_sent`, `internal_error`, summary starting with `import_run_not_running`; the run row unchanged (status, `completed_at`, error fields) |
+| PG-R14 | gate when the own run is not `running` **and** the scope has an unresolved request | `import_run_not_running`, not the D13 refusal |
+
+### 12.3 PostgreSQL: recovery, auth, SATCAT atomicity
+
+| ID | Tested | Expected |
+| --- | --- | --- |
+| PG-C1 | crash after `planned` (row left, run stale) → `fail-stale` | row `not_sent`, run `failed`/`interrupted` |
+| PG-C2 | crash after `sending` → `fail-stale` | row `unknown`, never `not_sent`; still counts |
+| PG-C3 | backstop: run `completed` with a `sending` row | row `unknown`; final rows untouched |
+| PG-C4 | backstop twice | second run changes nothing |
+| PG-C5 | failure inside the recovery transaction (forced) | nothing changed; rerun succeeds |
+| PG-A1 | `auth_failure_confirmed` | `auth_block_activated` in the same tx |
+| PG-A2 | two consecutive `auth_failure_unknown` | block after the second |
+| PG-A3 | unknown, transport error, unknown | block (transport error neither counts nor resets) |
+| PG-A4 | unknown, success, unknown | no block |
+| PG-A5 | two workers finalise unknown outcomes concurrently | exactly one block event; series consistent |
+| PG-A6 | unblock without user / without reason / when not blocked | refused |
+| PG-A7 | unblock with user and reason | `auth_block_cleared` with `actor_user_id`; series restarts; no run started |
+| PG-A8 | administrator event with `actor_user_id` NULL or unknown user id | refused (CHECK / FK) |
+| PG-A9 | each (event type, reason category) pair of section 3.5, including `whoami_logged_in_true` and the catch-all `unrecognized_auth_outcome`, and pairs outside the list | listed pairs accepted, all others refused (CHECK) |
+| PG-A10 | unblock with an inactive administrator (decision 85). The role check cannot be exercised today, because `ck_users_role` allows only `admin`; it is kept for future roles and covered by a unit test of the command with a stub user | refused, no event |
+| PG-A11 | an unrecognised complete authentication outcome, twice in a row | two `auth_failure_unknown` events with `unrecognized_auth_outcome`; block after the second |
+| PG-A12 | `whoami` 200 with a body read error / decode error; a transport error; a gate refusal of `login` | no auth event; the series is neither counted nor reset |
+| PG-S1 | outcome `validated` with run left `running` at commit | commit refused |
+| PG-S2 | outcome `validated` and run completed in one tx | commit succeeds |
+| PG-S3 | outcome `not_validated` with run completed | commit refused |
+| PG-S4 | second outcome for the same request | refused (23505) |
+| PG-S5 | crash between observations and final tx (simulate) | observations exist, no outcome; latest baseline unchanged |
+| PG-S6 | failed control import after a baseline | previous validated outcome stays the latest |
+| PG-S7 | duplicate NORAD ids | every occurrence rejected; only unique valid rows stored; counts balance |
+| PG-S8 | delta without validated outcome | refused before any request |
+
+### 12.4 Migration
+
+| ID | Tested | Expected |
+| --- | --- | --- |
+| MIG-1 | revision chain | `down_revision == "d9a4f2c6b8e1"` |
+| MIG-2 | upgrade on an empty installation | six tables, functions, triggers, three seed scopes |
+| MIG-3 | upgrade with the three LL2 sources present | each linked to its approved scope |
+| MIG-4 | upgrade with an unknown source key | migration fails, nothing changed |
+| MIG-5 | downgrade on an empty installation (only seed scopes) | succeeds; seed scopes removed; `ingestion_prevent_modification()` and `import_runs_guard_update()` still exist; foundation downgrade succeeds afterwards |
+| MIG-6 | downgrade with a registered source | refused, nothing changed |
+| MIG-6b | downgrade with an extra, non-seed scope row and no other data | refused, the key named in the error |
+| MIG-6c | downgrade with one row in each operational table in turn | refused for each, table and count named |
+| MIG-6d | downgrade while a second session holds an open transaction that inserted a link row (decision 86) | the downgrade waits at the lock (proven via `pg_stat_activity`); after that session commits, the downgrade refuses (row visible); if that session rolls back instead, the downgrade succeeds |
+| MIG-6e | a second session tries to insert into a new table while the downgrade holds its locks | the insert waits; after the downgrade commits it fails (table gone); nothing written |
+| MIG-7 | deferred trigger present after upgrade, absent after downgrade | `pg_trigger` check |
+| MIG-8 | existing `d9a4f2c6b8e1` tests | still pass |
+
+### 12.5 SQLite
+
+| ID | Tested | Expected |
+| --- | --- | --- |
+| SQ-1 | `tests/conftest.py` excludes the six new tables | API-test database has none of them; creation succeeds |
+| SQ-2 | full existing SQLite suite | unchanged results |
+| SQ-3 | `test_ingestion_units.py` own database | unchanged (only foundation tables) |
+
+### 12.6 LL2
+
+Client tests (MockTransport, in-memory fake register):
+
+| ID | Tested | Expected |
+| --- | --- | --- |
+| LL2-1 | all 17 existing client scenarios | identical assertions on request counts, sleeps, waits and errors |
+| LL2-2 | per scenario: number of registrations | exactly one plan + gate + finalisation per HTTP attempt |
+| LL2-3 | network retries | chain with `network_error`; final `transport_error` rows |
+| LL2-4 | 502/503/504 and 500 | `completed` rows with status; chain with `http_5xx` |
+| LL2-5 | 429 with `Retry-After` | 429 row `completed`; next row `after_rate_limit_wait` |
+| LL2-6 | 429 without `Retry-After` | a `throttle_status` row (class `ll2_throttle_status`), `request_count` unchanged |
+| LL2-7 | D14: throttle gate refused | no throttle HTTP request; wait 60 s; next actual request planned and gated |
+| LL2-8 | D13: data request refused | no HTTP request; `LL2RequestGateRefusedError`, category `rate_limit` |
+| LL2-9 | register unavailable at plan / gate / finalisation | no (further) HTTP request; `LL2RequestRegisterError`, `database_error` |
+| LL2-10 | `DecodingError` while reading a body whose headers were received (decision 82) | row `completed` with the status, `decode_error`, `parse_error`; exception propagates as before (run `internal_error`) |
+| LL2-10c | `ReadTimeout` while reading a body whose headers were received | row `completed`, `read_error`, `network`; retried as before; the new row references it with `network_error` |
+| LL2-10b | an unexpected exception before headers (raised from the transport, not an `httpx.TransportError`) | row `unknown`, `unknown_error`; exception propagates as before |
+| LL2-11 | parameters | match the allowlist per type; no key, header, host or URL |
+| LL2-12 | budget exceeded | no row for the refused attempt |
+| LL2-13 | each `httpx` exception type raised from a `MockTransport` (decision 72) | `transport_error` possibly delivered unless the type is in the proven-not-sent table; never `not_sent`; unlisted types `unknown` |
+| LL2-14 | own run not `running` at a data request, detected by the gate / by `before_attempt` | no HTTP request; `not_sent` row / no row; `LL2ImportRunNotRunningError`, `internal_error`, summary `import_run_not_running`; not `rate_limit` |
+| LL2-15 | own run ended before a throttle request | detected by `before_attempt`: no throttle request, decision 81 directly; if only the gate detects it: throttle unavailable (D14), default wait, then the next data request is stopped as in LL2-14 |
+| LL2-17 | heartbeat hooks | `before_attempt` once per attempt; `on_body_progress` at most once per interval during a slow streamed body; `on_wait` as before |
+| LL2-18 | request types in a reconciliation run | listings `launch_window_list`/`launch_next_page`, counts `launch_count`, lookups `launch_id_lookup`, `launch_detail`, `launch_scope_check`; no other type (decision 84) |
+| LL2-16 | retry chain | every follow-up references the immediately preceding attempt; no attempt has two follow-ups |
+
+Importer tests (PostgreSQL, real register):
+
+| ID | Tested | Expected |
+| --- | --- | --- |
+| LL2-I1 | all 20 existing importer scenarios | identical reports, counts, findings, warnings and their order, checkpoints, outcomes (run timestamps are no longer compared, section 6.7) |
+| LL2-I2 | rows per run | equals the HTTP attempts of the fake, all final |
+| LL2-I3 | reconciliation with failed lookups (`_lookup_batch`) | completes without lock waits (WP1) |
+| LL2-I4 | D13 end to end: a `sending` row of a failed run in the scope | run `failed`, `rate_limit`, summary as in section 9.6 |
+| LL2-I5 | rolled-back window | request rows of that window remain |
+| LL2-I6 | two development sources running at once (healthy) | no refusal (decision 60) |
+| LL2-I7 | `fail-stale` on an LL2 run with open rows | rows recovered |
+| LL2-I8 | CLI register / sources tests | unchanged output; link row present |
+| LL2-I9 | importer run whose run row was failed by `fail-stale` mid-run | report `failed`, `internal_error`, `import_run_not_running`, stored run status shown; CLI exit code 1; run row keeps `failed`/`interrupted` (decision 81) |
+| LL2-I10 | lookup batch with lookup failures, registrations and a scope check | phase order A → B → C; one commit after phase B; HTTP calls and their order identical to today; failure of the scope check leaves phase B committed (PG-H10) |
+| LL2-I11 | every timestamp of a completed and of a failed LL2 run | `started_at <= heartbeat_at <= completed_at`, all from the database clock (decision 78) |
+| CLI-1 | `ingestion fail-stale --stale-after-minutes 5` | argparse error, exit code 2 (option removed, decision 67) |
+| CLI-2 | `ingestion fail-stale` with `INGESTION_STALE_AFTER_MINUTES` set | uses that value and prints it |
+| CLI-3 | `spacetrack-auth-unblock` without `--reason`, with a blank reason, with an unknown email, when not blocked | refused, no event |
+
+Clock rule for these tests [Approved, decision 69]: heartbeats and
+gate decisions use the database clock; the importer's fake application
+clock only drives business values (windows, checkpoints,
+`retrieved_at`) and never a heartbeat or stale decision. Tests that
+depend on staleness set heartbeats relative to the database clock, or
+test `decision.decide` with explicit times (section 6.7).
+
+---
+
+## 13. Status of the design points
+
+Status after the tenth step of the design document (17.13, D21–D23). **No PostgreSQL test in this table has been run.**
+"Decided" means approved by the owner; "covered" means already settled
+by an earlier approved decision; "implementation detail" means it is
+approved together with this implementation design and needs no
+separate decision; "to decide" needs an explicit owner decision. A
+PostgreSQL test in the fifth column is evidence that is still missing;
+the decision does not replace it.
+
+| O | Subject | Decision or status | Design reference | PostgreSQL test still needed | Further owner approval |
+| --- | --- | --- | --- | --- | --- |
+| O-1 | One stale threshold | **Decided**: one central setting, default 30 min, `--stale-after-minutes` removed (6.5) | D18, decision 67 | PG-K2, PG-K3 | name and location of the setting, with this design |
+| O-2 | Missing heartbeat | **Decided**: stale in gate and `fail-stale`, no `started_at` fallback (6.5, 7.1) | D18, decision 68 | PG-K4, PG-U5 | no |
+| O-3 | One clock | **Decided**: `clock_timestamp()` for heartbeats and stale decisions; tests do not mix clocks (6.7) | D18, decision 69; decision 40 | PG-K1, PG-K5, PG-L7 | no (consequence: O-26) |
+| O-4 | `fail-stale` locks | **Decided**: scope → (source) → run `FOR NO KEY UPDATE SKIP LOCKED`, re-check after locks, one run per transaction (7.1, 7.3) | D18, decision 70; decision 61 | **PG-L10, PG-L11, PG-L12** | no, unless a test fails |
+| O-5 | Classification of request outcomes | **Decided** principle (9.4) | D19, decisions 71, 72 | — (client tests LL2-10, 10b, 13) | no |
+| O-6 | Request category for non-transport client errors | **Covered** by decisions 71/72: `unknown`/`unknown_error`; decoding after headers `completed`/`parse_error` (9.4) | D19; D6 | — | no |
+| O-7 | Unblock command | **Decided** rules; syntax `--admin-email`, `--reason` is a proposal (8.3) | D20, decision 75; D4, decision 63 | PG-A6, PG-A7 | syntax, with this design |
+| O-7a | Must the administrator be active | **Decided**: existing and active administrator, reason required, both append-only (8.3) | D23, decision 85 | PG-A10 | no |
+| O-8 | Downgrade | **Decided** rules; order and SQL in 11 | D20, decision 77 | MIG-5, MIG-6, MIG-6b, MIG-6c | no |
+| O-8a | Lock the new tables before the downgrade check | **Decided**: one `LOCK TABLE … ACCESS EXCLUSIVE` in fixed order, children first (11 step 1) | D23, decision 86 | MIG-6d, MIG-6e | no |
+| O-9 | TRUNCATE protection of `external_data_sources` | **Open, test evidence**; no extra trigger proposed | design doc 7.3 assumption | **PG-I4** | only if PG-I4 fails (then a separate decision on an extra trigger) |
+| O-10 | `FOR NO KEY UPDATE` vs FK checks; partial unique indexes not counted as keys | **Open, test evidence** | D16, decision 59 | **PG-L1, PG-L1n, PG-L3, PG-L4** | only if a test fails (redesign) |
+| O-11 | Retry chain | **Decided**: unique `retry_of_request_id`, linear, validation table (3.4, 5.4) | D19, decision 73; decisions 52, 53 | PG-R7, PG-R7b, PG-R7c | no |
+| O-11a | Retry rules in the database | **Decided**: insert guard checks the previous attempt per reason; UNIQUE excludes branches (3.4) | D22, decision 83 | PG-R7b, PG-R7c, PG-R7d | no |
+| O-12 | No CHECK on request timestamp ordering | Implementation detail (3.4); consistent with decision 69 | D15 | — | no |
+| O-13 | Reporting a deferred-trigger failure at commit | Implementation detail (4.5) | decision 45 | PG-T2 | no |
+| O-14 | Auth reason categories | **Decided** rules and the categories of the existing flow (3.5) | D20, decision 76 | PG-A9 | no |
+| O-14a | `auth_success` category and catch-all | **Decided**: `whoami_logged_in_true`, catch-all `unrecognized_auth_outcome` (counts towards blocking); non-authentication failures produce no event (3.5) | D23, decision 85 | PG-A9, PG-A11, PG-A12 | no |
+| O-15 | Size cap of rejected-row excerpts | Implementation detail: 8 KiB, 200 characters per value (3.7) | D8, decision 64 | constraint test in PG-S7 | no |
+| O-16 | LL2 request types in reconciliation | **Decided**: types by HTTP operation; scope pass `launch_window_list`; no reconciliation type (9.3) | D22, decision 84 | — (LL2-18) | no |
+| O-17 | `records_received` for LL2 | Implementation detail: NULL (design doc 7.1: "when available") | D15 | — | no |
+| O-18 | LL2 account identities | Outside 3.5.3; provisional scopes stay | D17, decision 48 | — | not for 3.5.3 |
+| O-19 | SATCAT storage batch size | Implementation detail: 1,000 rows per commit | D1 | — | no |
+| O-20 | `not_validated` outcome requires a failed run | **Covered**: outcome cases 1–3 end `failed` | decision 23, design doc 6.1 A.5 | PG-S3 | no |
+| O-21 | SQLSTATEs of trigger errors | Implementation detail | — | PG-T2, PG-R1 | no |
+| O-22 | Dedicated register session per run | **Covered** by separate register transactions; the second session is an implementation detail | D2, design doc 7.1 step 2 | PG-L3 | no |
+| O-23 | Gate tests and fake clocks | **Covered** by decision 69 (6.7) | D18 | PG-K1…K6 | no |
+| O-24 | Own run not running | **Decided**: no HTTP, `not_sent`, `internal_error`, `import_run_not_running`; D13 separate (5.3, 9.6) | D19, decision 74; D13, D14 | PG-R13, PG-R14 | no (recording: O-28) |
+| O-25 | Finalisation takes the scope lock | Implementation choice, approved with this design (5.2) | D16; design doc 8.1 for auth | PG-L5, PG-A5 | with this design |
+| O-26 | All run timestamps on the database clock | **Decided**; monotone rules keep the checks valid; test consequences in 6.7 | D21, decision 78 | **PG-K6**, LL2-I11 | no |
+| O-27 | Heartbeat visibility | **Decided**: committed heartbeats before every attempt, during body reads and waits, at safe boundaries; restructured lookup batch (6.8) | D21, decisions 79, 80 | **PG-H1 … PG-H12** | no |
+| O-28 | Own run already ended | **Decided**: no HTTP, registration finalised, `internal_error` / `import_run_not_running`, run unchanged, exit code 1 (9.6) | D22, decision 81 | PG-R13, PG-H11, LL2-I9 | no |
+| O-29 | `completed` once headers are received | **Decided**; body failure recorded in `response_body_status` plus category; streamed reading is the mechanism (9.4) | D22, decision 82 | PG-R15 (client tests LL2-1, LL2-10, LL2-10c) | column and mechanism with this design |
+| O-30 | PostgreSQL server version for `pg_current_xact_id_if_assigned()` (13+) or the older `txid_current_if_assigned()` | Implementation check; the version is not recorded in the repository (6.8) | D21 | PG-H8 | no |
+| O-31 | Start-up check that the stale threshold is at least twice the maximum heartbeat gap | Implementation proposal (6.8) | D21, decision 79 | PG-H1 | with this design |
+
+**PostgreSQL proofs that must pass before the register and the LL2
+integration are accepted** (they are the first implementation step,
+WP1; none of them has been run): PG-L1 with negative control PG-L1n,
+PG-L2, PG-L3, PG-L4 (O-10); PG-L10, PG-L11, PG-L12 (O-4); PG-I4 (O-9);
+PG-K1, PG-K2, PG-K4, PG-K5 and PG-K6 (O-3, O-26); PG-H1 … PG-H12
+(O-27, in particular PG-H7 and PG-H8 for the commit boundary); PG-R7b,
+PG-R7c, PG-R7d (O-11a); MIG-6d, MIG-6e (O-8a); PG-T2 and PG-T7
+(deferred trigger at commit and under `SET CONSTRAINTS`). If one of
+them fails, the affected design part is revised and presented again;
+no decision in this table replaces that evidence.
+
+Not decided here and not invented: the account identities behind the
+LL2 scopes; the real behaviour of PostgreSQL locks in this code base;
+the per-type exception mapping; the extra TRUNCATE protection of
+existing tables.
+
+---
+
+## 14. Change list per file (for the implementation)
+
+| File | Change | Kind |
+| --- | --- | --- |
+| `backend/app/services/ingestion_service.py` | `_lock_import_run`: `with_for_update(key_share=True)`; `_db_now`; `started_at`, `heartbeat_at` and `completed_at` from `clock_timestamp()` with monotone rules (decision 78); `create_data_source(..., account_scope_key)`; per-run `fail_stale_import_run` with scope lock, `FOR NO KEY UPDATE SKIP LOCKED`, the shared stale predicate and request recovery | WP1, WP3, WP5 |
+| `backend/app/config.py` | `ingestion_stale_after_minutes` (`INGESTION_STALE_AFTER_MINUTES`, default 30) | WP1 |
+| `backend/app/models/external_api.py` (new) | six models, DDL events, ORM immutability events | WP2 |
+| `backend/app/models/__init__.py` | import the new module | WP2 |
+| `backend/app/models/ingestion.py` | add the new functions to `DROP_FUNCTIONS_SQL` (or a separate drop list in the new module) | WP2 |
+| `backend/alembic/versions/<new>_add_external_api_register.py` (new) | migration of section 11 | WP2 |
+| `backend/app/ingestion/requests/*` (new) | register, gate, decision, policies, recovery | WP4, WP5 |
+| `backend/app/ingestion/sources/launch_library_2/client.py` | register hooks, request types, new error classes (`LL2ImportRunNotRunningError`), streamed body reads with `response_body_status`, heartbeat hooks `before_attempt` / `on_body_progress` | WP6 |
+| `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; `commit_heartbeat` with the boundary check; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); threshold check at start (O-31) | WP6 |
+| `backend/app/ingestion/sources/launch_library_2/config.py` | `ACCOUNT_SCOPE_KEYS` | WP3 |
+| `backend/app/ingestion/sources/launch_library_2/commands.py` | pass the scope key; `fail_stale_command` loop and backstop | WP3, WP5 |
+| `backend/app/ingestion/sources/space_track/*` (new) | client, policy, SATCAT, importer, commands, adapter | WP7, WP8 |
+| `backend/app/cli.py` | Space-Track commands; `spacetrack-auth-unblock --admin-email --reason`; `--stale-after-minutes` removed and the docstring example updated (decision 67) | WP5, WP7, WP8 |
+| `backend/tests/conftest.py` | exclude the six new tables from SQLite | WP9 |
+| `backend/tests/ingestion_support.py` | seed scopes in `pg` | WP3 |
+| `backend/tests/ll2_fake.py`, LL2 and ingestion tests | setup (register fake, scope key); rewritten heartbeat and stale assertions that relied on an injected application clock (section 6.7); the new tests of section 12 | WP9 |
+| `docs/data-model.md`, `docs/ll2-ingestion-design.md` | describe the new tables and the LL2 registration | WP9 |
+
+Configuration: `INGESTION_STALE_AFTER_MINUTES` (decision 67) and the
+Space-Track credentials (`SPACETRACK_IDENTITY`, `SPACETRACK_PASSWORD`,
+design document §8). No new dependency is needed (`httpx`, `psycopg`,
+SQLAlchemy and Alembic are present).
+
+---
+
+## 15. References to the design document
+
+| Topic | Design document |
+| --- | --- |
+| Account scopes, link table, deferred trigger, migration | §7.3; decisions 44, 45, 48–50 (17.8, 17.11) |
+| Request register, state machine, gate order | §7.1; D2, D15; decisions 51–56 |
+| Run lock, unresolved requests, recovery | §7.1 "Run lock and register transactions", "Recovery"; D16; decisions 59–62 |
+| LL2 | §7.2 items 1–10; D10, D13, D14, D15; decisions 46, 47, 57, 58 |
+| Authentication | §8, §8.1; D4; decision 63 |
+| SATCAT | §6.1 A–D; D1, D8, D9, D11; decisions 64, 66 |
+| Errors and retries | §6.6; D6; decision 53 |
+| Scope of the phase, acceptance criteria | §12, §12.1 |
+| Stale threshold, missing heartbeat, database clock, `fail-stale` locks | §7.1 step 5 and "Recovery"; D18; decisions 67–70 (17.12) |
+| Outcome classification, retry chain, own-run refusal | §7.1 "Classification of request outcomes", §7.2 items 8 and 10; D19; decisions 71–74 |
+| Unblock, auth reason categories, downgrade | §7.3, §8.1; D20; decisions 75–77 |
+| Run timestamps, heartbeat visibility, lookup batch | §7.1 "Run timestamps and heartbeats", §7.2 item 11; D21; decisions 78–80 (17.13) |
+| Own run ended, `completed` on headers, retry rules in the database, LL2 types | §7.1, §7.2 items 2, 8, 10; D22; decisions 81–84 |
+| Active administrator, final reason categories, locked downgrade | §7.3, §8.1; D23; decisions 85, 86 |
+| Risks | §14 |
+
+---
+
+## 16. Change history
+
+| Date | Change |
+| --- | --- |
+| 2026-12-22 | First version: inventory, six tables, deferred trigger, request lifecycle and gate, locking and test matrix, recovery, authentication, LL2 integration, SATCAT, migration, test strategy, open points O-1 … O-25. |
+| 2026-12-22 | Revised after the owner's decisions on O-1 … O-24 (design document 17.12, D18–D20, decisions 67–77): central stale threshold and removal of `--stale-after-minutes` (6.5); missing heartbeat stale in both paths (6.5, 7.1); database clock for heartbeats and stale decisions, new section 6.7, clock tests PG-K1…K6; `fail-stale` lock modes (7.1, 7.3); outcome classification and exception mapping as a test item, `finish_unknown`, headers before body (5.2, 9.4, 9.5); linear retry chain with validation table (3.4, 5.4); own-run refusal with `internal_error` / `import_run_not_running`, new error class, separated from D13 (5.3, 9.6); unblock syntax (8.3); controlled reason categories (3.5); exact downgrade order and FK dependencies (11); new section 6.8 (uncommitted heartbeats); facts F8–F10; section 13 rewritten as a full status table with new points O-7a, O-8a, O-11a, O-14a, O-26 … O-29; tests and change list updated. Corrected from the first version: a decoding error after received headers is `completed`, not `transport_error`; the own-run refusal is not `rate_limit` and its request category is not `interrupted`. |
+| 2026-12-22 | Revised after the decisions on O-26 … O-29, O-7a, O-8a, O-11a, O-14a and O-16 (design document 17.13, D21–D23, decisions 78–86): all run timestamps from the database clock with monotone rules and the consequences for existing tests (6.7); committed heartbeats before every HTTP attempt, during body reads and waits, with a database-checked commit boundary, and the lookup batch restructured into phases A/B/C with an explicitly changed commit point (6.8); new PostgreSQL test matrix PG-H1 … PG-H12 (6.9); own run ended handled without changing the run, with report field and exit code 1 (9.6); `completed` once headers are received, new column `response_body_status`, streamed body reads (3.4, 5.2, 9.4, 9.5); retry rules in the insert guard (3.4); active administrator (8.3); final reason categories with `whoami_logged_in_true` and `unrecognized_auth_outcome`, and the rule that non-authentication failures produce no event (3.5); downgrade lock order (11); request types by HTTP operation (9.3); tests PG-R7c/d, PG-R15, PG-A11/A12, MIG-6d/e, LL2-10c, LL2-17/18, LL2-I10/I11; section 13 updated with O-30, O-31. Corrected from the previous version: a body read failure after headers is `completed`, not `transport_error`; the own-run outcome returns a failed report instead of re-raising. |

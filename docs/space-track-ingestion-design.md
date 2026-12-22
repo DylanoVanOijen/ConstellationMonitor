@@ -41,7 +41,25 @@ lock order account scope → run including a backstop for finished
 runs, the auth-event actor as a reference to `users.id`, the table name
 `external_catalog_rejected_records`, and the exclusion of the new
 PostgreSQL-specific tables from the SQLite API tests. Where earlier text
-calls these points open, 17.11 takes precedence. Everything in this
+calls these points open, 17.11 takes precedence. The ninth step (17.12,
+2026-12-22, decisions D18–D20) settles the points O-1 … O-24 of the
+implementation design
+([phase-3-5-3-implementation-design.md](phase-3-5-3-implementation-design.md)):
+one central stale threshold, a missing heartbeat is stale, the
+PostgreSQL clock for heartbeats and stale decisions, the `fail-stale`
+lock modes, the conservative classification of request outcomes, a
+linear retry chain, the gate refusal of a request whose own run is no
+longer running, the unblock command, the auth reason categories and the
+migration downgrade. The tenth step (17.13, 2026-12-22, decisions
+D21–D23) settles O-26 … O-29 and the follow-up points O-7a, O-8a,
+O-11a, O-14a and O-16: all run timestamps on the database clock,
+committed heartbeats before potentially long HTTP waits (with an
+explicit change to the LL2 lookup-batch transactions), the own-run
+refusal without changing the run, `completed` as soon as response
+headers are received, an active administrator for unblocking, locked
+downgrade checks, retry rules in the database, the remaining auth
+reason categories and LL2 request types by HTTP operation. Where
+earlier text differs, 17.13 takes precedence. Everything in this
 document is design: no code, schema, migration, configuration or test
 has been changed for it.
 
@@ -750,11 +768,14 @@ not deliver it). A GP attempt waits for the next allowed hour slot
 single login attempt (8.1) and is refused while an authentication block
 is active. `gp_history` is never repeated automatically (6.4, D3).
 
-**Recovery** (all sources, including LL2) [approved, D16]: crashed runs
+**Recovery** (all sources, including LL2) [approved, D16, D18]: crashed runs
 are failed with `ingestion fail-stale`; their request rows are recovered
 as in 7.1 (`planned` → `not_sent`, `sending` → `unknown`), in the same
 transaction that fails the run, with the lock order **account scope →
-`ImportRun`** (7.1, "Recovery"). Request rows left in `planned` or
+source (only if needed) → `ImportRun`** (7.1, "Recovery"). A run is
+stale by one definition shared with the gate (D18): its heartbeat is
+missing or older than the central stale threshold, measured with the
+PostgreSQL clock. Request rows left in `planned` or
 `sending` by runs that have **already ended** are recovered the same way
 (the recovery backstop, 7.1). Until recovery has happened, a request
 that counts as unresolved (7.1 step 5) blocks new requests of every
@@ -931,7 +952,7 @@ operator-supplied bulk files of 6.5) has no rows.
 | Error category | one of the approved request error categories: the run categories of 6.6 plus `unknown_error` [approved, D15] |
 | Error description | short, redacted text through the existing redaction layer; never response bodies |
 | Possibly delivered | for `transport_error` only: whether the request may have reached the server; decides whether the row counts (state machine below); schema detail whether column or derived |
-| Retry reference [approved, D15] | `retry_of_request_id`: for a new attempt, the request row of the previous attempt (same source; schema detail: composite foreign key, and whether one attempt can be followed by more than one new attempt); `retry_reason`: why the attempt was made, one of `network_error`, `http_5xx`, `after_rate_limit_wait`, `administrator`. Both set for a new attempt, both empty for a first attempt |
+| Retry reference [approved, D15] | `retry_of_request_id`: for a new attempt, the request row of the previous attempt (same source; schema detail: composite foreign key); an attempt has **at most one direct follow-up attempt**, so retries form a linear chain without branches [approved, D19]; the chain, the retry reason and the allowed status of the previous attempt are enforced in the database [approved, D22]; `retry_reason`: why the attempt was made, one of `network_error`, `http_5xx`, `after_rate_limit_wait`, `administrator`. Both set for a new attempt, both empty for a first attempt |
 | Class slot | for classes with a "once per slot" rule (SATCAT: the UTC day), the slot the gate assigned; empty for other classes (schema detail: column or derived) |
 | Records received | number of records in the response, when available, written only in the transition to the final state and never afterwards. The validation and baseline result of a `satcat_full` request is **not** stored here: it is in `external_catalog_import_outcomes` (6.1 A.6), which references the request |
 
@@ -953,15 +974,16 @@ types and exact constraint definitions; whether the class slot and
 checks per status; response size; whether "records received" is a
 column at all (it may be left to the outcome table and the run
 counters); indexes; the mapping of individual HTTP-client exception
-types to `transport_error` with or without "possibly delivered" (the
-principle is fixed: when in doubt, possibly delivered, 7.2 item 10).
+types to the outcome classes below (the classification principle is
+decided by D19, "Classification of request outcomes"; the mapping per
+exception type is an implementation and test item).
 
 **State machine** [approved]:
 
 ```text
 planned ──► sending ──► completed        (response received)
    │           ├──────► transport_error  (no complete response: DNS, connect, TLS, timeout, reset)
-   │           └──────► unknown          (recovery: stuck in sending, outcome unknown)
+   │           └──────► unknown          (recovery: stuck in sending; or the client cannot establish the delivery status, D19)
    └──────► not_sent                     (recovery or abort before sending started)
 ```
 
@@ -971,7 +993,7 @@ planned ──► sending ──► completed        (response received)
 | `sending` | sending has started; outcome not yet known | **yes** |
 | `completed` | a response was received and recorded (any HTTP status; a 4xx/5xx response is `completed` with its status and an error category) | **yes** (it was sent) |
 | `transport_error` | a transport failure was recorded | **yes when the request may have been delivered** (timeout or reset after writing, unknown point of failure); no when delivery provably did not happen (DNS failure, connection refused before any byte was sent) |
-| `unknown` | after recovery: the row was stuck in `sending`, the outcome is unknown | **yes** |
+| `unknown` | the delivery status cannot be established reliably: after recovery (the row was stuck in `sending`), or recorded by the client when an error occurred during sending that it cannot classify (D19) | **yes** |
 | `not_sent` | provably not sent | **no** |
 
 Rules [approved]:
@@ -981,7 +1003,7 @@ Rules [approved]:
 * Once `sending` is recorded, the row can **never** become `not_sent`.
 * Recovery of a dead process: `planned` → `not_sent`; `sending` →
   `unknown`. Recovery runs only for runs that are no longer alive (the
-  existing stale-run rule, or runs that have already ended), never for
+  stale-run rule of D18, or runs that have already ended), never for
   a live process ("Recovery" below).
 * `unknown` requests are **never** repeated automatically: neither the
   client nor recovery resends the request of an `unknown` row. Whether a
@@ -1012,7 +1034,43 @@ Rules [approved]:
   otherwise `transport_error`, counted as possibly delivered when it is
   not certain that nothing was delivered. A row the client could not
   finalise (process killed) is left to recovery, which makes it
-  `unknown`.
+  `unknown`. Refined by D19 (below): an error the client cannot
+  classify at all is recorded as `unknown`.
+
+**Classification of request outcomes** [approved, D19, 17.12]. The
+client classifies every attempt conservatively:
+
+* **`not_sent`** only when it is provable that the request was not
+  sent. Because a row in `sending` can never become `not_sent` (rule
+  above), this applies to rows that never reached `sending`: a gate
+  refusal, an abort before the gate commit, recovery of a `planned`
+  row. A row already in `sending` whose request provably did not leave
+  the client is recorded as `transport_error` that was **not**
+  delivered (it does not count).
+* **`transport_error`** when sending may have taken place but no
+  reliable response is available, that is, **before response headers
+  were received** (for example a timeout or reset while sending or
+  while waiting for the response), recorded as possibly delivered
+  unless non-delivery is proven.
+* **`completed`** as soon as the response headers (status line and
+  headers) have been received [approved, D22], also when **reading or
+  decoding the body fails afterwards** (for example a read timeout, a
+  reset or a decoding error during the body). Such a body failure is
+  recorded **separately** on the row (a body-outcome field next to the
+  status, plus the error category and a redacted description) and is
+  never recorded as `transport_error`; the source handles the error as
+  before (an LL2 read failure is still retried as a network error,
+  7.2 item 10).
+* **`unknown`** when the delivery status cannot be established
+  reliably: recovery of a `sending` row, or an error during sending
+  that the client cannot classify.
+
+There is no general assumption that all exceptions of the HTTP library
+mean the same. An unknown exception type is never recorded as
+`not_sent` and never as "not delivered". The mapping of individual
+exception types to these classes is an implementation and test item
+(implementation design, section 9). The classes do not change how a
+source handles the error (LL2 retries and run categories, 7.2 item 10).
 
 `failed` is **not** a request status: it is the status of an
 `ImportRun`. A run that fails can contain requests in any final state.
@@ -1072,7 +1130,11 @@ in this order [approved]:
      heartbeat at all** (a missing heartbeat counts as stale).
 
    The stale threshold is the **same threshold `ingestion fail-stale`
-   uses** to decide that a run is stale, so the gate and recovery never
+   uses** to decide that a run is stale: one central setting in the
+   application configuration (default 30 minutes), with no
+   per-invocation override [approved, D18]. Heartbeats are written with
+   the PostgreSQL clock and compared with `clock_timestamp()`, so the
+   gate and recovery never
    disagree about whether a run is alive. A `sending` row of a healthy
    running run (recent heartbeat) is **in flight**: it counts towards
    the account windows like every counting row, but it does **not**
@@ -1084,6 +1146,14 @@ in this order [approved]:
    the gate query) is an implementation detail; it is read in the gate
    transaction after the scope lock and evaluated against the time of
    step 3.
+
+   **Own run** [approved, D19]: in the same transaction the gate checks
+   that the request's own `ImportRun` is still `running`. If it is not
+   (the run has ended or was failed, for example by `fail-stale`, while
+   its process continued), nothing is sent, the row becomes `not_sent`,
+   and the refusal carries the reason `import_run_not_running`. This is
+   an internal error of the requesting process, not a rate-limit
+   refusal (7.2 item 8).
 6. Set the request from `planned` to `sending`, with that time as its
    start of sending.
 7. Commit.
@@ -1125,23 +1195,56 @@ Decided:
   from a separate session never waits for the run lock. The run's key
   is never updated, so nothing that `FOR UPDATE` protected is lost.
 * The LL2 commit pattern (one commit per window or lookup batch) is not
-  changed for this.
+  changed for this. It is changed separately, and only in the lookup
+  batch, for heartbeat visibility (D21, 7.2 item 11).
+
+**Run timestamps and heartbeats** [approved, D18, D21]. `started_at`,
+`heartbeat_at` and `completed_at` of every `ImportRun` are set from
+the PostgreSQL clock (`clock_timestamp()`), read by the writing
+transaction after it holds the run lock. The existing checks stay
+valid: a heartbeat only moves forward, and `completed_at` is never
+earlier than `started_at` or the last heartbeat, also if the database
+clock steps back. A heartbeat is **committed and visible to other
+transactions before every potentially long HTTP wait**: before each
+HTTP attempt, periodically while a response body is read, and while
+waiting (the existing heartbeats during rate-limit waits). It is
+written by the importer's **own** session and only at a safe commit
+boundary: when that session has no uncommitted data and holds no row
+lock, so a heartbeat commit never commits half of a data transaction
+and never competes with the importer's own `ImportRun` lock. A second
+session is never used to write a heartbeat while the importer may hold
+the run lock (that would wait on the importer itself). The stale
+threshold must be larger than the longest possible gap between two
+committed heartbeats; the implementation validates this against the
+configured timeouts.
 
 **Recovery** [approved, D16]. `ingestion fail-stale` recovers request
 rows together with their run:
 
 1. Find a stale run and its account scope (through the source's link,
    7.3) without taking locks.
-2. Lock the **account-scope row** first, then the **`ImportRun`** row
-   (with `SKIP LOCKED`, as today), and check again under the locks that
-   the run is still stale.
+2. Lock the **account-scope row** first (`FOR UPDATE`), then the
+   source row only if a future step needs it (not needed in 3.5.3),
+   then the **`ImportRun`** row with **`FOR NO KEY UPDATE SKIP LOCKED`**
+   [approved, D18], and check again under the locks, with a fresh
+   `clock_timestamp()`, that the run is still `running` and stale (D18:
+   missing heartbeat or heartbeat older than the central threshold). A
+   run that is locked by a live writer, already ended, or no longer
+   stale is skipped.
 3. In the same transaction: fail the run (category `interrupted`, as
    today), move its `planned` rows to `not_sent` and its `sending` rows
-   to `unknown`, and commit.
+   to `unknown`, and commit. Each run is handled in its own
+   transaction.
 
-The lock order is **account scope → `ImportRun`**: any transaction that
-needs both locks takes the scope lock first, and the gate itself takes
-only the scope lock, so recovery and the gate cannot deadlock.
+The lock order is **account scope → source (if needed) → `ImportRun`**:
+any transaction that needs more than one of these locks takes them in
+this order, and the gate itself takes only the scope lock, so recovery
+and the gate cannot deadlock. Double recovery is prevented because
+every recovery step re-checks the run and request status under the
+locks and only changes rows that are still open; two workers are
+serialised per scope and skip runs locked by each other. Whether the
+PostgreSQL lock interactions behave as described is still to be proven
+by tests (implementation design, section 6.6).
 
 **Recovery backstop**: request rows that are still `planned` or
 `sending` although their run has **already ended** (`completed`,
@@ -1229,6 +1332,14 @@ maximum). Only what is needed to register requests correctly changes:
    | `launch_detail` | `ll2_api` | detail request | `launch_id`, `mode` |
    | `throttle_status` | `ll2_throttle_status` | `/api-throttle/` | none |
 
+   The type follows the **actual HTTP operation** [approved, D22]:
+   lookup by ids is `launch_id_lookup`, the scope check is
+   `launch_scope_check`, a detail request is `launch_detail`, and a
+   listing is `launch_window_list` (its `next` pages
+   `launch_next_page`), also when the run is a reconciliation run (the
+   reconciliation pass over the scope is a listing without window
+   keys). There is no separate reconciliation type.
+
    Launch ids are the **public LL2 launch UUIDs** and are stored as
    such (no hash or count instead). **Never stored**: the API key, the
    `Authorization` header, credentials, the base URL or host, the
@@ -1299,6 +1410,25 @@ maximum). Only what is needed to register requests correctly changes:
    that cannot determine the register state at all stays
    `database_error` (item 6). A refused `/api-throttle/` request does
    **not** end the run by itself; it is handled by item 9 (D14).
+
+   **Distinguished from a refusal because the own run is no longer
+   running** [approved, D19]: when the gate refuses because the
+   request's own `ImportRun` is no longer `running` (7.1, "Own run"),
+   no request is sent, the row becomes `not_sent`, and the LL2 run
+   outcome is **`internal_error`** with the explicit reason
+   `import_run_not_running`. This refusal is never presented as an
+   HTTP 429 or as a rate-limit refusal, and D13 does not apply to it.
+   D13 (`rate_limit`, internal gate refusal because of an unresolved
+   request in the account scope) is unchanged. The gate checks the own
+   run before the unresolved requests of the scope, so a process whose
+   own run was recovered gets `import_run_not_running`, not D13. The
+   run row itself is already final in that case [approved, D22]: its
+   status is **left unchanged**; the LL2 process reports
+   `internal_error` with `import_run_not_running` in its report and
+   log, the request registration is finalised (`not_sent`), and the CLI
+   exits with a non-zero exit code. The same applies when the heartbeat
+   before an attempt finds that the run has ended (then no request row
+   is planned at all).
 9. **Gate refusal of an `/api-throttle/` request** [approved, D14,
    decision 47, 17.10]: `/api-throttle/` is only requested after an HTTP
    429 without a usable `Retry-After`. When the generic request gate
@@ -1336,8 +1466,31 @@ maximum). Only what is needed to register requests correctly changes:
     before any byte was sent may be recorded as not delivered. The
     in-client handling of these errors (which errors are retried, the
     run category) does not change; only their registration is added.
-    The exact mapping of individual exception types is a detail of the
-    implementation design.
+    The classification follows D19 and D22 (7.1, "Classification of
+    request outcomes"): once the response headers are received the row
+    is `completed`, even when reading or decoding the body fails
+    afterwards (that failure is recorded separately); an error the
+    client cannot classify is `unknown`. The in-client handling stays:
+    a read failure of the body is still retried as a network error (the
+    new attempt references the `completed` row with `network_error`),
+    and a decoding error still propagates as before. The exact mapping of individual exception types is an
+    implementation and test item of the implementation design.
+11. **Heartbeats and the lookup batch** [approved, D21]: the LL2 client
+    commits a heartbeat (in the importer's session) before every HTTP
+    attempt and periodically while it reads a body or waits. To make
+    that possible without committing half a data transaction, the
+    reconciliation lookup batch is restructured: first all HTTP lookups
+    of the batch (id lookup, detail requests) without database writes,
+    then the batch's data writes (registered launches, payloads and
+    failed records) committed in one transaction, then the scope-check
+    request, which writes nothing. **Explicit change of transaction
+    semantics**: the batch's writes are now committed **before** the
+    scope-check request instead of after it, so a failure of that
+    request leaves them committed in the failed run (as for windows
+    committed earlier; a retry run recognises them as duplicates).
+    Registration order, counts, findings, warnings, checkpoints and run
+    outcomes are otherwise unchanged; window and page commits are not
+    affected.
 
 **Never applied to LL2**: the Space-Track account values (20/min,
 200/h), class slots and the class-slot backstop, schedule windows,
@@ -1575,11 +1728,20 @@ row is created by the migration, and the source and its link are
 created later by the Space-Track source registration, in one
 transaction.
 
-The **downgrade** is open. Recommendation, not yet approved: follow
-the foundation's rule and refuse while any of the new tables contains
-rows (in practice on every installation with a registered source,
-because every source has a link). It is decided in the implementation
-design.
+The **downgrade** [approved, D20]: it refuses while any operational
+row exists in the new tables. The only exception to that emptiness
+check are the three scope rows the migration itself seeded; any other
+scope row makes it refuse. When the downgrade is allowed it removes
+only those seed scopes and the objects of this migration; it never
+drops shared foundation functions such as
+`ingestion_prevent_modification()`, and it leaves the existing
+ingestion tables and their data untouched. Before the emptiness
+check it locks all new tables exclusively, in a fixed, documented
+order (referencing tables first), so no row can be inserted while the
+check runs or between the check and the removal [approved, D23]. In
+practice every installation with a registered source refuses, because
+every source has a link. The exact order and SQL are in the
+implementation design (section 11).
 
 **Test databases** [approved, D17]: the new tables are PostgreSQL-
 specific (constraint triggers, partial unique indexes, JSONB, row-lock
@@ -1664,7 +1826,6 @@ never locks a scope that is no longer current (open).
 * where the fixed LL2 key-to-scope assignment is kept in code or
   configuration (the required `account_scope_key` argument itself is
   decided, D17);
-* the downgrade procedure of the migration (recommendation above);
 * how a failure of the deferred trigger at commit is reported to the
   caller (it surfaces as an integrity error at commit, outside the
   service's own conflict errors);
@@ -1679,7 +1840,8 @@ never locks a scope that is no longer current (open).
 
 Decided since the earlier version of this list (D15, D17, 17.11):
 requests store the scope they were gated under (7.1); the scope keys
-and the scope of `launch_library_2`; the required `account_scope_key`.
+and the scope of `launch_library_2`; the required `account_scope_key`;
+the downgrade rules (D20, 17.12).
 
 ## 8. Authentication
 
@@ -1819,9 +1981,34 @@ Further event types would need a separate decision.
   refuses when no such user exists; an unknown or missing actor is never
   recorded as an administrator, and the actor is never stored as free
   text;
-* a reason category for failures and blocks, and a mandatory, redacted,
-  non-empty free-text reason for every administrative action
-  (`auth_block_cleared`);
+* a **reason category** from a controlled, closed list per event type
+  [approved, D20], and a mandatory, redacted, non-empty free-text reason
+  for every administrative action (`auth_block_cleared`). The three
+  fields are distinct: `event_type` says **what** happened,
+  `reason_category` **why**, and `reason` adds sanitised explanation
+  (never a body, identity or credential). No free categories replace
+  the list. The categories follow the outcome table above:
+
+  | Event type | Reason categories |
+  | --- | --- |
+  | `auth_failure_confirmed` (confirmed authentication failure) | `whoami_logged_in_false`, `whoami_http_401_403`, `login_http_401_403` |
+  | `auth_failure_unknown` (unclear authentication outcome) | `login_unexpected_http_status`, `whoami_unexpected_http_status`, `whoami_body_not_json_object`, `whoami_logged_in_not_boolean` |
+  | `auth_block_activated` | `confirmed_failure`, `second_consecutive_unknown_outcome` |
+  | `auth_block_cleared` | `administrator_unblock` |
+
+  Also final [approved, D23]: `auth_success` has the category
+  `whoami_logged_in_true`, and `auth_failure_unknown` has the catch-all
+  `unrecognized_auth_outcome` for a complete response on `login` or
+  `whoami` that none of the listed categories describes. Such an
+  outcome counts towards the series of unclear outcomes like every
+  `auth_failure_unknown`. **Not** authentication outcomes, and never
+  recorded as `auth_failure_unknown` [approved, D23]: transport errors
+  (no response headers), a `whoami` 200 response whose body could not
+  be read or decoded (no complete response, treated like a transport
+  error: neither counts nor resets), a gate refusal, a register or
+  database failure, an internal error of the client, and a request
+  whose delivery status is `unknown`. A 401/403 or another non-200
+  status is classified by its status, whatever happens to the body;
 * never stored: credentials, the `whoami` `identity`, cookies, tokens,
   headers, response bodies.
 
@@ -1836,13 +2023,14 @@ and an `is_active` flag. Administrators are created with the CLI command
 sessions and CSRF protection. The earlier statement that the foundation
 has no admin user table was wrong. The actor reference of
 `external_api_auth_events` uses this table (foreign key `ON DELETE
-RESTRICT`); it does not introduce a separate user model. Whether the
-command also requires the user to be active and to have the `admin`
-role, and how the CLI identifies the user (for example by email), are
-implementation details to be decided with the command's options.
+RESTRICT`); it does not introduce a separate user model and no new
+role structure (D20). The actor must be an **existing and active
+administrator** (a user with the `admin` role and `is_active` true)
+[approved, D23]. The CLI identifies the user by email, as the existing
+user commands do (syntax in the implementation design, section 8.3).
 
-Schema details still to review: column list and types, the set of
-reason categories, the actor columns (a `system`/administrator
+Schema details still to review: column list and types (the
+reason-category list is final, D20 and D23), the actor columns (a `system`/administrator
 distinction plus the nullable reference to `users.id`, required for
 administrative events) and their checks, indexes.
 
@@ -1859,13 +2047,16 @@ lock only serialises.
 action, the CLI command **`spacetrack-auth-unblock`** (name approved; the
 exact options and implementation are part of phase 3.5.3), which:
 
-* requires a recorded actor (the administrator, given explicitly and
-  resolved to an existing user in `users`) and a mandatory reason;
-  without either it refuses;
+* requires a recorded actor (an existing, active administrator, given
+  explicitly and resolved to an existing user in `users`) and a
+  mandatory, non-empty `--reason` [approved, D20, D23]; without either
+  it refuses; actor and reason are recorded append-only;
 * refuses when no block is active;
 * appends one `auth_block_cleared` event under the account-scope lock
   (7.3);
-* makes the series of unclear outcomes start again.
+* makes the series of unclear outcomes start again;
+* keeps the whole block history: no event is changed or deleted, and a
+  block is never removed or reset in any other way (D20).
 
 A block is never lifted silently or automatically: there is no API
 endpoint and no expiry. Lifting **does not start a run or a login**; the
@@ -1984,7 +2175,7 @@ scope, historical GP only after a separately approved design) is
 | Phase | Content | Acceptance criteria |
 | --- | --- | --- |
 | **3.5.2a Verification** (no code) — **done 2026-12-21, partly resolved** | Resolve V1–V13 using the login-gated documentation (operator logged in through the browser) and, if granted, the test server; consult the `satcat`/`satcat_debut` model definitions; confirm citation wording | Result in section 15; follow-up in section 16 (model definitions, `satcat` response: V1 and V7 field list resolved, V4 resolved for `satcat` only). Completion: D1, D2, D4, D6 and D7 approved (schema details not approved), D5 approved as future architecture, D3 open for 3.5.5 (section 17) |
-| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, account scopes `external_api_account_scopes` and the link table `external_data_source_account_scopes` (7.3), `external_api_auth_events`, `external_catalog_import_outcomes` and `external_catalog_rejected_records` (after schema approval), the run-lock change to `FOR NO KEY UPDATE` and the extension of `ingestion fail-stale`, gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate, with class `ll2_api` or `ll2_throttle_status`, one of the seven approved LL2 types and only allowlisted parameters (public launch UUIDs stored, no API key, header, host or URL); every LL2 retry attempt references its previous attempt with an approved `retry_reason`; no LL2 windows are configured and `/api-throttle/` still does not count against the per-run request budget; an unexpected or uncertain HTTP-client error leaves no `sending` row behind and is recorded as possibly delivered unless non-delivery is certain; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending (`database_error`); a gate refusal because of an unresolved request in the account scope sends nothing and ends the LL2 run `failed` with `rate_limit` and an error summary that names the internal request gate, states that it is not an HTTP 429 from LL2, names an unresolved `sending` request as a possible cause and points to `ingestion fail-stale`, while real HTTP 429 handling is unchanged; a gate refusal of an `/api-throttle/` request after an HTTP 429 does not end the run: the client treats the throttle status as unavailable, waits the existing default wait, and the next actual LL2 request passes the gate again (and, if refused because of an unresolved request, ends the run with `rate_limit` as above), with retries, request budget and 429 counter unchanged; LL2 rows are recovered by `fail-stale` like Space-Track rows; `fail-stale` locks the account scope before the `ImportRun`, moves `planned` to `not_sent` and `sending` to `unknown` in the transaction that fails the run, also recovers `planned`/`sending` rows of runs that have already ended, and never resends a recovered request; with `_lock_import_run` taking `FOR NO KEY UPDATE`, a request row can be inserted from a separate session while the importer holds the run lock in an open data transaction (no wait), and writers of the same `ImportRun` are still serialised; every data source has exactly one link in `external_data_source_account_scopes` (existing LL2 sources linked explicitly by the migration, without changing LL2 behaviour or limit settings; the migration fails on any source without a decided assignment and verifies that none is left unlinked); `external_data_sources` keeps its table structure, columns, keys, constraints, data and existing triggers, with exactly one new deferred constraint trigger (decision 45); a source and its link inserted one after the other in one transaction commit successfully, and a transaction that creates a source without its link fails at commit (7.3); `create_data_source` requires `account_scope_key` (no default; an unknown key commits nothing) and creates the source and its link in one transaction; `ll2-register-source` keeps its arguments, checks and results and links each LL2 key to its fixed scope; links cannot be deleted or changed; the gate refuses a source without a link; exactly the scopes `spacetrack`, `launch_library_2_production` and `launch_library_2_development` are created by the migration; Space-Track has its own scope `spacetrack` and shares it with no LL2 source; `launch_library_2` is linked to `launch_library_2_production`; `launch_library_2_dev` and `launch_library_2_dev_historical` are in the shared scope `launch_library_2_development`; the gate locks the scope row and reads `clock_timestamp()` after the lock; with two concurrent processes on two sources of one scope, requests are serialised and counted together in the scope's account windows, while source- and class-specific rules of one source are never applied to the other; an unresolved `sending` row of one source (run no longer `running`, or stale or missing heartbeat by the `fail-stale` threshold) blocks the other sources of its scope until `fail-stale`, while a `sending` row of a healthy running run counts towards windows but blocks nothing (two healthy LL2 development runs do not refuse each other); requests in different scopes do not wait for each other's lock; authentication events and block lifting take the same scope lock; an administrative auth event references an existing `users.id` and has a non-empty reason, and the command refuses an unknown user; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the account-scope lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records, registers each of them in `external_catalog_rejected_records` and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an actor and a reason and starts nothing; no automatic retries of Space-Track requests; requests, outcomes, rejected records and auth events are never updated after their final state or deleted; request error categories are limited to the run categories plus `unknown_error`; the class-slot backstop is unique per account scope, request class and slot; the new PostgreSQL-specific tables are excluded from the SQLite API-test database and tested against PostgreSQL; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
+| **3.5.3 SATCAT and shared request register** | Scope in 12.1: configuration and authentication, client and request lifecycle, the shared `external_api_requests` register and gate for all sources, account scopes `external_api_account_scopes` and the link table `external_data_source_account_scopes` (7.3), `external_api_auth_events`, `external_catalog_import_outcomes` and `external_catalog_rejected_records` (after schema approval), the run-lock change to `FOR NO KEY UPDATE` and the extension of `ingestion fail-stale`, gate and rate limiting, adaptation of the existing LL2 integration to the register (7.2), SATCAT parser and fingerprint, full import (first baseline and control imports), delta, errors and retries, CLI, fake Space-Track server | Tests (MockTransport, PostgreSQL) green, including the **existing LL2 test suite** (LL2 import results, findings, checkpoints, run outcomes and error categories unchanged); every LL2 HTTP request (list, `next` page, detail, `/api-throttle/`, every retry attempt and every request after a 429 wait) has its own request row committed before sending and passes the gate, with class `ll2_api` or `ll2_throttle_status`, one of the seven approved LL2 types and only allowlisted parameters (public launch UUIDs stored, no API key, header, host or URL); every LL2 retry attempt references its previous attempt with an approved `retry_reason`, and no attempt has more than one direct follow-up (D19); no LL2 windows are configured and `/api-throttle/` still does not count against the per-run request budget; an unexpected or uncertain HTTP-client error leaves no `sending` row behind and is classified per D19 (`completed` when a response was received, also if decoding fails afterwards; possibly delivered `transport_error` for transport failures before response headers unless non-delivery is proven; a body read failure after headers is `completed` with the failure recorded separately (D22); `unknown` when the delivery status cannot be established; never `not_sent` or "not delivered" for an unknown exception type); a request whose own run is no longer `running` is not sent, becomes `not_sent` and yields `internal_error` with `import_run_not_running`, never `rate_limit`; no Space-Track limit, slot, schedule window or authentication rule is applied to LL2 requests, and LL2 and Space-Track requests never count towards each other's windows; a rolled-back LL2 window leaves its request rows intact; a failing register stops the LL2 run without sending (`database_error`); a gate refusal because of an unresolved request in the account scope sends nothing and ends the LL2 run `failed` with `rate_limit` and an error summary that names the internal request gate, states that it is not an HTTP 429 from LL2, names an unresolved `sending` request as a possible cause and points to `ingestion fail-stale`, while real HTTP 429 handling is unchanged; a gate refusal of an `/api-throttle/` request after an HTTP 429 does not end the run: the client treats the throttle status as unavailable, waits the existing default wait, and the next actual LL2 request passes the gate again (and, if refused because of an unresolved request, ends the run with `rate_limit` as above), with retries, request budget and 429 counter unchanged; LL2 rows are recovered by `fail-stale` like Space-Track rows; `fail-stale` has no per-invocation threshold, locks the account scope before the `ImportRun` (`FOR NO KEY UPDATE SKIP LOCKED`, staleness re-checked after the locks, one run per transaction), moves `planned` to `not_sent` and `sending` to `unknown` in the transaction that fails the run, also recovers `planned`/`sending` rows of runs that have already ended, and never resends a recovered request; with `_lock_import_run` taking `FOR NO KEY UPDATE`, a request row can be inserted from a separate session while the importer holds the run lock in an open data transaction (no wait), and writers of the same `ImportRun` are still serialised; every data source has exactly one link in `external_data_source_account_scopes` (existing LL2 sources linked explicitly by the migration, without changing LL2 behaviour or limit settings; the migration fails on any source without a decided assignment and verifies that none is left unlinked); `external_data_sources` keeps its table structure, columns, keys, constraints, data and existing triggers, with exactly one new deferred constraint trigger (decision 45); a source and its link inserted one after the other in one transaction commit successfully, and a transaction that creates a source without its link fails at commit (7.3); `create_data_source` requires `account_scope_key` (no default; an unknown key commits nothing) and creates the source and its link in one transaction; `ll2-register-source` keeps its arguments, checks and results and links each LL2 key to its fixed scope; links cannot be deleted or changed; the gate refuses a source without a link; exactly the scopes `spacetrack`, `launch_library_2_production` and `launch_library_2_development` are created by the migration; Space-Track has its own scope `spacetrack` and shares it with no LL2 source; `launch_library_2` is linked to `launch_library_2_production`; `launch_library_2_dev` and `launch_library_2_dev_historical` are in the shared scope `launch_library_2_development`; the gate locks the scope row and reads `clock_timestamp()` after the lock; with two concurrent processes on two sources of one scope, requests are serialised and counted together in the scope's account windows, while source- and class-specific rules of one source are never applied to the other; an unresolved `sending` row of one source (run no longer `running`, or stale or missing heartbeat by the central stale threshold shared with `fail-stale`, measured with the PostgreSQL clock, D18) blocks the other sources of its scope until `fail-stale`, while a `sending` row of a healthy running run counts towards windows but blocks nothing (two healthy LL2 development runs do not refuse each other); requests in different scopes do not wait for each other's lock; authentication events and block lifting take the same scope lock; an administrative auth event references an existing `users.id` and has a non-empty reason, and the command refuses an unknown user; every full SATCAT import whose request was answered and whose run the importer finalises has exactly one outcome row in `external_catalog_import_outcomes`, written in the same transaction as the run's final status, with all eight rule results, the baseline status, the counts and the metadata values; a validated baseline status only exists with a `completed`/`completed_with_warnings` run; outcome rows cannot be updated or deleted; the request row is not changed to record the outcome; stored valid observations of a failed import never count as a baseline and the delta refuses without a validated outcome row; a second run on unchanged data creates 0 records; a second SATCAT request on the same UTC day and any SATCAT request before 17:00 UTC are refused, also with two concurrent processes and after a restart (gate under the account-scope lock, class-slot backstop); every HTTP request (login, `whoami`, data, logout, new attempt) has a request row committed before sending; `planned` and `not_sent` rows do not count, `sending`, `completed`, `unknown` and possibly delivered `transport_error` rows do; a crash after `sending` yields `unknown`, never `not_sent`; a full import that fails any validation rule ends `failed`, stores only valid unique rows as observations, counts invalid and duplicate rows as failed records, registers each of them in `external_catalog_rejected_records` and leaves an existing baseline intact; the delta refuses without a baseline, uses the derived SATCAT `FILE` bookmark and gives no status to absent objects; login succeeds only on JSON `logged_in: true`; one login per run; a confirmed rejection or the second consecutive unclear outcome activates the block, a transport error neither counts nor resets; lifting requires an existing, active administrator and a non-empty `--reason`, appends `auth_block_cleared`, keeps the block history and starts nothing; every auth event has a reason category from the controlled list, unrecognised authentication outcomes are `auth_failure_unknown` with `unrecognized_auth_outcome` and count towards blocking, and non-authentication failures produce no auth event (D20, D23); the migration downgrade locks the new tables in a fixed order, refuses while operational rows exist and removes only its seed scopes (D20, D23); run timestamps come from the PostgreSQL clock, and a heartbeat is committed before every HTTP attempt and periodically during body reads and waits, so a healthy run with a long lookup batch is never treated as stale by the gate or by `fail-stale`, while a really stopped run is recovered (D21); the LL2 lookup batch commits its writes before the scope-check request (D21); once response headers are received a request is `completed`, with a body read or decoding failure recorded separately (D22); retry rules are enforced in the database (D22); a refusal because the own run has ended leaves the run status unchanged and makes the CLI exit non-zero (D22); no automatic retries of Space-Track requests; requests, outcomes, rejected records and auth events are never updated after their final state or deleted; request error categories are limited to the run categories plus `unknown_error`; the class-slot backstop is unique per account scope, request class and slot; the new PostgreSQL-specific tables are excluded from the SQLite API-test database and tested against PostgreSQL; no credentials, cookies, tokens or `whoami` identity in DB, logs or errors; governance tables and `Satellite` records unchanged. Starts only after the blockers in 17.3 are resolved and the phase is approved |
 | **3.5.4 Current GP (explicit scope)** | gp parser and fingerprint v1, `spacetrack-import gp`, random minute, scope in configuration | Guard refuses a second GP run within 60 minutes and outside minutes 10–20 / 40–50; one data request per run; repeated element sets are `unchanged`; current-orbit query follows section 5; missing EPOCH/CREATION_DATE produce warnings |
 | **3.5.5 Per-object history** (separate approval) | `gp_history` for a small object set, ledger, `trigger_type = historical` | No object is downloaded twice; historical observations never become current over regular ones; same `GP_ID` from `gp` and `gp_history` yields one record (if V3 holds) |
 | **Later, separate design** | baseline comparison and `external_catalog_comparisons` (6.7), bulk-file path (6.5), bulk registration service, orbital read model, identification candidates and approved identifications | Each with its own audit and approval |
@@ -2010,7 +2201,12 @@ In scope:
    the register needs: `_lock_import_run` taking `FOR NO KEY UPDATE`
    (D16) and the extension of `ingestion fail-stale` with request
    recovery under the lock order account scope → run, including the
-   backstop for runs that have already ended (D16).
+   backstop for runs that have already ended (D16), with the central
+   stale threshold, the missing-heartbeat rule, heartbeats on the
+   PostgreSQL clock and the removal of `--stale-after-minutes` (D18),
+   all run timestamps on the PostgreSQL clock and committed heartbeats
+   before potentially long HTTP waits, including the restructured LL2
+   lookup batch (D21).
 4. Rate limiting and concurrency protection: gate, PostgreSQL clock,
    account windows per account scope, SATCAT class slot (7, 7.1); the
    Space-Track policy configured for the Space-Track sources only. This
@@ -2082,10 +2278,15 @@ Out of scope (not implemented in phase 3.5.3):
   commit. The source–scope relation lives in the new link table. (Not
   table changes, and in scope under items 3 and 4: the lock mode of
   `_lock_import_run`, the required `account_scope_key` of
-  `create_data_source`, and the extension of `ingestion fail-stale`.);
+  `create_data_source`, the extension of `ingestion fail-stale`, and
+  the database clock for heartbeats and the central stale threshold of
+  D18, and the database clock for all run timestamps and the heartbeat
+  commits of D21.);
 * any change to LL2 import semantics or functionality beyond the
   register integration of 7.2 (no new LL2 features, no change of LL2
-  identities, windows, checkpoints, findings or outcomes);
+  identities, windows, checkpoints, findings or outcomes); the one
+  approved exception is the commit point of the reconciliation lookup
+  batch (D21, 7.2 item 11);
 * LL2 rate-limit windows (7.2 item 3);
 * the procedure for moving a source to another account scope (7.3);
 * outcome rows for SATCAT deltas (open, 6.1 A.6).
@@ -2195,20 +2396,29 @@ Where the design accepts an unknown, the decision is in section 17.
   no longer `running` or have a stale or missing heartbeat block.
   Residual risk: a run whose heartbeat lapses (for example a process
   that hangs or is suspended) blocks its scope until it heartbeats
-  again or is recovered; the threshold is the one `fail-stale` already
-  uses.
+  again or is recovered; the threshold is the central one shared with
+  `fail-stale` (D18). A heartbeat written inside a long, uncommitted
+  importer transaction would not be visible to the gate; this is not
+  accepted as a risk: heartbeats are committed before every
+  potentially long HTTP wait at safe commit boundaries (D21, 7.1), to
+  be proven by the PostgreSQL tests of the implementation design
+  (section 6.9).
 * **Leftover request rows of ended runs** (D16): a process that dies
   after finalising its run but before finalising a request row leaves
   a `sending` row that blocks its scope. Mitigated by the recovery
   backstop (7.1); there is no database guard on `import_runs` for
   this, because that would change an existing table.
-* **Database clock in tests** [recommendation]: the gate uses
-  `clock_timestamp()`, which tests cannot set, so time-dependent rules
-  (17:00 UTC, the UTC-day slot, sliding windows, heartbeat staleness)
-  are hard to test end to end. Recommended for the implementation
-  design: a pure decision function (time plus relevant rows → decision)
-  tested with arbitrary times, plus PostgreSQL tests for "clock read
-  after the lock" and concurrency.
+* **Database clock in tests** [recommendation; clock rule approved,
+  D18]: the gate, heartbeats and `fail-stale` use `clock_timestamp()`,
+  which tests cannot set, so time-dependent rules (17:00 UTC, the
+  UTC-day slot, sliding windows, heartbeat staleness) are hard to test
+  end to end. Tests never combine an application clock and the
+  database clock in one decision (D18). Recommended for the
+  implementation design: a pure decision function (time plus relevant
+  rows → decision) tested with arbitrary times, plus PostgreSQL tests
+  for "clock read after the lock", heartbeats relative to the database
+  clock, and concurrency. Existing tests that assert heartbeat values
+  from an injected application clock must be rewritten.
 * **Wrong or missing scope assignment** (D12, decision 44): a source
   assigned to the wrong scope would be counted against the wrong
   budget; a source without a link could not be gated. Mitigated by
@@ -2733,8 +2943,10 @@ section 16 (first step), approved a set of refinements in preparation of
 phase 3.5.3 (second step, 17.5), finalised the remaining open points
 (third step, 17.6), took decisions D10 and D11 on 2026-12-22 (fourth
 step, 17.7), decision D12 on the same day (fifth step, 17.8), and
-decision D13 (sixth step, 17.9), decision D14 (seventh step, 17.10)
-and decisions D15–D17 (eighth step, 17.11). This section records the
+decision D13 (sixth step, 17.9), decision D14 (seventh step, 17.10),
+decisions D15–D17 (eighth step, 17.11), decisions D18–D20 (ninth
+step, 17.12) and decisions D21–D23 (tenth step, 17.13). This section
+records the
 decisions and their status; the design itself is in the sections
 referenced. Nothing is implemented. Table names and functional
 requirements are approved; **no concrete schema or migration is
@@ -2756,11 +2968,17 @@ approved**.
 | D10 | Request register mandatory for **all** external data sources from phase 3.5.3, including the existing Launch Library 2 integration (adapted in 3.5.3, semantics and functionality unchanged) and every future source; generic registration, gate and account-window mechanism shared; source- and class-specific limits configured separately; Space-Track rules never applied to LL2 | **Approved** (fourth step, 2026-12-22). Account-scope model decided by D12; LL2 classes, types, parameters and the absence of LL2 windows in 3.5.3 decided by D15; schema not approved | 3, 7, 7.1, 7.2, 12.1 |
 | D11 | Full SATCAT import outcomes in a separate, append-only, immutable table, proposed name `external_catalog_import_outcomes`, referencing the request and the run, written in the transaction that finalises the run; request rows never updated for it | **Approved** (fourth step, 2026-12-22); concrete schema and the open details of 6.1 A.6 not approved | 6.1 A.4, A.6, C.1 |
 | D12 | Explicit account scopes in a separate table `external_api_account_scopes`; every `ExternalDataSource` belongs to exactly one scope; several sources may share a scope; the request gate locks the scope row (not only the source row) and reads `clock_timestamp()` after the lock; account-wide limits shared within a scope, source- and API-class-specific limits applied separately; Space-Track has its own scope, independent of LL2; interim: `launch_library_2_dev` and `launch_library_2_dev_historical` share one scope, conservatively, with their account identity treated as unknown | **Approved** (fifth step, 2026-12-22); relation stored in the link table `external_data_source_account_scopes` (decision 44), enforced with one deferred constraint trigger on `external_data_sources` (decision 45, option A, final); scope keys, the scope of `launch_library_2` and the required `account_scope_key` decided by D17; final columns, constraints, indexes, exact trigger code and downgrade procedure open | 7, 7.1, 7.2, 7.3, 8.1, 12.1 |
-| D13 | When the generic request gate refuses an LL2 request because a request in the same account scope is still unresolved, the LL2 import run ends `failed` with error category `rate_limit`; the error summary names the internal request gate, states that it is not an HTTP 429 from Launch Library 2, names an unresolved `sending` request as a possible cause and points to `ingestion fail-stale`. Real HTTP 429 handling, waits, retries and LL2 run semantics unchanged | **Approved** (sixth step, 2026-12-22); exact message wording an implementation detail; handling of a refused `/api-throttle/` request decided by D14 | 7.2 item 8, 12, 14 |
+| D13 | When the generic request gate refuses an LL2 request because a request in the same account scope is still unresolved, the LL2 import run ends `failed` with error category `rate_limit`; the error summary names the internal request gate, states that it is not an HTTP 429 from Launch Library 2, names an unresolved `sending` request as a possible cause and points to `ingestion fail-stale`. Real HTTP 429 handling, waits, retries and LL2 run semantics unchanged | **Approved** (sixth step, 2026-12-22); exact message wording an implementation detail; handling of a refused `/api-throttle/` request decided by D14; distinguished from the refusal of a request whose own run is no longer `running` (`internal_error`, `import_run_not_running`, D19 decision 74) | 7.2 item 8, 12, 14 |
 | D14 | A gate refusal of an LL2 `/api-throttle/` request means "throttle status unavailable": the client uses the existing default wait as the fallback, the refusal does not end the `ImportRun` by itself, the next actual LL2 request passes the normal gate again, and if that request is refused because of an unresolved request, D13 applies. Default wait, HTTP 429 handling, retries, request budget, rate-limit counters and other LL2 import semantics unchanged | **Approved** (seventh step, 2026-12-22) | 7.2 item 9, 12 |
-| D15 | Request-register details for all sources: every request stores the account scope it was gated under; every new attempt is its own row with `retry_of_request_id` and `retry_reason` (`network_error`, `http_5xx`, `after_rate_limit_wait`, `administrator`); request error categories are the run categories plus `unknown_error`; append-only protection and the allowed transitions enforced in the database; no unfinished registrations (uncertain outcomes recorded conservatively as possibly delivered); class-slot backstop unique per account scope, request class and slot. LL2: classes `ll2_api` and `ll2_throttle_status`, seven request types, the approved parameter allowlist with public launch UUIDs stored, no LL2 windows in 3.5.3, `/api-throttle/` registered but outside the per-run budget, existing LL2 retry, wait, 429, checkpoint and import semantics unchanged | **Approved** (eighth step, 2026-12-22); exact columns, constraints, exception-type mapping and code open | 6.6, 7.1, 7.2, 12, 12.1 |
-| D16 | Concurrency and recovery: `_lock_import_run` uses `FOR NO KEY UPDATE` instead of `FOR UPDATE`, keeping writers of the same `ImportRun` serialised while request rows can be inserted from a separate session; an unresolved request is a `sending` row whose run is no longer `running` or has a stale heartbeat (a missing heartbeat is stale; same threshold as `fail-stale`); requests in flight of healthy runs count but do not block; `fail-stale` locks account scope → `ImportRun`, moves `planned` to `not_sent` and `sending` to `unknown`, and also recovers leftover rows of runs that have already ended; recovered requests are never resent automatically | **Approved** (eighth step, 2026-12-22); SQL, query shape and command placement of the backstop open | 6.6, 7, 7.1, 7.2, 7.3, 12, 12.1, 14 |
+| D15 | Request-register details for all sources: every request stores the account scope it was gated under; every new attempt is its own row with `retry_of_request_id` and `retry_reason` (`network_error`, `http_5xx`, `after_rate_limit_wait`, `administrator`); request error categories are the run categories plus `unknown_error`; append-only protection and the allowed transitions enforced in the database; no unfinished registrations (uncertain outcomes recorded conservatively as possibly delivered); class-slot backstop unique per account scope, request class and slot. LL2: classes `ll2_api` and `ll2_throttle_status`, seven request types, the approved parameter allowlist with public launch UUIDs stored, no LL2 windows in 3.5.3, `/api-throttle/` registered but outside the per-run budget, existing LL2 retry, wait, 429, checkpoint and import semantics unchanged | **Approved** (eighth step, 2026-12-22); classification principle of request outcomes refined and one direct follow-up attempt per attempt decided by D19 (17.12); exact columns, constraints, the mapping of individual exception types and code open | 6.6, 7.1, 7.2, 12, 12.1 |
+| D16 | Concurrency and recovery: `_lock_import_run` uses `FOR NO KEY UPDATE` instead of `FOR UPDATE`, keeping writers of the same `ImportRun` serialised while request rows can be inserted from a separate session; an unresolved request is a `sending` row whose run is no longer `running` or has a stale heartbeat (a missing heartbeat is stale; same threshold as `fail-stale`); requests in flight of healthy runs count but do not block; `fail-stale` locks account scope → `ImportRun`, moves `planned` to `not_sent` and `sending` to `unknown`, and also recovers leftover rows of runs that have already ended; recovered requests are never resent automatically | **Approved** (eighth step, 2026-12-22); threshold, heartbeat, clock and `fail-stale` lock modes made precise by D18 (17.12); SQL, query shape and command placement of the backstop worked out in the implementation design, not yet approved; lock compatibility still to be proven by PostgreSQL tests | 6.6, 7, 7.1, 7.2, 7.3, 12, 12.1, 14 |
 | D17 | Account scopes, naming, actors and tests: scope keys `spacetrack`, `launch_library_2_production` (provisional own scope of `launch_library_2`) and `launch_library_2_development` (the two development sources), a technical, provisional division that determines no account identity; `create_data_source` requires `account_scope_key`, without a default; rejected SATCAT rows in `external_catalog_rejected_records`; the actor of administrative auth events is a reference to `users.id`, administrative actions require an existing user and a reason; the new PostgreSQL-specific tables are excluded from the SQLite API tests | **Approved** (eighth step, 2026-12-22); columns, constraints and the location of the fixed LL2 assignment open | 6.1 A.7, 7.3, 8.1, 12, 12.1, 14 |
+| D18 | Run liveness and recovery: **one central stale threshold** in the application configuration (default 30 minutes), used by the request gate and by `ingestion fail-stale`, with no per-invocation override (`--stale-after-minutes` is removed); a **missing heartbeat is stale** in both paths, without a fallback to `started_at`; the **PostgreSQL clock** (`clock_timestamp()`) is authoritative for heartbeat timestamps and every stale decision, in the gate and in `fail-stale`; tests never mix an application clock and the database clock in one decision; `fail-stale` locks account scope → source (only if needed) → `ImportRun` `FOR NO KEY UPDATE SKIP LOCKED`, re-checks staleness after the locks and handles one run per transaction | **Approved** (ninth step, 2026-12-22); the lock interactions remain to be proven by PostgreSQL tests; the other run lifecycle timestamps (`started_at`, `completed_at`) also on the database clock, decided by D21 (decision 78) | 6.6, 7.1, 7.2 item 7, 12.1, 14 |
+| D19 | Request outcomes, retries and own-run refusal: conservative classification (`not_sent` only when provably not sent, `transport_error` when sending may have happened without a reliable response, `completed` when an HTTP response was received even if later processing or decoding fails, `unknown` when the delivery status cannot be established reliably); no general assumption about `httpx` exceptions, unknown exception types never `not_sent` or "not delivered"; the exact mapping per exception type is an implementation and test item; retries form a **linear chain** (at most one direct follow-up attempt per attempt, unique `retry_of_request_id`); when the gate finds that the request's own `ImportRun` is no longer `running`, nothing is sent, the row becomes `not_sent`, and the LL2 run outcome is `internal_error` with the reason `import_run_not_running`, never presented as an HTTP 429 or a rate-limit refusal | **Approved** (ninth step, 2026-12-22); mapping of individual exception types open (implementation and tests); how "the run ends with `internal_error`" is recorded when the run row is already final decided by D22 (decision 81: run unchanged, report and non-zero exit); `completed` on received headers refined by D22 (decision 82) | 6.6, 7.1, 7.2 items 8–10 |
+| D20 | Auth administration and downgrade: `spacetrack-auth-unblock` registers an existing administrator (reference to `users.id`) as actor, requires a non-empty `--reason`, appends one `auth_block_cleared` event, keeps the block history and never removes or resets a block silently; auth events carry a controlled `reason_category` (closed list per event type), separate from `event_type` (what happened) and the sanitised free-text `reason`; the migration downgrade refuses while any operational row exists in the new tables, treats only the seeded scopes as an exception, removes only those seed scopes, never drops shared foundation functions and leaves existing ingestion tables and their data untouched | **Approved** (ninth step, 2026-12-22); refined by D23 (active administrator, locked downgrade check, final reason categories); exact CLI syntax and downgrade SQL are proposals in the implementation design | 7.3, 8.1 |
+| D21 | Run timestamps and heartbeat visibility: `started_at`, `heartbeat_at` and `completed_at` of every `ImportRun` are set by PostgreSQL (`clock_timestamp()`), with the existing timestamp checks kept valid; a heartbeat is committed and visible to other transactions before every potentially long HTTP wait (each HTTP attempt, and periodically while a response body is read and while waiting), written by the importer's own session only at safe commit boundaries (no uncommitted data, no row lock held), never by a second session competing for the `ImportRun` lock; the LL2 lookup batch performs its HTTP lookups before its data writes and commits those writes before the scope-check request (an explicit change of transaction semantics); observations and payloads already collected stay intact | **Approved** (tenth step, 2026-12-22); the PostgreSQL proofs (implementation design 6.9) not yet run | 7.1, 7.2 items 5 and 11, 12.1, 14 |
+| D22 | Request outcomes and LL2 types: when the gate (or the heartbeat before an attempt) finds that the own run has already ended, nothing is sent, the request registration is finalised correctly, LL2 reports `internal_error` with `import_run_not_running`, the run status is left unchanged and the CLI exits non-zero; as soon as response headers are received the request is `completed`, also when reading or decoding the body fails afterwards, with that body failure recorded separately and never as `transport_error`; the retry rules are also enforced in the database (no branches, at most one direct follow-up, allowed status of the previous attempt per approved retry reason); LL2 request types follow the actual HTTP operation (`launch_id_lookup`, `launch_scope_check`, `launch_detail`, listings as `launch_window_list`/`launch_next_page`), with no separate reconciliation type | **Approved** (tenth step, 2026-12-22); the per-exception-type mapping stays an implementation and test item | 7.1, 7.2 items 2, 8 and 10 |
+| D23 | Auth administration and downgrade, refined: unblocking requires an existing **and active** administrator and a non-empty reason, both recorded append-only; `auth_success` has the reason category `whoami_logged_in_true`; a catch-all `unrecognized_auth_outcome` records unrecognised authentication outcomes as `auth_failure_unknown`, which count towards the existing blocking rule; non-authentication failures (transport errors, unreadable bodies, gate refusals, register or internal errors) are never recorded as unknown authentication failures; the downgrade locks all new tables in a fixed, documented order before its emptiness check | **Approved** (tenth step, 2026-12-22) | 7.3, 8.1 |
 
 ### 17.2 Kinds of statements after this step
 
@@ -2770,11 +2988,12 @@ approved**.
   16.11 full `metadata/true` response). They describe those responses,
   not guarantees.
 * **Approved design decisions**: D1, D2, D4, D5 (future), D6, D7, D8,
-  D9, D10, D11, D12, D13, D14, D15, D16, D17, marked [approved] in 3,
-  6.1, 6.6, 6.7, 7, 7.1, 7.2, 7.3, 8.1 and 12.1.
-* **Recommendations, not approved**: the migration downgrade rule
-  (7.3) and the pure decision function for testing the database clock
-  (14). They are proposals for the implementation design.
+  D9, D10, D11, D12, D13, D14, D15, D16, D17, D18, D19, D20, D21, D22,
+  D23, marked
+  [approved] in 3, 6.1, 6.6, 6.7, 7, 7.1, 7.2, 7.3, 8.1 and 12.1.
+* **Recommendations, not approved**: the pure decision function for
+  testing the database clock (14), now worked out in the implementation
+  design. The migration downgrade rule (7.3) is decided by D20.
 * **Facts from the repository** (read, not changed): the existing
   `FOR UPDATE` run lock and the LL2 commit pattern (7.1), the `users`
   table with roles (8.1), the SQLite API-test exclusion list (7.3).
@@ -2797,9 +3016,11 @@ approved**.
   table is decided by D11), the columns and constraints of
   `external_catalog_rejected_records` (6.1 A.7; its name is decided by
   D17), the exact options of
-  `spacetrack-auth-unblock` (including how the CLI identifies the
-  user), the location and interface of the shared register component
-  (3), the exact mapping of HTTP-client exception types (7.1, 7.2 item
+  `spacetrack-auth-unblock` (its rules are decided by D20; the
+  syntax proposal is in the implementation design), the location and
+  interface of the shared register component
+  (3), the exact mapping of individual HTTP-client exception types (the
+  classification principle is decided by D19; 7.1, 7.2 item
   10), the query shape of the unresolved check and the placement of the
   recovery backstop (7.1), and for D12 the schema and implementation
   questions listed at the end of 7.3. The exact DDL, final trigger
@@ -2815,7 +3036,7 @@ approved**.
 
 | Phase | Resolved now | Still open |
 | --- | --- | --- |
-| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D17 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10); register details, LL2 classes, types, allowlist and no LL2 windows (D15), run lock, unresolved requests and recovery (D16), scope keys including `launch_library_2`, `account_scope_key`, rejected-row table name, auth actor and SQLite exclusion (D17) decided (17.11) | (1) A separate **implementation design** for review: exact DDL of the new tables (`external_api_account_scopes`, `external_data_source_account_scopes`, `external_api_requests`, `external_api_auth_events`, `external_catalog_import_outcomes`, `external_catalog_rejected_records`), the final code of all triggers including the one deferred constraint trigger on `external_data_sources` (decision 45), the transaction sequences, the migration with backfill and downgrade, the SQLAlchemy implementation, the handling of deferred-trigger errors and the test plan. (2) Approval of that implementation design, before the migration is written. (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
+| **3.5.3 SATCAT and shared request register** | D1, D2, D4, D6–D23 decided; `metadata/true` sample available (16.11); contradictions 4, 5 and 9 of 17.5 decided (17.6); register scope and baseline storage decided (17.7); account scopes, link table and its enforcement decided (decisions 44 and 45, 17.8); LL2 run outcome on a gate refusal decided (D13, 17.9) and the handling of a refused `/api-throttle/` request (D14, 17.10); register details, LL2 classes, types, allowlist and no LL2 windows (D15), run lock, unresolved requests and recovery (D16), scope keys including `launch_library_2`, `account_scope_key`, rejected-row table name, auth actor and SQLite exclusion (D17) decided (17.11); stale threshold, missing heartbeat, database clock and `fail-stale` locks (D18), outcome classification, linear retry chain and own-run refusal (D19), unblock, auth reason categories and downgrade (D20) decided (17.12); run timestamps and heartbeat visibility (D21), own-run refusal, `completed` on received headers, retry rules in the database and LL2 types (D22), active administrator, final reason categories and locked downgrade check (D23) decided (17.13); the implementation design exists ([phase-3-5-3-implementation-design.md](phase-3-5-3-implementation-design.md)) | (1) The separate **implementation design** (written, under review; its remaining open points are listed in its section 13 and in 17.12): exact DDL of the new tables (`external_api_account_scopes`, `external_data_source_account_scopes`, `external_api_requests`, `external_api_auth_events`, `external_catalog_import_outcomes`, `external_catalog_rejected_records`), the final code of all triggers including the one deferred constraint trigger on `external_data_sources` (decision 45), the transaction sequences, the migration with backfill and downgrade, the SQLAlchemy implementation, the handling of deferred-trigger errors and the test plan. (2) Approval of that implementation design, before the migration is written. The PostgreSQL proofs it lists (lock compatibility of `FOR NO KEY UPDATE` with foreign-key checks, the TRUNCATE assumption, the `fail-stale` lock order, the database clock, the heartbeat visibility of D21) stay open until they pass; they are the first implementation step and gate the register and the LL2 integration.  (3) Explicit approval to start phase 3.5.3. The metadata shape is confirmed for one response only; the import fails closed on deviations |
 | **3.5.4 Current GP** | — | As in 16.10: V3 identity decision, one approved `gp` response (datetime format, decimals), fingerprint decision 16.7, scope limited to one request (V9) |
 | **3.5.5 Per-object history** | — | D3, V3 (cross-class identity), V5, V10 |
 | **Baseline comparison** | Principles (D5) | Own design and approval (6.7) |
@@ -3230,7 +3451,7 @@ migration, configuration or test was changed.
 | 52 | Every HTTP attempt is its own request row; a new attempt references the previous one with `retry_of_request_id` and a `retry_reason` | D15 | 6.6, 7.1, 7.2 item 1 |
 | 53 | Request error categories: the run categories plus `unknown_error`; retry reasons: `network_error`, `http_5xx`, `after_rate_limit_wait`, `administrator` (O4) | D15 | 6.6, 7.1 |
 | 54 | Safe parameter allowlist per request type; append-only protection (no DELETE or TRUNCATE) and the allowed status transitions enforced in the database | D15 | 7.1 |
-| 55 | No unfinished registrations: every request that reached `sending` is finalised by the client, uncertain outcomes as possibly delivered `transport_error`; uncertain HTTP-client errors are handled conservatively | D15 | 7.1, 7.2 item 10 |
+| 55 | No unfinished registrations: every request that reached `sending` is finalised by the client, uncertain outcomes as possibly delivered `transport_error`; uncertain HTTP-client errors are handled conservatively (refined by decision 71, 17.12: a received response is `completed`, an error the client cannot classify is `unknown`) | D15 | 7.1, 7.2 item 10 |
 | 56 | The class-slot backstop is unique per account scope, request class and slot (O5) | D15 | 7.1 |
 | 57 | LL2 classes `ll2_api` and `ll2_throttle_status`; types `launch_window_list`, `launch_count`, `launch_next_page`, `launch_id_lookup`, `launch_scope_check`, `launch_detail`, `throttle_status`; the approved parameter allowlist; public launch UUIDs are stored | D15 | 7.2 item 2 |
 | 58 | No LL2 rate-limit windows in phase 3.5.3; `/api-throttle/` is registered and gated but does not count against the per-run request budget; all existing LL2 retry, wait, 429, checkpoint and import semantics stay | D15 | 7.2 items 3–5 |
@@ -3301,3 +3522,210 @@ identities; and the test implementation. Unverified assumptions that
 need a PostgreSQL test: the indirect TRUNCATE protection of
 `external_data_sources` and the lock compatibility of `FOR NO KEY
 UPDATE` with the foreign-key checks of request inserts (17.2).
+
+*Annotation (ninth step, 17.12):* decided since: the mapping principle
+for HTTP-client exceptions (D19; the per-type mapping stays open), the
+unblock command's actor and reason rules (D20; the CLI syntax is a
+proposal), the downgrade (D20). The query shape of the unresolved check
+and the backstop placement are worked out in the implementation design
+and approved with it.
+
+### 17.12 Ninth step: points O-1 … O-24 of the implementation design (D18–D20, 2026-12-22)
+
+The implementation design
+([phase-3-5-3-implementation-design.md](phase-3-5-3-implementation-design.md),
+section 13) listed open points O-1 … O-25. The project owner decided
+O-1 … O-5, O-7, O-8, O-11, O-14 and O-24. They are grouped as D18 (run
+liveness and recovery), D19 (request outcomes, retries and own-run
+refusal) and D20 (auth administration and downgrade). Numbering
+continues from 66. The technical elaboration is in the implementation
+design; this section records only the decisions. Nothing is
+implemented; no code, schema, migration, configuration or test was
+changed.
+
+| # | Approved decision | O-point | Group | Processed in |
+| --- | --- | --- | --- | --- |
+| 67 | One central stale threshold in the application configuration (default 30 minutes, the existing default). The request gate and `ingestion fail-stale` use exactly the same value. No threshold per CLI invocation: the option `--stale-after-minutes` is removed. Name and location of the setting are an implementation proposal (implementation design 6.5) | O-1 | D18 | 7.1 step 5, 12.1 |
+| 68 | A missing heartbeat means stale. The gate and `fail-stale` use exactly the same definition; neither falls back to `started_at`. A `running` run without a heartbeat is failed (`interrupted`) by the next `fail-stale`, and its request rows are recovered as for any stale run | O-2 | D18 | 6.6, 7.1 |
+| 69 | PostgreSQL is the authoritative clock for heartbeat and gate decisions: heartbeat timestamps are written with `clock_timestamp()`, stale calculations in the gate and in `fail-stale` use `clock_timestamp()` read in the deciding transaction after its locks, and the gate uses the database clock (already decided, decision 40). The application clock is not used for these decisions. Tests do not mix application and database clocks in one decision | O-3 | D18 | 7.1, 14 |
+| 70 | `fail-stale` uses the lock order account scope → source (only if needed) → `ImportRun`, locks the run `FOR NO KEY UPDATE SKIP LOCKED`, re-checks staleness after obtaining the locks, handles one run per transaction and only changes rows that are still open, so double recovery and competing workers have no effect. The actual PostgreSQL lock interactions remain to be proven by tests | O-4 | D18 | 7.1 "Recovery" |
+| 71 | Conservative classification of request outcomes: `not_sent` only when it is provable that the request was not sent; `transport_error` when sending may have taken place but no reliable response is available; `completed` when an HTTP response was received, also when later processing or decoding fails; `unknown` when the delivery status cannot be established reliably. No general assumption that all `httpx` exceptions mean the same | O-5 | D19 | 7.1, 7.2 item 10 |
+| 72 | The exact mapping of individual exception types to these classes is an explicit implementation and test item. Unknown exception types are never treated as `not_sent` (nor as "not delivered") | O-5 | D19 | 7.1, implementation design 9.4 |
+| 73 | Retry chain: a request attempt has at most one direct follow-up attempt; retries form a linear chain through `retry_of_request_id`, without branches (unique reference); every attempt stays its own immutable audit row; `retry_reason` uses the approved values `network_error`, `http_5xx`, `after_rate_limit_wait`, `administrator`; unknown requests are not retried automatically | O-11 | D19 | 7.1 |
+| 74 | When the gate finds that the request's own `ImportRun` is no longer `running`: no HTTP request is sent, the planned row is finalised as `not_sent`, the LL2 run outcome is `internal_error` with the explicit reason `import_run_not_running`, and the refusal is never presented as an HTTP 429 or a normal rate-limit refusal. A refusal because of an unresolved request in the same account scope stays D13 (`rate_limit`, with the explicit statement that it is an internal gate refusal) | O-24 | D19 | 7.1 step 5, 7.2 item 8 |
+| 75 | `spacetrack-auth-unblock` registers an existing administrator as actor, requires a mandatory non-empty `--reason`, appends one `auth_block_cleared` event, keeps the existing block history and never removes or resets a block silently. No new user or role structure. The exact CLI syntax is an implementation proposal | O-7 | D20 | 8.1 |
+| 76 | Auth events carry an explicit, limited `reason_category` from a controlled list per event type, distinct from `event_type` (what happened) and `reason` (sanitised explanation); no free categories. Only categories supported by the existing authentication flow (8.1) are final; additional categories are proposals | O-14 | D20 | 8.1 |
+| 77 | The downgrade refuses while operational data exists in the new tables; the explicitly seeded account scopes are the only exception to the emptiness check; an allowed downgrade removes only the seed scopes this migration created; shared foundation functions such as `ingestion_prevent_modification()` are not dropped; existing ingestion tables and their data stay untouched; seed data and operational data are distinguished explicitly (implementation design 11) | O-8 | D20 | 7.3 |
+
+**Contradictions checked and resolved:**
+
+1. **Stale threshold per CLI invocation** (fact: `ingestion fail-stale
+   --stale-after-minutes`, default 30) versus decision 60 ("the
+   threshold `fail-stale` uses"): resolved by decision 67; the option
+   is removed.
+2. **`started_at` fallback in `fail-stale`** versus "a missing
+   heartbeat is stale" (decision 60): resolved by decision 68.
+3. **Application clock for heartbeats and `fail-stale`** versus the
+   database clock of the gate (decisions 25, 40): resolved by decision
+   69. Consequence that is **not** decided here: the existing checks
+   `heartbeat_at >= started_at` and `completed_at >= started_at` on
+   `import_runs` compare timestamps that would then come from different
+   clocks unless `started_at` and `completed_at` are also written with
+   the database clock (O-26, implementation design 6.7).
+4. **`fail-stale` locking all candidates `FOR UPDATE SKIP LOCKED` in one
+   transaction** (fact) versus decisions 59 and 61: resolved by decision
+   70 (one run per transaction, `FOR NO KEY UPDATE SKIP LOCKED`).
+5. **"`not_sent` only when provably not sent" (decision 71) versus
+   "once `sending` is recorded, the row can never become `not_sent`"**
+   (7.1 rules): no change to the state machine. `not_sent` applies to
+   rows that never reached `sending`; a row in `sending` whose request
+   provably did not leave the client becomes `transport_error` that was
+   not delivered (7.1, "Classification of request outcomes").
+6. **`unknown` recorded by the client (decision 71) versus decision 55**
+   ("uncertain outcomes as possibly delivered `transport_error`") and
+   the state-machine label "recovery": decision 55 is **refined**, not
+   reversed. Uncertain transport failures stay possibly delivered
+   `transport_error`; an error the client cannot classify is now
+   `unknown`. Both count, neither is resent, and the LL2 in-client
+   handling is unchanged. The transition `sending` → `unknown` was
+   already allowed.
+7. **Decoding failure after a response** (implementation design, first
+   version: `transport_error`, possibly delivered) versus decision 71
+   (`completed`): the implementation design is corrected; recording the
+   HTTP status needs the response headers before the body is decoded
+   (implementation proposal, implementation design 9.4, O-29).
+8. **Gate refusal because the own run is not running** (implementation
+   design, first version: `LL2RequestGateRefusedError`, `rate_limit`,
+   request category `interrupted`) versus decision 74: corrected to a
+   separate error with run outcome `internal_error`, request category
+   `internal_error` and reason `import_run_not_running`. D13 and D14
+   are unchanged: a refused `/api-throttle/` request still means
+   "throttle status unavailable"; the next actual request then gets the
+   own-run refusal. Not decided: the run row is already final in this
+   case (finished runs are immutable, `import_runs_guard_update`), so
+   "the run ends with `internal_error`" cannot overwrite it (O-28).
+9. **Downgrade "refuse while any of the new tables contains rows"** (7.3
+   recommendation) versus the seed rows that always exist: resolved by
+   decision 77.
+10. **"Whether the command requires the user to be active and to have
+    the `admin` role" open** (8.1) versus decision 75 ("an existing
+    administrator"): the `admin` role is required; whether the user must
+    also be active stays part of the syntax proposal.
+
+No contradiction was found with the verified Space-Track facts, with
+D1–D17, with decisions 44–66 or with the recommendations O1–O9 of
+17.11. D13, D14 and the approved state machine are unchanged.
+
+**Still open after this step** (details and test needs in the
+implementation design, section 13):
+
+* points that need a decision or confirmation by the owner: O-16 (type
+  of the LL2 reconciliation scope pass), O-26 (`started_at` and
+  `completed_at` on the database clock), O-27 (heartbeats not yet
+  committed during long importer transactions), O-28 (recording the
+  `internal_error` outcome when the run row is already final), the
+  active-user requirement and final syntax of the unblock command (O-7
+  proposal), the proposed extra reason categories (O-14 proposal), and
+  the approval of the implementation design as a whole;
+* points that need PostgreSQL evidence before they can be relied on:
+  the lock compatibility of `FOR NO KEY UPDATE` with foreign-key checks
+  (O-10), the `fail-stale` lock order with several workers (O-4), the
+  indirect TRUNCATE protection of `external_data_sources` (O-9), the
+  database-clock behaviour of heartbeats and the gate (O-3);
+* implementation details: listed as such in the implementation design;
+* outside phase 3.5.3: the verification of LL2 account identities
+  (O-18), the move procedure for scopes, the outcome rows for deltas.
+
+*Annotation (tenth step, 17.13):* decided since: O-26, O-27, O-28,
+O-7a, O-14a and O-16 (and O-29, O-8a, O-11a) by D21–D23. Still open:
+the PostgreSQL evidence listed above and in 17.13.
+
+### 17.13 Tenth step: O-26 … O-29 and follow-up points (D21–D23, 2026-12-22)
+
+The project owner decided the points O-26 … O-29 and the follow-up
+points O-7a, O-8a, O-11a, O-14a and O-16 of the implementation design
+(section 13). They are grouped as D21 (run timestamps and heartbeat
+visibility), D22 (request outcomes, retries and LL2 types) and D23
+(auth administration and downgrade, refined). Numbering continues from
+77. The technical elaboration is in the implementation design. Nothing
+is implemented; no code, schema, migration, configuration or test was
+changed, and no PostgreSQL test has been run.
+
+| # | Approved decision | O-point | Group | Processed in |
+| --- | --- | --- | --- | --- |
+| 78 | `started_at`, `heartbeat_at` and `completed_at` are set by PostgreSQL with `clock_timestamp()`; the existing timestamp checks (`ck_import_runs_heartbeat`, `ck_import_runs_period`, the heartbeat guard of `import_runs_guard_update`) stay valid; consequences for the existing LL2 tests are worked out (implementation design 6.7) | O-26 | D21 | 7.1 |
+| 79 | Heartbeats are committed and visible to other transactions before every potentially long HTTP wait, by the importer's own session at safe commit boundaries only (no uncommitted data, no row lock held, checked before each heartbeat commit); never through a second session competing for the `ImportRun` lock; already collected observations and payloads stay intact; the stale threshold must exceed the longest gap between committed heartbeats | O-27 | D21 | 7.1, 7.2 item 11, 14 |
+| 80 | The LL2 lookup batch performs its HTTP lookups first, then commits its data writes, then sends the scope-check request; this explicit change of transaction semantics means a failing scope-check request leaves that batch's writes committed in the failed run | O-27 | D21 | 7.2 item 11, 12.1 |
+| 81 | Own run already ended: no HTTP request, the request registration is finalised correctly (`not_sent`, or no row when the heartbeat before the attempt detects it), LL2 reports `internal_error` with the reason `import_run_not_running`, the run status stays unchanged, the CLI exits non-zero | O-28 | D22 | 7.2 item 8 |
+| 82 | As soon as response headers are received the request is `completed`, also when reading or decoding the body fails afterwards; the body failure is recorded separately on the row; no `transport_error` for it | O-29 | D22 | 7.1, 7.2 item 10 |
+| 83 | Retry rules are also enforced in the database: no branches, at most one direct follow-up per request, the allowed status of the previous attempt per retry reason, only the approved retry reasons | O-11a | D22 | 7.1 |
+| 84 | LL2 request types follow the actual HTTP operation (`launch_id_lookup`, `launch_scope_check`, `launch_detail`, listings `launch_window_list`/`launch_next_page`); no separate reconciliation type | O-16 | D22 | 7.2 item 2 |
+| 85 | Unblocking requires an existing and active administrator and a non-empty reason; actor and reason are recorded append-only. `auth_success` has the category `whoami_logged_in_true`; the catch-all `unrecognized_auth_outcome` records unrecognised authentication outcomes as `auth_failure_unknown`, which count towards the blocking rule; non-authentication failures are never recorded as unknown authentication failures; `event_type`, `reason_category` and `reason` stay separate | O-7a, O-14a | D23 | 8.1 |
+| 86 | The downgrade locks all new tables in a fixed, documented order before the emptiness check, so no concurrent insert can happen during or after the check; foundation functions and existing tables are kept | O-8a | D23 | 7.3 |
+
+**Consistency checks:**
+
+1. **D13 and D14**: unchanged. The own-run refusal (decision 81) is
+   checked before the unresolved requests, so it never turns into a
+   D13 `rate_limit`. A refused `/api-throttle/` request still means
+   "throttle status unavailable" (D14); when the heartbeat before that
+   request already finds the run ended, decision 81 applies directly,
+   because no request is attempted (D14 covers gate refusals of a
+   throttle request, not a run that has ended).
+2. **State machine**: unchanged. `completed` on received headers is the
+   existing transition `sending` → `completed`; the separate body
+   outcome is an additional field, not a status. `transport_error` is
+   narrowed to failures before headers. An LL2 network retry after a
+   body read failure references a `completed` row; the database retry
+   rule allows `network_error` after `transport_error` **or** after a
+   `completed` row whose body could not be read (decision 83).
+3. **ImportRun transactions**: the only change of commit points is the
+   lookup batch (decision 80). Heartbeat commits happen only between
+   data transactions; they never split one. The existing `on_wait`
+   heartbeat commit gets the same safety check, which also removes an
+   existing case in which a rate-limit wait inside a lookup batch
+   committed half a batch.
+4. **`FOR NO KEY UPDATE` and FK locks**: the heartbeat is written by the
+   session that owns the run lock, so no new lock conflict arises; the
+   register session still only takes `FOR KEY SHARE` on the run row.
+   The safety check before a heartbeat commit (no row lock held) is
+   itself to be proven by a PostgreSQL test.
+5. **Heartbeat and stale calculations**: all on the database clock
+   (D18, decision 78). Pacing of heartbeats during body reads uses an
+   interval in the process; it decides when to write, never whether a
+   run is stale.
+6. **`fail-stale` and backstop**: unchanged rules; a healthy run is
+   protected by its fresh committed heartbeat even while it holds no
+   lock, and a really stopped run becomes stale and is recovered.
+7. **Auth block status and history**: unchanged derivation; the new
+   catch-all only adds a category to the existing `auth_failure_unknown`
+   event type; an unreadable `whoami` body is treated like the approved
+   transport-error row of 8.1 (no event), consistent with D4.
+8. **Downgrade order**: locks first (decision 86), then the existing
+   D20 steps; a deadlock with a concurrent transaction aborts the
+   downgrade without changes.
+9. **LL2 retry and reconciliation paths**: retry limits, backoff, 429
+   handling and the per-run budget are unchanged; the reconciliation
+   lookup batch changes only its commit point (decision 80) and its
+   request types follow decision 84.
+10. **Earlier decisions**: decision 59 said the LL2 commit pattern is
+    "not changed for this" (the lock change); decision 80 changes it
+    for heartbeat visibility, explicitly and only in the lookup batch.
+    Decision 55 and D19 are refined by decision 82 (body failures after
+    headers are `completed`, not possibly delivered `transport_error`).
+    No contradiction with D1–D20 otherwise.
+
+**Still open after this step:**
+
+* PostgreSQL evidence, none of it run yet: lock compatibility (O-10),
+  `fail-stale` with several workers (O-4), the TRUNCATE assumption
+  (O-9), the database clock and heartbeat visibility (O-3, O-26,
+  O-27), the database retry rules (O-11a), the locked downgrade
+  (O-8a), and the safety check before a heartbeat commit (implementation
+  design 6.9);
+* implementation items: the per-exception-type mapping (decision 72),
+  the PostgreSQL server version needed for the safety check
+  (implementation design 6.9);
+* the approval of the implementation design as a whole;
+* outside phase 3.5.3: LL2 account identities (O-18), the scope move
+  procedure, outcome rows for deltas.
