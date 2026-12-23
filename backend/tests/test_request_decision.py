@@ -324,16 +324,25 @@ def test_ll2_classes() -> None:
     }
 
 
+# D34 (decision 147; 9.3.1 (2)) replaced the provisional WP4 mapping: the
+# valid examples carry the required keys and fixed values of 9.3.1.
+UUID_B = "e3df2ecd-c239-472f-95e4-2b89b4f75801"
+
+
 @pytest.mark.parametrize("request_type, parameters", [
-    ("launch_window_list", {"mode": "list", "limit": "100",
+    ("launch_window_list", {"mode": "detailed", "limit": "100",
                             "net__gte": "2026-01-01T00:00:00Z",
                             "net__lte": "2026-02-01T00:00:00Z",
                             "include_suborbital": "true"}),
-    ("launch_count", {"mode": "list", "limit": "1",
+    ("launch_count", {"mode": "list", "limit": "1", "net__gte": "2026-01-01T00:00:00Z",
+                      "include_suborbital": "false",
                       "last_updated__gte": "2026-01-01T00:00:00Z"}),
-    ("launch_next_page", {"mode": "list", "limit": "100", "offset": "200"}),
-    ("launch_id_lookup", {"mode": "detailed", "limit": "50", "ids": [UUID_A]}),
-    ("launch_scope_check", {"mode": "list", "ids": [UUID_A] * 50,
+    ("launch_next_page", {"mode": "detailed", "limit": "100", "offset": "200",
+                          "net__gte": "2026-01-01T00:00:00Z",
+                          "include_suborbital": "false"}),
+    ("launch_id_lookup", {"mode": "detailed", "limit": "1", "ids": [UUID_A]}),
+    ("launch_scope_check", {"mode": "list", "limit": "2", "ids": [UUID_A, UUID_B],
+                            "net__gte": "2026-01-01T00:00:00Z",
                             "include_suborbital": "false"}),
     ("launch_detail", {"launch_id": UUID_A, "mode": "detailed"}),
     ("throttle_status", {}),

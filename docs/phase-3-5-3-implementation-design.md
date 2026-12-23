@@ -1,10 +1,23 @@
 # Phase 3.5.3: implementation design and technical build plan
 
-Status: **implementation design. WP1–WP4 (WP4 including D31)
-implemented and formally accepted by the owner (status update D32
-below); the WP5 design is approved and documented as decision group
-D32 (decisions 122–129; section 7, design document 17.27); the WP5
-implementation is not started and not accepted; WP6–WP8 not started.**
+Status: **implementation design. WP1–WP5 implemented, tested and
+formally accepted by the owner (WP4 including D31; WP5 per D32,
+decisions 122–129; status update D33 below). D33 (decisions 130–140;
+design document 17.28) and D34 (decisions 141–150; design document
+17.29) are decided and formally approved. WP6a is implemented and
+tested (WP6a.3 accepted); its formal final acceptance is pending (the
+completion round after the final code audit awaits the owner's
+acceptance); WP6a is not operational before WP6b (decision 139). WP6b,
+WP7 and WP8 are not started. O-41 (transaction-budget technique) and
+the other WP6b points stay conditional proposals. See the WP6a status
+update below.**
+*Earlier status line (D34, kept as history):* D34 decided by the owner,
+its formal approval as recorded pending; WP6a and WP6b not started; WP7
+and WP8 not started.
+*Earlier status line (D32, kept as history):* WP1–WP4 (WP4 including
+D31) implemented and formally accepted by the owner; the WP5 design
+approved and documented as decision group D32; the WP5 implementation
+not started and not accepted; WP6–WP8 not started.
 *Earlier status line (kept as history):* WP1–WP3 implemented and accepted
 (according to the owner, D28 status update); WP4 including D31 implemented and tested
 in the working tree (not committed; formal acceptance by the owner pending); WP5–WP8 not started. *Original status, kept as
@@ -138,6 +151,114 @@ importer integration, the heartbeat hooks in importers, O-40, the
 transaction budget `W` and the WP6 classification of register errors.
 D29 (112–116), D30 (117–120) and D31 (121, 121a, 121b) are unchanged.
 
+*Status update (2026-12-23, D33: WP5 accepted, WP6 design decisions).*
+The owner has formally accepted WP5: it is implemented, tested and
+accepted (decision 130). The sentences "the WP5 implementation is not
+started and not accepted" in the D32 status update above and in design
+document 17.27 describe the state when they were written and are kept
+as history; the test report of WP5 is not part of this document. With
+the acceptance of WP5 the precondition of decision 108 for a production
+caller of the `RequestRegister` gate is met; decision 108 itself is
+unchanged, and WP6a remains the first work package that may add such a
+caller. After a read-only WP6 design audit and a decision note the owner
+approved decision group **D33** (decisions 130–140, design document
+17.28): the completion guard with invariant A on the database level and
+invariant B in-process (131), its lock order and the explicit exception
+to "importer transactions never take L-scope" (132), the outcome
+`internal_error` with `open_requests_at_completion` (133), the lock
+timeout `L` for the completion guard as an extension of decision 97 and
+an explicit exception to decision 101 (134), the handling of a
+completion lock timeout without a retry and without a run-only failure
+transaction (135), N3 (136), N4 (137), the transaction hygiene before
+every HTTP attempt (138), no operational use of WP6a before WP6b with a
+fail-closed start-up refusal (139) and `transaction_timeout` outside the
+WP6 design (140). They are worked out in the new section 6.12 and in
+sections 1, 6.1–6.3, 6.11.2, 9.2 and 13–16. **Not approved, proposals
+for the owner:** the final LL2 allowlist and UUID rules (O-45, 9.3.1)
+and the conditional WP6b design (O-41 transaction budget with S2b and
+S2c, values, ingestion engine, error classification, O-40, O-39,
+O-32i, O-32c; 6.11.8). New open point O-46 (the existing run-only
+failure path, 6.12.6). **WP6a and WP6b are not started**; each needs
+separate, explicit permission (state of D33, kept as history; see the
+WP6a status update below). D29–D32 are unchanged.
+
+*Status update (2026-12-23, D34: remaining WP6a decisions).* After the
+final read-only WP6 audit the owner decided decision group **D34**
+(decisions 141–150, design document 17.29): the terminal transition
+guard for completion and for the ordinary failure of the LL2 importer,
+including L7, with an architecture test and a limited `pending → failed`
+exception (141, closes O-46); the failure-transition lock timeout `L`
+and its `55P03` handling without a run-only fallback, with the original
+error kept as the primary error (142, extends 134 and updates N4); the
+precise wording of invariant A (143, refines 131); the `FinishOutcome`
+result of the finish methods (144, works out 136; a migration-free WP4
+change within WP6a); `HookResult` refusing `interrupted` (145, extends
+129); controls A and B of the transaction hygiene with
+`transport_error`/`possibly_delivered = false` after a failed control B
+(146, works out 138); and the LL2 request policy (147–150, closes O-45):
+the closed allowlist of the seven types and one central builder, the
+kept UUID normalisation (the earlier proposal to refuse uppercase UUIDs
+is withdrawn), `limit` ≤ 100, `offset` 0–20,000 with a paging start-up
+check, and a fail-closed next-page `limit` whose LL2 contract stays an
+external verification requirement. They are worked out in 6.12 and
+9.3.1 and in sections 1, 1.1, 5.4.1, 6.1–6.3, 6.11.2, 6.11.3, 6.11.8 and
+13–16. **D34 is recorded as decided by the owner; WP6a may be
+implemented only after the owner's formal approval of D34 and separate,
+explicit permission; WP6a may not be used operationally before WP6b
+(decision 139).** The WP6b conditions of 6.11.8 are unchanged, except
+that the scope of the proposed importer lock timeout (O-40) no longer
+includes the failure path. D29–D33 are unchanged except for the
+extensions and refinements named. (State when D34 was recorded, kept as
+history; see the WP6a status update below.)
+
+*Status update (2026-12-23, WP6a implementation; no decision).* D34
+(decisions 141–150) is **formally approved** by the owner. WP6a was then
+implemented under the owner's separate, explicit permission. Four stages
+are kept apart:
+
+1. **Implementation complete.** WP6a.1: the LL2 request policy with the
+   closed allowlist of the seven types, the central builder
+   (`launch_library_2/request_builder.py`), the paging start-up check of
+   decision 149, `FinishOutcome` (decision 144), the `HookResult`
+   refusal of `interrupted` (decision 145) and the sealing of client and
+   register. WP6a.2: the terminal transition guard
+   (`requests/run_termination.py`) for completion and the ordinary
+   failure (decisions 131–135, 141, 142), transaction controls A and B
+   and the committed heartbeat before every HTTP attempt (decision 146),
+   and the fail-closed start-up refusal of decision 139. After the final
+   read-only code audit (result: go with points of attention, no blocker,
+   no high finding) a completion round addressed findings F-01 to F-08:
+   this status, tests for the `not_executed` and `uncertain` outcomes of
+   the failure transition, a sharper lock-timeout test (exactly one
+   attempt), the re-check of `interrupted` when the gate processes a hook
+   result and before it writes a refusal (`RequestPolicyInvariantError`,
+   `internal_error`, register stays usable), best-effort report counts
+   that never mask the original error, and two small clean-ups.
+2. **Tests passed.** WP6a.3 (accepted by the owner): the full backend
+   suite on the isolated PostgreSQL 16 test database passed with 3056
+   passed, 0 failed, 0 errors, 0 skipped; without a database 1916 passed
+   and the 1140 PostgreSQL tests were skipped by convention; the critical
+   concurrency tests were repeated with 690 passing executions (500 +
+   190) and no deadlock. The results of the completion round are in the
+   change history (section 16).
+3. **Formal final acceptance: pending.** WP6a is not formally closed
+   until the owner accepts the completion round.
+4. **Operational release: not given.** WP6a is **not operational**.
+   Decision 139 is unchanged: every `ll2-import` command that starts or
+   resumes a run is refused fail-closed until the WP6b conditions and
+   start-up checks are met. **WP6b is not started.**
+
+*Open external verification points* (not verified, not decided here):
+(a) the LL2 next-page `limit` contract (decision 150; implemented
+fail-closed); (b) `PROVEN_NOT_SENT` is empty until LL2-13 proves by test
+evidence that an `httpx` exception type occurs before any byte was sent,
+so every transport error before headers counts as possibly delivered;
+(c) that every stored LL2 launch `external_id` is a canonical UUID
+(inferred from `str(UUID)` in the parser, decision 148; a non-canonical
+stored id would stop a reconciliation fail-closed with `internal_error`
+before any HTTP; a read-only check by the operator is advised). This
+update changes no decision; D1–D34 stand as recorded.
+
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
 (below "the design document"; section numbers such as "§7.1" and
 decision numbers such as "D16" or "decision 59" refer to it). Where
@@ -172,7 +293,7 @@ SATCAT import. In build order:
 | WP3 | Source registration | `create_data_source(..., account_scope_key=...)`, LL2 scope assignment, test fixtures with scopes (section 4.6) | WP2 |
 | WP4 | Request register | planning, gate, finalisation, pure decision function, the generic `RequestPolicy` contract with `LL2RequestPolicy`, the scope-wide `ScopeRequestPolicy`, the shared stale-run predicate used by the gate only, the request-governance lock timeout (D28, decisions 97, 107–111; section 5), the policy hook contract and the order of the hard refusals, zero-row handling, the error classes and the safe stop, the `ScopeRequestPolicy` registry (D29, decisions 112–116; sections 5.1.1, 5.1.2, 5.2.1), the error hierarchy and the redaction fallback (D30, decisions 117–120; 5.1.2) | WP2 (with the scope fixtures of WP3) |
 | WP5 | Recovery | `fail-stale` with scope → run order and request recovery, backstop (section 7); per D32 (decisions 122–129, 2026-12-22): one shared stale query builder for the candidate query and `find_stale_import_runs` (no `coalesce`), the stale re-check in SQL with `stale_run_predicate`, error handling and exit codes 0/4/1, the lock timeout per account scope (also for the backstop), reporting, fixed recovery summaries, the missing-link integrity finding, and the limited register hardening that reserves `interrupted` for recovery (decision 129; part of WP5, no separate work package). One work package with three internal parts: record the design (D32), implement, validate (1.1, 12.3, 12.6); no production caller of the gate (decision 108) | WP4 |
-| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9) | WP4, WP5 |
+| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9). Per D33 (decisions 130–140, 2026-12-23) one implementation track in two parts: **WP6a** (register and gate around every attempt, the terminal transition guard for completion and failure, transaction controls A and B, `FinishOutcome`, the `HookResult` refusal of `interrupted`, N3/N4, the LL2 request policy with one builder and the paging start-up check; D33, D34; 6.12, 9.3.1) and **WP6b** (transaction budget, importer lock timeout, HTTP watchdog and timeouts, start-up checks; 6.11.8). WP6a is not used operationally before WP6b is implemented and validated (decision 139). Both not started | WP4, WP5 (accepted, decision 130) |
 | WP7 | Authentication | `external_api_auth_events`, block derivation, the content of the `extra_refusal` hook for Space-Track (authentication block, one login per run), `spacetrack-auth-unblock` with the request-governance lock timeout (decision 97) (section 8) | WP4 |
 | WP8 | Space-Track client and SATCAT | client, the concrete `SpaceTrackRequestPolicy` (classes, schedule, class slots) and the `ScopeRequestPolicy` of the `spacetrack` scope (account windows), parser, validation, full/control/delta import, outcomes and rejected rows (section 10) | WP4, **WP5** (decision 108: no production caller of the gate before WP5 is accepted), WP6, WP7 — see the note below the table |
 | WP9 | Tests and documentation | matrix of section 12; update of `docs/data-model.md` and the LL2 design | all |
@@ -197,6 +318,13 @@ does not exist yet. WP6 already depends on WP5. The Space-Track importer
 of WP8 is also a production caller of the gate, so **WP8 depends on WP5**
 as well (a consequence of decision 108, recorded 2026-12-22 with D29; no
 new decision).
+
+*Status (2026-12-23, D33, decision 130).* WP5 is implemented, tested and
+formally accepted by the owner, so the precondition of decision 108 is
+met: the acceptance of WP5 is what makes a production caller of the gate
+admissible at all. Decision 108 is unchanged. No production caller
+exists yet; WP6a is the first work package that adds one, and it may
+not be used operationally before WP6b (decision 139).
 
 **WP8 and the generic parts of WP6** [Existing placement; choice open,
 O-42]. The transaction-budget mechanism (6.11.3), the HTTP deadline and
@@ -292,9 +420,11 @@ package that introduces what they need):
 | PG-L3, PG-L3n, PG-L4, PG-L4n, PG-L5 … PG-L9 (PG-L9r optional), PG-U1 … PG-U8, PG-R12, PG-R13, PG-R14, RG-1 … RG-15, D-1 … D-12 | the register, the generic gate and the pure decision function (PG-R12 … PG-R14, RG-1 … RG-15 and D-1 … D-12 need no Space-Track policy; they use a test policy where a hook or window is needed; D28, decision 109; D29, decisions 112–116; sections 6.6, 12.2, 12.2.1, 12.2.2) | WP4 |
 | RT-1 … RT-12, PG-L16, PG-L16r, PG-L16t, PG-L17, PG-L18, PG-L19 | retry validation R1–R6 in `plan`, the lock on the previous request row and the mapping of a retry unique violation (D31, decisions 121, 121a, 121b; sections 5.4.1, 6.6, 12.2.3); implemented with the owner's explicit permission, tests written and passed (status update WP4 and D31, section 1) | WP4 (follow-up to the implemented WP4) |
 | PG-K2, PG-K3, PG-K4, PG-L10, PG-L11, PG-L12 | the missing-heartbeat predicate shared by the gate and the restructured `fail-stale`, and request recovery (PG-K2/PG-K3 compare the gate with `fail-stale` and are meaningful only once `fail-stale` uses the shared predicate; D28, decision 108) | WP5 |
-| PG-K8, PG-K9, PG-L20, PG-L21a, PG-L21b, PG-L21c, PG-G13, PG-C1 … PG-C5, FS-1, CLI-4, CLI-5, CLI-6a, CLI-6b, CLI-7, RG-16 (all mandatory); PG-C6 (optional) | the restructured `fail-stale` and backstop of D32 (decisions 122–129): heartbeat races, lock compatibility with `plan`, serialisation with the gate, the lock timeout per scope, crash recovery and backstop, the shared stale query builder of `find_stale_import_runs`, reporting and exit codes, the missing-link finding, and the reserved category `interrupted` in the register (sections 6.6, 6.11.7, 7, 12.3, 12.6); **planned, none written or run** | WP5 |
+| PG-K8, PG-K9, PG-L20, PG-L21a, PG-L21b, PG-L21c, PG-G13, PG-C1 … PG-C5, FS-1, CLI-4, CLI-5, CLI-6a, CLI-6b, CLI-7, RG-16 (all mandatory); PG-C6 (optional) | the restructured `fail-stale` and backstop of D32 (decisions 122–129): heartbeat races, lock compatibility with `plan`, serialisation with the gate, the lock timeout per scope, crash recovery and backstop, the shared stale query builder of `find_stale_import_runs`, reporting and exit codes, the missing-link finding, and the reserved category `interrupted` in the register (sections 6.6, 6.11.7, 7, 12.3, 12.6); **planned, none written or run** (state of D32; *status D33, 2026-12-23:* WP5 implemented, tested and formally accepted, decision 130; its test report is not part of this document) | WP5 |
 | PG-H1 … PG-H6, PG-H9 … PG-H11, LL2-I3 | the LL2 hooks, the restructured lookup batch, the gate and request recovery | WP6 |
 | PG-H14, PG-H15, U-G1 | the start-up checks | WP6 |
+| CG-1 … CG-9, TT-1 … TT-9, N3-1 … N3-6, HK-1, HY-1 … HY-8, N4-1, SU-1, AL-1 … AL-13 | the terminal transition guard (completion and failure, architecture test), sealing, `FinishOutcome`, the hook refusal of `interrupted`, transaction controls A and B, N4, the start-up refusal and the LL2 request policy (D33, decisions 131–139; D34, decisions 141–150; 6.12.12, 9.3.1) | WP6a |
+| BG-1 … BG-12, I-1 | the transaction budget, if the conditional proposal of 6.11.8 is approved | WP6b |
 | PG-G1a, PG-G2, PG-G3a, PG-G4a, PG-G12 | the request-governance lock timeout in the register: register behaviour, exceptions, request status, error mapping (D28, decision 97; split 2026-12-22, 6.11.7) | WP4 |
 | PG-G1b, PG-G4b | backstop and recovery of the rows left by a lock timeout | WP5 |
 | IC-1 … IC-4 | the importer's run classification of the register errors (D30, decisions 117–119; 12.2.2) | WP6 |
@@ -2149,6 +2279,12 @@ the insert. `plan` never takes L-scope, L-source or L-run.
   and then L-req on rows that are `planned` or `sending`. L-prev is
   taken only on a final row (step 3), which none of them locks, so they
   never wait for `plan`, and `plan` never waits for L-scope.
+* The terminal transition guard of WP6a (completion: Approved, D33,
+  decisions 131, 132; failure: Decided, D34, decision 141; 6.12) takes
+  L-scope, then L-run in `FOR NO KEY UPDATE` (compatible
+  with the KS-run of a planning insert), and reads request rows without
+  a lock. It never waits for `plan`, and `plan` never waits for it;
+  `plan` is unchanged (decision 131).
 * Two retries of the same attempt take the same first lock (L-prev) and
   queue on it; two retries of different attempts share no conflicting
   lock.
@@ -2204,9 +2340,9 @@ recovery (WP5). D31 changes no HTTP code.
 
 | Lock | Mode | Taken by | Held |
 | --- | --- | --- | --- |
-| L-scope | row lock on the scope row, `FOR UPDATE` [Approved] | gate, finalisation (Proposal), recovery, unblock | one short register transaction |
+| L-scope | row lock on the scope row, `FOR UPDATE` [Approved] | gate, finalisation (Proposal), recovery, unblock; the WP6 terminal transition guard: completion [Approved, D33, decisions 131, 132] and failure [Decided, D34, decision 141]; 6.12 | one short register transaction; for the terminal transition guard one short transaction in the importer's session |
 | L-source | row lock on the source row, `FOR UPDATE` [Existing] | LL2 importer `_lock_source` (run creation/retry); Space-Track importer the same way [Proposal] | run-creation transaction only |
-| L-run | row lock on the run row, `FOR NO KEY UPDATE` [Approved, decision 59] | `_lock_import_run` (importer data transactions, heartbeat, completion, failure); `fail-stale` with `SKIP LOCKED` [Approved, decision 70] | until the importer commits (can span HTTP calls, `_lookup_batch`) |
+| L-run | row lock on the run row, `FOR NO KEY UPDATE` [Approved, decision 59] | `_lock_import_run` (importer data transactions, heartbeat, completion, failure; from WP6a the completion and the failure of a `running` run go through the terminal transition guard, which takes L-run **after** L-scope, D33 decision 132, D34 decision 141); `fail-stale` with `SKIP LOCKED` [Approved, decision 70] | until the importer commits (can span HTTP calls, `_lookup_batch`) |
 | KS-run | `FOR KEY SHARE` on the run row | FK checks of request, outcome, rejected-row and auth-event inserts | the inserting transaction |
 | KS-link | `FOR KEY SHARE` on the link row | FK check of request inserts | the inserting transaction |
 | KS-scope | `FOR KEY SHARE` on the scope row | FK check of link inserts (source registration) | registration transaction |
@@ -2249,11 +2385,27 @@ ImportRun** [Approved, decision 61]. Applied:
 * Run creation (LL2, Space-Track): L-source, inserts into `import_runs`;
   no scope lock.
 * Importer data transactions: L-run, inserts of payloads, observations,
-  rejected rows (KS-run, KS-req), outcome (KS-req); never L-scope.
+  rejected rows (KS-run, KS-req), outcome (KS-req); never L-scope. The
+  only exception is the terminal transition guard below [Approved, D33,
+  decision 132; Decided, D34, decision 141].
   [Existing, added 2026-12-22] The record, payload and observation
   inserts also take KS-source, KS-record and KS-payload, so the order of
   a storage transaction is run → source (KS) → record → payload, the
   reverse of run creation on the pair run/source (10.8.12.1).
+* Terminal transition guard (WP6a): completion [Approved, D33,
+  decisions 131–135] and failure of a `running` run [Decided, D34,
+  decisions 141, 142]; 6.12.3: in the importer's session, in one
+  transaction that holds nothing before it starts: the transaction-local lock timeout `L` (decision 134), then
+  L-scope (`FOR UPDATE`), then L-run (`FOR NO KEY UPDATE`, through
+  `_lock_import_run`, a real wait bounded by `L`), then unlocked reads of
+  the run's request rows (completion only), then the run's status
+  transition (`completed`/`completed_with_warnings`; `failed` with
+  `internal_error` for open requests at completion; `failed` with the
+  classified original category for a failure); no request row is
+  written and no L-req is taken. This is the order scope → ImportRun of decision 61,
+  the same order as stale-run recovery (decision 122); the order of
+  recovery, the backstop, the gate, finalisation and unblock is not
+  changed.
 * Planning: only KS-run, KS-link, KS-req (inserts); no explicit lock
   for a first attempt. A retry first takes L-prev on the final previous
   row, then the same KS locks from its insert [Approved, D31, decision
@@ -2275,11 +2427,23 @@ transaction needs both, it must take L-scope first [Approved order].
 3. **Planning never waits for the gate.** Planning references the scope
    only through the link row (KS-link); links are never locked for
    update. Without that design choice every planning insert would wait
-   for the scope's `FOR UPDATE`.
+   for the scope's `FOR UPDATE`. D33 keeps this choice: the completion
+   guard does not make `plan` wait (decision 131; the consequence, a
+   late `planned` row that the database does not prevent, is accepted
+   there).
 4. **The importer never waits for register transactions.** It never
    takes L-scope; its FK checks on request rows (outcome, rejected
    rows) take KS-req, compatible with L-req (`FOR NO KEY UPDATE`)
    because register updates never change key columns (section 3.4).
+   *Exception [Approved, D33, decisions 132, 134; Decided, D34,
+   decisions 141, 142; 6.12]:* the terminal transition guard of WP6a
+   (completion and failure of a `running` run) takes L-scope and can therefore wait for a
+   register, recovery, backstop or unblock transaction of the same
+   scope. That wait is deliberate (it is what makes invariant A hold),
+   happens at most once per run, holds nothing before it (the guard is
+   the first statement of a new transaction, 6.12.3) and is bounded by
+   `L`.
+   No other importer transaction takes L-scope.
 5. **Register transactions wait only for each other at L-scope.** They
    are short (no HTTP inside), so waits are bounded.
 6. **Recovery vs importer.** Recovery requests L-run with `SKIP
@@ -2294,6 +2458,22 @@ transaction needs both, it must take L-scope first [Approved order].
    never request L-scope), and L-run, which they request only with
    `SKIP LOCKED` (never a wait). Transactions without L-scope never
    request it. Hence no cycle can form.
+   *Terminal transition guard [Approved, D33, decision 132; Decided,
+   D34, decision 141; argument to be proven, CG-5, CG-6, TT-4, TT-6 in
+   6.12.12]:* the guard is the one L-scope holder
+   that requests L-run **with** a wait. A cycle would need a holder of
+   L-run that waits for the guard's L-scope. The holders of L-run are:
+   recovery, which takes L-scope first and therefore cannot hold L-run
+   of a run in this scope while the guard holds L-scope; the importer's
+   own heartbeat and data transactions, which run in the same session as
+   the guard and have committed or been rolled back before it starts
+   (6.12.3, decision 138);
+   and no other writer, because a run has one importer process. None of
+   these requests L-scope while holding L-run. The importer's register
+   session holds no open transaction once the client and register are
+   sealed (decision 131), so no in-process wait between the two sessions
+   can arise either; such a wait would not be detected by PostgreSQL as
+   a deadlock, and would only end through `L`.
 8. **Several scopes.** A transaction holds at most one scope lock;
    recovery handles one run (one scope) per transaction (section 7).
    Two `fail-stale` workers therefore cannot lock scopes in opposite
@@ -3154,7 +3334,9 @@ being delivered after the row was finalised).
 **Value** [Approved, D28, decision 102]: `D_h` = **190 s, including the
 watchdog**. Whether the watchdog stops at the response headers (this
 subsection, HT-3) or bounds the total runtime of the HTTP call (the
-wording of decisions 102 and 106) is open (O-32i). The configuration
+wording of decisions 102 and 106) is open (O-32i; *proposal 2026-12-23,
+not approved:* for LL2 the whole call including the body, 6.11.8 (8)).
+The configuration
 name (`LL2_HEADER_DEADLINE_SECONDS` below) and a separate value for
 Space-Track are not decided. *Historical proposal (superseded as to the
 value):* by default `D_h` = pool + connect + write + read
@@ -3179,17 +3361,21 @@ refuses `D_h ≤ 0` and every value for which the margin rule fails.
 | run outcome | as for a transport error today: after the last attempt `LL2NetworkError` → run `failed`, `network` |
 | `unknown`? | only if the client cannot classify the exception (decision 71); a watchdog expiry it caused itself is classified, so it is not `unknown` |
 
-#### 6.11.2 Bounded wait for the account-scope lock [Approved, D28 decisions 97 and 101; effect on the run Proposal]
+#### 6.11.2 Bounded wait for the account-scope lock [Approved, D28 decisions 97 and 101; completion guard Approved, D33 decisions 134, 135; failure transition Decided, D34 decision 142; effect on the run otherwise Proposal]
 
 **Who takes L-scope** [from 6.1, 6.2]: the gate (and the refusing gate
 that writes `not_sent`), `mark_not_sent`, every finalisation
 (`finish_completed`, `finish_transport_error`, `finish_unknown`, with
 the auth events for Space-Track), stale-run recovery, the backstop, and
-the unblock. Lock order unchanged: account scope → source (not needed
-by register transactions) → ImportRun; unblock: scope → user row.
+the unblock; from WP6a also the terminal transition guard in the
+importer's session: completion [Approved, D33, decisions 132, 134] and
+failure [Decided, D34, decisions 141, 142]; 6.12. Lock order unchanged:
+account scope → source (not needed by register transactions) →
+ImportRun; unblock: scope → user row; terminal transition guard: scope → run.
 
 **Who can hold it, and for how long**: only these short register,
-recovery and unblock transactions (no HTTP inside any of them); in
+recovery, unblock and (from WP6a) terminal-transition-guard transactions (no
+HTTP inside any of them); in
 addition, a source-registration transaction holds `FOR KEY SHARE` on
 the scope row (FK check of the link insert), which conflicts with the
 gate's `FOR UPDATE` until that transaction commits; and the downgrade
@@ -3204,6 +3390,11 @@ transaction-local lock timeout `L` from
 `SELECT set_config('lock_timeout', :lock_timeout_ms, true)` (5.1; `SET
 LOCAL lock_timeout = :param` is not usable, because PostgreSQL accepts
 no bind parameter in `SET` and psycopg 3 binds on the server).
+*Extension [Approved, D33, decision 134; Decided, D34, decision 142]:*
+the completion-guard transaction (decision 134) and the failure
+transition (decision 142) of WP6a (6.12) are added to this list. It starts with the
+same transaction-local `L`, which then bounds each of its lock
+acquisitions (L-scope and L-run).
 `L` limits **each lock acquisition**; it is **not** a deadline for the
 whole transaction (that is the transaction budget `W` of 6.11.3, WP6). PostgreSQL applies
 `lock_timeout` **per lock acquisition attempt**, separately for each
@@ -3247,6 +3438,8 @@ decided in WP6, the entries below are the proposal]:
 | finalisation | rollback; the row stays `sending` (counts conservatively); the client raises the register error after the HTTP result is known (9.4, unchanged); the backstop later makes it `unknown` | the attempt was already sent; no further attempt |
 | stale-run recovery / backstop | rollback of that run's or scope's transaction; the command continues with the next candidate and reports the skipped one; the next `fail-stale` run retries. *Refined by D32 (decisions 123, 124; Approved):* the scope enters the invocation's `timed_out_scopes`; the remaining stale-run candidates of that scope **and** the backstop of that scope are skipped for the rest of the invocation (no second wait of `L` on the same scope) and reported; other scopes are processed; the command ends with exit code 4 unless exit code 1 applies; nothing was written for the skipped work, so the next invocation selects it again | no |
 | unblock | refuse with a clear message; nothing written (8.3) | no |
+| completion guard (WP6a) [Approved, D33, decision 135; 6.12.5] | the whole completion transaction is rolled back; nothing written; **no** retry and **no** second, run-only transaction that fails the run; the run stays `running` for the time being; the CLI reports a completion lock timeout and that the run status is not yet final, exit code 1; `ingestion fail-stale` recovers the run later in the order scope → run once it is stale | no: the client and register were sealed before the guard (decision 131) |
+| failure transition (WP6a) [Decided, D34, decision 142; 6.12.5] | full rollback; nothing written; **no** run-only fallback transaction and no second attempt; the run stays `running`; the original error stays primary in report, log and exit code; the report states separately that the terminal transition was not completed; exit status non-zero; `ingestion fail-stale` recovers the run later in the order scope → run | no: the client is no longer used on the failure path |
 
 A lock timeout never leads to a retry of the HTTP request and never to
 an HTTP request without a committed gate. Retrying the **gate
@@ -3258,7 +3451,9 @@ such a retry (decision 98, 5.2.1).
 **Value** [Approved, D28, decision 97]: one setting
 `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default **10 s**,
 configurable, for all register, gate, recovery, backstop and unblock
-transactions (section 8.3 uses it as well).
+transactions (section 8.3 uses it as well), and from WP6a for the
+completion-guard transaction (D33, decision 134) and the failure
+transition (D34, decision 142).
 
 **Unit and validation** [correction 2026-12-22; parser Existing]: the
 unit is **seconds**, a **strictly positive integer**. It is read like
@@ -3282,6 +3477,17 @@ is **not** derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`. Its
 name and value are **open** (O-40); no default is assumed. The summary
 `import_run_lock_timeout` (`database_error`) for such a timeout stays a
 proposal (WP6). Q9 (run creation, L-source) is not covered by D28.
+*Exception [Approved, D33, decision 134; extended by D34, decision
+142]:* from WP6a the completion and the failure of a `running` run are
+done by the terminal transition guard (6.12.3), which takes L-scope
+before L-run. Those transactions use `L` (decision 97, extended),
+**not** the importer lock timeout: they are the only importer
+transactions that hold the account-scope lock, so they are bounded like
+every other holder of that lock. Decision 101 and O-40 keep applying to
+all other importer transactions (heartbeat, data, and, if the owner
+approves the proposal of 6.11.8, run creation). *History:* the D33
+version of this paragraph listed the failure path of 6.11.3 L7 under
+O-40; D34 (decision 142) moved it to `L`.
 
 #### 6.11.3 Database phases: inventory, heartbeats and bounds [Proposal; `W` Approved, D28 decision 103; budget mechanism in WP6 (decision 107), technique open (O-41); O-32g open]
 
@@ -3296,8 +3502,8 @@ Phases between two committed heartbeats. "HB" is `commit_heartbeat`
 | L3 | window splits, counts, completeness and recount checks | none | HB before every attempt (exists) | — | — | — | HTTP only |
 | L4 | lookup batch phase A (HTTP), B (data, commit), C (HTTP) (decision 80) | phase B only | HB before every attempt in A and C; **new** HB before phase B | phase B | phase C failure leaves phase B committed (decision 80, unchanged) | ≤ 50 ids | budget for B |
 | L5 | reconciliation reads: `current_launch_summaries` (twice) and the payload-flight scan | none | **new** HB before each read query (reads assign no transaction id, so the sentinel allows it) | — | — | grows with the source's records | budget per query |
-| L6 | completion `_complete`: run lock, `complete_import_run`, commit | run final | **new** HB before it | run final | rollback; failure path (L7) | 1 run | budget |
-| L7 | failure path: rollback, `fail_import_run`, commit | run final | none needed (a new transaction) | run `failed` | if this fails too, the run stays `running` and `fail-stale` fails it later (`interrupted`), as today | 1 run | budget |
+| L6 | completion `_complete`: run lock, `complete_import_run`, commit; from WP6a the completion guard (scope lock, run lock, open-request check, transition; D33, 6.12) | run final | **new** HB before it | run final | rollback; failure path (L7); after a completion lock timeout **no** failure path (decision 135) | 1 run | budget; lock waits `L` |
+| L7 | failure path: rollback, `fail_import_run`, commit; from WP6a the failure transition of the terminal transition guard (scope lock, run lock, status check, `failed` with the original category; D34, decisions 141, 142; 6.12.3) | run final | none needed (a new transaction) | run `failed` | if this fails too (including a `55P03` of the guard), the run stays `running` and `fail-stale` fails it later (`interrupted`); the original error stays primary (decisions 137, 142) | 1 run | budget; lock waits `L` |
 | L8 | rate-limit waits (`on_wait`), backoff | heartbeat | every chunk (exists); backoff ends at the next `before_attempt` | heartbeat | — | chunk 60 s; backoff < 3 s | constant |
 | S1 | SATCAT run creation and start | run | as L1 | run | — | 1 run | budget |
 | S2 | `login`, `whoami`, `logout`: register finalisations with auth events | request rows, auth events (register session) | HB before every attempt (exists) | rows, events | auth failure ends the run (section 8) | — | budget, L |
@@ -3375,6 +3581,14 @@ is option 1 as described is not separately decided (O-41, before WP6).
 The new failure cause (`transaction_budget_exceeded`) is accepted with
 the budget.
 
+*Status after D33 (2026-12-23).* O-41 is still open. A conditional
+proposal (S2b: statement and commit listener with a server-side rest;
+S2c: `idle_in_transaction_session_timeout`; a separate lazy ingestion
+engine; `W_stmt` = 140 s and `I_idle` = 10 s within `W` = 150 s) is
+worked out in 6.11.8; it is not approved and depends on the checks
+listed there. Its precondition, the transaction hygiene before every
+HTTP attempt, is approved (D33, decision 138; 6.12.9).
+
 **SATCAT batch size** [To decide, O-32g = O-19; no value approved or
 proposed]: no value exists in the repository or in an approved
 decision. The earlier figures (1,000 rows per commit, 100 rows per
@@ -3435,7 +3649,10 @@ above; no new decision]. `D_h` = 190 s, `W` = 150 s, `I` = 60 s,
 `W` = 150 s satisfies the margin rule in both readings (12.5 s below the
 162.5 s of the owner's derivation). The other segments with `r` = 30 s:
 G1 = 793 s, G2 = 670 s, G3 = 240 s, G5 = G7 = 300 s, G6 = G8 (with
-`P = 0`) = 210 s. Which reading the start-up check uses follows from
+`P = 0`) = 210 s. *Proposal 2026-12-23 (not approved):* with O-39 (`r` = 30 s) and O-32i
+(LL2 watchdog over the whole call) `B_bounded` becomes 793 s (G1);
+computation and the effect of ε in 6.11.8 (10).
+Which reading the start-up check uses follows from
 its rule 3 ("the client's actual timeout object"), that is the read
 timeout actually configured (O-39); this table does not decide that.
 The allowance for `P` is small; decision 106 accepts the residual risk
@@ -3496,6 +3713,12 @@ importer refuses to start. If O-32f were decided as "no hard bound"
 (6.11.6), rule 1 would refuse permanently, so that alternative would
 require an explicit change of decision 93; it is not a silent way out.
 WP1 needs no `W` (section 1.1).
+
+*Addition (D33, 2026-12-23).* Decision 93 stays leading. Until the WP6b
+mechanisms exist and pass this check, the `ll2-import` commands that
+start or resume a run refuse to start, fail closed (decision 139,
+6.12.10). The proposed additions to rules 1–3 for the budget split,
+`I_idle` and the importer lock timeout are in 6.11.8 (10).
 
 #### 6.11.6 Decision points arising from O-32
 
@@ -3573,6 +3796,715 @@ valued (O-40). The "chosen defaults" of U-G1 are now `L` = 10 s,
 `D_h` = 190 s and `W` = 150 s (decisions 97, 102, 103).
 *Addition (D32, 2026-12-22):* PG-G13 in WP5 (own lock timeout of
 recovery and backstop, decisions 123, 124); planned, not written or run.
+
+#### 6.11.8 WP6b: conditional design of the transaction budget and the remaining WP6b points [Proposal, 2026-12-23; **not approved**; O-41, O-40, O-39, O-32i, O-32c]
+
+**Status.** Everything in this subsection is a proposal for the owner,
+except where a decision is named. Approved and unchanged: `W` = 150 s
+(decision 103), the budget mechanism in WP6 (decision 107), the margin
+rule and start-up refusal (decision 93), and from D33: transaction
+hygiene (decision 138), no operational use of WP6a before WP6b
+(decision 139) and `transaction_timeout` outside the WP6 design
+(decision 140). O-41 stays **open**; the design below is **conditional**:
+it is only to be approved together with the technical checks of (2), and
+if one of them fails the design goes back to the owner.
+
+**(1) Technique (O-41): S2b plus S2c** [Proposal].
+
+*Facts behind it* (read-only inspection of the installed SQLAlchemy
+2.1.10 and psycopg 3.3.10, 2026-12-23; nothing run):
+
+* `ConnectionEvents.before_cursor_execute` is dispatched inside the
+  `try` of `Connection._exec_single_context`; a DBAPI error raised in a
+  listener is therefore wrapped by SQLAlchemy as a `DBAPIError` with
+  `orig.sqlstate`.
+* `COMMIT` does **not** pass through `before_cursor_execute`:
+  `Connection._commit_impl` dispatches the `commit` event before and
+  outside its `try`, then calls `dialect.do_commit`, which calls the
+  psycopg connection's `commit()`, which sends `COMMIT` as its own
+  command. A budget listener on statements alone therefore does not
+  bound `COMMIT`, and an error raised inside a `commit` listener reaches
+  the caller as a raw `psycopg.Error`, not wrapped by SQLAlchemy.
+* PostgreSQL 13–16 has no per-transaction timeout (`transaction_timeout`
+  exists only from PostgreSQL 17; decision 140).
+
+*Design:*
+
+* **S2b, statement and commit listener.** On the ingestion engine only
+  ((3) below), a `before_cursor_execute` listener sets, through the raw
+  DBAPI cursor it receives (no SQLAlchemy event, so no recursion),
+  `SELECT set_config('statement_timeout', <rest_ms>, true)` with the
+  rest computed **on the server**:
+  `greatest(1, W_stmt_ms − extract(epoch FROM clock_timestamp() − now()) · 1000)`.
+  `now()` is the start of the transaction; psycopg sends `BEGIN`
+  immediately before the first statement, so the budget runs from the
+  first statement and includes every later lock wait, statement and
+  idle gap. When the rest is used up, the listener produces a
+  deterministic `57014` (`set_config('statement_timeout', '1', true)`
+  followed by `pg_sleep(0.005)`), so a fast next statement cannot slip
+  through. A `commit` event listener sets the rest once more
+  immediately before `COMMIT`. Difference from option 1 of 6.11.3: the
+  elapsed time is measured on the database clock from the transaction
+  start, not on a client monotonic clock, and `COMMIT` is covered.
+* **S2c, idle bound.** The ingestion engine opens its connections with
+  `idle_in_transaction_session_timeout = I_idle` (connection option
+  `-c idle_in_transaction_session_timeout=…`). It bounds every idle
+  period inside a transaction, including Python work between two
+  statements and before `COMMIT`; when it fires, the server ends the
+  session (SQLSTATE `25P03`, a FATAL error; how psycopg reports it at
+  the next use is to be proven, BG-2b), the transaction is rolled back
+  and the pool replaces the connection.
+* **What it bounds**: statements, lock waits, idle periods and, if BG-6
+  passes, `COMMIT` including deferred triggers. **What it does not
+  bound**: the part of `COMMIT` after the commit record (WAL flush,
+  waiting for synchronous replication), the latency of the cancel and
+  the network. That remainder is called ε.
+* **Precondition**: decision 138. With a transaction left open across an
+  HTTP call, S2c would end the connection after `I_idle` and S2b would
+  find the budget used up at the next statement.
+
+**(2) Values and conditions** [Proposal; `W` Approved, decision 103].
+
+| Setting | Proposed value | Meaning |
+| --- | ---: | --- |
+| `W` | 150 s | the approved transaction budget (decision 103), unchanged |
+| `W_stmt` | 140 s | budget of the statement and commit listener, derived as `W − I_idle` |
+| `I_idle` | 10 s | `idle_in_transaction_session_timeout` of the ingestion engine |
+
+Explicitly: **with these values PostgreSQL 13–16 does not guarantee an
+exact upper bound of 150 s for a whole transaction.** The bound is
+`W + ε`. Computation (no decision): segment G1 of 6.11.4 contains four
+budgeted transactions, so the owner's derivation of decision 103
+(`4W + D_h + r ≤ T/2` with `r` = 60 s) keeps holding while `ε ≤ 12.5 s`
+per transaction, and the margin rule of decision 93 with the proposals
+O-39 and O-32i below keeps holding while `ε ≤ 26 s` (see (10)).
+Conditions before O-41 can be approved as designed:
+
+| Check | Must show | If it fails |
+| --- | --- | --- |
+| BG-6 | a `COMMIT` whose deferred trigger runs longer than the rest is cancelled with `57014` and nothing is committed (disposable test schema with a scratch table and a `DEFERRABLE INITIALLY DEFERRED` constraint trigger that sleeps) | `COMMIT` is not bounded: design back to the owner |
+| BG-7 | `set_config` assigns no transaction id: with the listener active `pg_current_xact_id_if_assigned()` stays `NULL` and `commit_heartbeat` works on the ingestion engine | the sentinel (decisions 79, 89) would refuse every heartbeat: design back to the owner |
+| I-1 (idle measurement) | the longest legitimate Python pause between two statements of one transaction (an LL2 page of 100 detailed launches with all payload flights; lookup phase B; the completion guard) stays well below 10 s | `I_idle` or the split changes: back to the owner |
+| BG-9 | measured ε (cancel latency, commit tail) | if ε threatens the margins of (10): back to the owner |
+
+**(3) Separate, lazy ingestion engine** [Proposal]. A function
+`create_ingestion_engine(settings)` creates, on first use and not at
+import time, a second engine with the same URL and `hide_parameters`,
+the S2c connection option and the S2b listeners. It is used **only** by
+`ll2-import initial`, `ll2-import incremental`, `ll2-import reconcile`
+and `ll2-import retry`; the `RequestRegister` sessions created by the
+importer use the importer's session factory and therefore the same
+engine. `ll2-import status`, `ll2-register-source`, `ingestion
+fail-stale` (recovery and backstop, bounded by `L` only), the API and
+the admin commands stay on the existing engine (`app.database.engine`,
+`SessionLocal`), unchanged and without a budget. The installer refuses
+any engine not created by `create_ingestion_engine`, in particular the
+general engine; the CLI disposes the ingestion engine in a `finally`.
+Tests: a fixture `ingestion_pg` with a second engine on the same test
+schema (`search_path` and the S2c option in the connection options);
+the existing tests and their statement counters stay on `pg`.
+
+**(4) Error classification** [Proposal].
+
+*Register.* A new subclass `RequestRegisterBudgetExceeded` of
+`RequestRegisterUnavailable`, summary `transaction_budget_exceeded`,
+raised by `_transaction` only for `57014` in the **statement** path. A
+failing `COMMIT` stays "commit outcome uncertain"
+(`RequestRegisterUnavailable`), whatever its SQLSTATE, because the
+client cannot prove the outcome. The register becomes unreliable as for
+every `RequestRegisterUnavailable` (decision 115). This changes accepted
+WP4 code (`errors.py`, `vocabulary.py`, `register._transaction`) and
+needs the owner's approval; the alternative without a WP4 change is to
+recognise `57014` in the importer through `__cause__.orig.sqlstate`.
+
+*Importer.* Order in `_classify_failure`: (1) `RequestRegisterInvariantError`
+→ `internal_error` (decision 117); (2) `RequestRegisterLockTimeout` →
+`database_error`, `account_scope_lock_timeout`; (3)
+`RequestRegisterBudgetExceeded` → `database_error`,
+`transaction_budget_exceeded`; (4) other `RequestRegisterUnavailable` →
+`database_error`; (5) a database error from the importer's own session,
+wrapped (`DBAPIError.orig`) or raw (`psycopg.Error`, for example from
+the commit listener), by SQLSTATE and connection state:
+
+| SQLSTATE or state | Run category | Summary (proposal) | Why |
+| --- | --- | --- | --- |
+| `57014` (on the ingestion engine) | `database_error` | `transaction_budget_exceeded` | the budget fired |
+| `55P03` | `database_error` | `import_run_lock_timeout` | importer lock timeout (O-40) |
+| `25P03` | `database_error` | `idle_in_transaction_timeout` | S2c ended the session |
+| class `08` (connection exception), `57P01`–`57P03` (shutdown, crash), class `53` (insufficient resources), class `58` (system error), `40001`, `40P01` (serialization failure, deadlock), class `XX` (internal error of the server) | `database_error` | `database_error` (existing) | infrastructure or concurrency; not a defect of the code |
+| no SQLSTATE and the connection is closed or broken (psycopg `Connection.closed` / `broken`; attribute to be verified) | `database_error` | `database_connection_lost` | the connection was lost |
+| class `42` (syntax, undefined object, privilege), `22` (data exception), `23` (integrity constraint), `0A`, `25` except `25P03` (for example `25P02` in a failed transaction), `3D`, `3F`, `P0` (raised by a trigger such as the run or request guards) | `internal_error` | the class, never the message | a programming, schema or invariant error; must not be hidden as a database error |
+| no SQLSTATE, connection intact (`ProgrammingError`, `InterfaceError` and other `psycopg.Error`) | `internal_error` | the exception type | a programming error |
+| any SQLSTATE not listed | `internal_error` | the class | conservative: an unknown error is not presented as an ordinary database error |
+
+Consequence: today every `SQLAlchemyError` becomes `database_error`
+(`_classify_failure`, importer). With this table the classes 22, 23, 42
+and similar become `internal_error`, a change of the existing run
+classification that existing tests may assert. Alternative: apply the
+table only to raw `psycopg.Error` and keep `SQLAlchemyError →
+database_error`. Either way only safe text is stored (decision 120).
+
+**(5) PostgreSQL 17** [Approved, D33, decision 140]: `transaction_timeout`
+is not part of the WP6 design; the minimum of PostgreSQL 13 (decision
+90) is unchanged.
+
+**(6) O-40, importer lock timeout** [Proposal; decision 101 Approved].
+Name `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS`, seconds, a strictly
+positive integer parsed like `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`.
+Proposed value **30 s**. Reasoning: an ordinary importer transaction can
+wait for L-run held by a recovery transaction, which itself waits at
+most `L` per lock and then writes a few rows, and for L-source or
+KS-source held by run creation or source registration (short). The
+value must exceed `L`, so that an importer transaction outlasts a
+recovery transaction that waited `L`, and must not exceed `W_stmt`,
+otherwise the budget always fires first and the setting has no effect.
+Proposed start-up rule: `L < L_imp ≤ W_stmt`. Scope: heartbeat and
+data transactions, and **run creation**
+(Q9: `_lock_source`). On a timeout in a data or heartbeat transaction:
+run `failed`, `database_error`, `import_run_lock_timeout`. On a timeout
+in run creation no run exists: the command refuses with a message that
+differs from the "active run" refusal (proposal: "source lock not
+obtained within N s: another run creation or a source registration is in
+progress"), exit code 1, nothing written. Not covered: the terminal
+transition guard, completion and failure (`L`, decisions 134, 142;
+*update D34:* the failure path was removed from this scope).
+
+**(7) O-39, read timeout** [Proposal; decision 105 Approved]. The LL2
+default of `LL2_READ_TIMEOUT_SECONDS` changes from 60 s to **30 s**; the
+write and pool timeouts keep following the read timeout (30 s). No
+concrete argument for a different write or pool value was found: the
+client sends one request at a time, so a pool wait is normally zero, and
+a write wait is per operation and small for GET requests. The
+Space-Track client is outside WP6. Consequence: a slow but healthy LL2
+response that pauses longer than 30 s between bytes now fails as a
+network error (existing retry rules, unchanged).
+
+**(8) O-32i, scope of the watchdog** [Proposal; decision 102 Approved].
+For LL2 the watchdog of `D_h` = 190 s covers the **whole** HTTP call,
+from just before `send` until the response body is completely read (or
+the response is closed), following the wording of decisions 102 and
+106. Progress heartbeats during the body (6.8) stay; they commit inside
+the watchdog period. If the watchdog fires before the headers: (9). If
+it fires after the headers: the row is `completed` with the HTTP status,
+`response_body_status = 'read_error'`, `error_category = 'network'`,
+summary `http_deadline_exceeded` (9.4, "headers received, reading the
+body fails"; decision 82), retried as a network error like any body
+failure today. Space-Track streaming stays outside these WP6 changes; its
+watchdog scope is decided with WP8. 6.11.1 (watchdog until the headers)
+then describes the Space-Track variant only.
+
+**(9) O-32c, an expired deadline before the headers** [Proposal to
+confirm; decisions 58, 72, 82]: `transport_error`,
+`possibly_delivered = true`, `error_category = 'network'`, summary
+`http_deadline_exceeded`; LL2 retries it as a network error with
+`retry_reason = 'network_error'` up to `MAX_ATTEMPTS`; no retry rule
+changes.
+
+**(10) Consequences for `B_bounded` and the start-up check**
+[computation and Proposal; decision 93 Approved and leading].
+
+With O-32i as proposed the LL2 body is inside `D_h`, so for LL2 the
+segments G2 and G4 of 6.11.4 become `4W + D_h + P` (before-attempt
+heartbeat, `plan`, gate, the whole call, finalisation, JSON parse,
+heartbeat), and G3 stays `I + r + W` inside it. With `W` = 150 s,
+`D_h` = 190 s, `r` = 30 s (O-39), `I` = 60 s, `b` < 3 s, `T` = 1,800 s:
+
+| Segment | Formula | Value |
+| --- | --- | ---: |
+| G1 | `4W + D_h + b` | 793 s |
+| G2, G4 (LL2, `P` = 0) | `4W + D_h` | 790 s |
+| G3 | `I + r + W` | 240 s |
+| G5, G7 | `2W` | 300 s |
+| G6 | `I + W` | 210 s |
+
+`B_bounded` = 793 s, `2 · B_bounded` = 1,586 s ≤ 1,800 s, allowance
+`T/2 − B_bounded` = 107 s for `P`. With ε per budgeted transaction:
+`4(W + ε) + D_h + b ≤ T/2` holds while `ε ≤ 26 s`; the owner's
+derivation of decision 103 (`r` = 60 s) holds while `ε ≤ 12.5 s`.
+Without O-32i the table of 6.11.4 stays (`B_bounded` = 820 s with
+`r` = 30 s).
+
+Start-up check (6.11.5, decision 93), additions proposed for WP6b:
+rule 1 also requires that the budget listeners are installed on the
+engine the importer uses, that `I_idle` is configured and active on its
+connections, and that the watchdog covers the whole call for LL2;
+rule 2 is extended with `0 < I_idle < W`, `L ≤ W_stmt` and, with O-40,
+`L < L_imp ≤ W_stmt`; rule 3 computes `B_bounded` from the client's
+actual timeouts and the watchdog scope. Until WP6b exists, the start-up
+refusal of decision 139 applies (6.12.10).
+
+**(11) Tests** [Proposal; none written or run]: BG-1 (a statement
+longer than the rest gets `57014`), BG-2 (idle time counts: Python
+pause longer than the rest, next statement `57014`), BG-2b (pause longer
+than `I_idle`: session ended, `25P03` or a broken connection, the pool
+recovers), BG-3 (lock wait: `55P03` if the rest exceeds the lock
+timeout, else `57014`), BG-4 (no effect on the general engine and on
+recovery; the installer refuses the general engine), BG-5 (a register
+operation over budget: `RequestRegisterBudgetExceeded` or
+`RequestRegisterUnavailable`, register unreliable, row stays `planned`,
+no HTTP), BG-6, BG-6b (the value set before `COMMIT` equals the rest),
+BG-7, BG-8 (no `statement_timeout` leaks after commit, rollback or
+`57014`), BG-9 (measurement of ε), BG-10 (heartbeat waiting for
+recovery's L-run), BG-11 (every statement is preceded by `set_config`:
+ORM flush with `insertmanyvalues`, savepoints, lazy loads), BG-12
+(`57014` in a data transaction: run `failed`, `database_error`,
+`transaction_budget_exceeded`, no HTTP afterwards), I-1 (idle
+measurement). The existing PG-G9 and PG-G11 are realised by BG-1,
+BG-2, BG-6 and BG-9.
+
+### 6.12 Terminal transition guard, finish outcomes, transaction hygiene and failure reporting (WP6a) [Approved, D33, decisions 131–139; Decided, D34, decisions 141–146; implementation details Proposal where marked]
+
+Recorded 2026-12-23: D33 after the read-only WP6 design audit and the
+owner's decision note; D34 after the final read-only WP6 audit
+(terminal transitions, finish outcomes, transaction controls, LL2
+policy). Decision numbers refer to design document 17.28 (D33) and
+17.29 (D34). *Implementation status:* implemented in WP6a and tested
+(module `requests/run_termination.py`, LL2 client and importer); formal
+final acceptance pending; not operational before WP6b (decision 139);
+see the WP6a status update in the introduction. (Recorded first as
+"Nothing here is implemented; WP6a is not started", kept as history.)
+
+#### 6.12.1 Two invariants [Approved, D33, decision 131; invariant A formulated precisely by D34, decision 143]
+
+* **Invariant A, on the database level** [D34, decision 143]: *after a
+  run has become terminal, no new request gate for that run can move a
+  request to `sending`; a run may move to `completed` or
+  `completed_with_warnings` only when no open request exists.* It holds
+  because a request can only become `sending` in a gate transaction that
+  holds L-scope and reads the run status (5.3, decision 99), and every
+  production transition of a `running` run to a terminal status takes
+  the same L-scope first (the terminal transition guard, 6.12.3,
+  decision 141). A gate that committed `sending` before the guard took
+  L-scope is seen by the guard; a gate after the guard waits for
+  L-scope, then reads a run that is no longer `running` and refuses with
+  `import_run_not_running` (no HTTP).
+* **Limit of invariant A** [D34, decision 143]: a request that was
+  already `sending` before a terminal failure transition (or before
+  recovery) can still be in transport, or be sent after that transition.
+  The guard cannot exclude that without waiting for HTTP, which it does
+  not do. Such a request stays registered conservatively (`sending`,
+  then its finalisation or `unknown` through recovery) and is never
+  treated afterwards as `not_sent`; recovery and the backstop remain
+  responsible for open requests left behind. A `completed` run never has
+  such a request, because completion requires zero open requests.
+  *Earlier wording (D33, kept as history):* "after the completion of a
+  run, no HTTP request is sent for that run"; D34 refines it, decision
+  131 is not replaced.
+* **Invariant B, in-process** [D33, decision 131, unchanged]: at the
+  moment of the transition the run has no `planned` or `sending` request
+  created by the importer. It holds because the importer seals its
+  client and register before the completion transaction (6.12.2);
+  sealing stays mandatory for the importer's own registers.
+* **Accepted on the database level** [D33, decision 131, unchanged]:
+  `plan` is unchanged (decision 99 and 6.3 point 3 unchanged): it takes
+  no scope lock, does not check the run status and does not wait for the
+  guard. A `planned` row inserted by another actor after the guard's
+  check, or after its commit, is therefore possible and deliberately
+  allowed: it never becomes `sending` (the gate refuses transport for a
+  run that is not `running`, `not_sent` with `internal_error`,
+  `import_run_not_running`), it does not count and does not block the
+  scope (6.5), and if no gate is ever called the recovery backstop makes
+  it `not_sent` with `interrupted` (decision 127).
+
+#### 6.12.2 Sealing the client and the register [Approved, D33, decision 131; mechanism Proposal]
+
+Before the completion transaction begins, the importer seals the LL2
+client and its `RequestRegister`. After sealing:
+
+* no new request can be planned (a `plan` call is refused in-process,
+  before any database access; proposal: a dedicated in-process error,
+  classified `internal_error`);
+* no new transport action can be started;
+* every action already started is finished (every handle has had its
+  finalisation, or the register became unreliable and the run takes the
+  failure transition instead of completion);
+* no register transaction is open (the register's session holds no
+  transaction).
+
+Sealing is part of the importer's normal completion; when the register
+is unreliable (decision 115) the run does not reach the completion
+flow. On the failure path the client is no longer used (the exception
+has propagated out of it), so no own HTTP is in flight.
+
+#### 6.12.3 Terminal transition guard: completion and failure [Approved, D33, decision 132 (completion); Decided, D34, decision 141 (failure and scope of the guard); step-hook names and module placement Proposal]
+
+**Scope** [D34, decision 141]. Every production transition of a
+`running` run to a terminal status that can compete with request
+governance uses the same order: *scope `FOR UPDATE` → run `FOR NO KEY
+UPDATE` → status check → status transition*. This applies to:
+
+* completion (`completed` and `completed_with_warnings`);
+* the ordinary failure (`failed`) of the LL2 importer, including the
+  existing failure path 6.11.3 L7.
+
+Stale-run recovery keeps its own approved implementation (scope lock,
+run lock with `SKIP LOCKED`, the stale re-check; decision 122). The
+service primitives `complete_import_run` and `fail_import_run` stay
+usable, but production code may call them for these `running`
+transitions **only** from the terminal transition guard. A mandatory
+WP6a architecture test detects direct production calls outside the
+guard (TT-9 in 6.12.12).
+
+*Facts (2026-12-23):* the only production callers today are
+`LL2Importer._complete` (`complete_import_run`) and the failure path of
+`LL2Importer._execute` (`fail_import_run`), both with L-run only;
+recovery calls `fail_stale_import_run` under the scope lock; the API,
+the admin code and the CLI commands make no run transition of their
+own.
+
+**Limited exception: `pending → failed`** [D34, decision 141]. This
+transition may stay outside the guard as long as no production caller
+performs it for a request-gated run and the gate never admits a pending
+run (decision 99: the gate admits only `running`). Today it has no
+production caller (run creation and start are one transaction). It is a
+narrow, explicit exception, not a general exemption for terminal
+transitions.
+
+The guard runs in the importer's session (session A), in a new
+transaction that holds no lock when it starts: for completion directly
+after a committed heartbeat, for failure directly after the rollback of
+the failed work. Proposed placement: one module in
+`app/ingestion/requests/` (for example `run_termination.py`), following
+the pattern of recovery (decision 122): the requests package owns the
+scope lock and the request check, `ImportRunService` the run part
+(`complete_import_run` and `fail_import_run` re-lock the run already
+held, which does not wait).
+
+```text
+Completion (D33, decisions 132, 133)        Failure (D34, decision 141)
+0  client and register sealed; A outside    0  failed work rolled back; A outside
+   a transaction                               a transaction
+1  BEGIN (autobegin)                        1  BEGIN (autobegin)
+2  set_config('lock_timeout', :L_ms, true)  2  set_config('lock_timeout', :L_ms, true)   -- decisions 134, 142
+3  scope FOR UPDATE                         3  scope FOR UPDATE
+4  _lock_import_run (FOR NO KEY UPDATE)     4  _lock_import_run (FOR NO KEY UPDATE)
+5  status ≠ running → ROLLBACK, no write,   5  status ≠ running (already terminal, or
+   decision 81 report                          recovered) → ROLLBACK, no second
+                                               transition, decision 81 report
+6  count planned / sending (no lock)        6  fail_import_run(run, <original category>,
+7  none → complete_import_run                  <original safe summary>)
+8  some → fail_import_run(internal_error,   7  COMMIT
+   'open_requests_at_completion: …')
+9  COMMIT
+```
+
+* In both flows the check and the transition are under the same locks
+  in one transaction.
+* The failure transition keeps the original error category and safe
+  error information of the classified failure; it does not check for
+  open requests (they are left to the backstop) and never writes a
+  request row or `interrupted`.
+* The order is scope → run (decision 61), as in recovery (decision 122);
+  the lock order of recovery, the backstop and the request-governance
+  transactions is unchanged (6.2).
+* Proposed step hooks: `completion:after_scope_lock`,
+  `completion:after_check`, `completion:before_commit`,
+  `failure:after_scope_lock`, `failure:before_commit`.
+* An uncertain `COMMIT` is not retried; it is reported as an uncertain
+  outcome (decision 137).
+
+#### 6.12.4 Open requests at completion [Approved, D33, decision 133]
+
+If step 6 of the completion flow finds `planned` or `sending` rows, the
+run becomes `failed` with `error_category = 'internal_error'` and the
+safe summary `open_requests_at_completion: planned=N sending=M` (counts
+only), in the same transaction as the check. No new run category is
+introduced; it is an invariant violation of the importer, by analogy
+with decision 117. The guard writes no request outcome and does not use
+`interrupted`; the open rows are handled later by the existing recovery
+backstop (decision 127): `planned` → `not_sent`, `sending` → `unknown`,
+both with `interrupted`. **A `sending` row counts conservatively and can
+keep the account scope blocked (D13, the unresolved-request rule of 6.5)
+until `ingestion fail-stale` has recovered it as `unknown`**; the CLI
+report of such a run says so and advises running `ingestion
+fail-stale`.
+
+#### 6.12.5 Lock timeout (`55P03`) of the guard [Approved, D33, decisions 134, 135 (completion); Decided, D34, decision 142 (failure)]
+
+Both flows use `L` (`INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`) as their
+transaction-local lock timeout: decision 97 is extended with the
+completion guard (decision 134) and with the failure transition
+(decision 142); both are explicit exceptions to decision 101, which with
+O-40 keeps applying to every other importer transaction (6.11.2).
+
+*Completion* (decision 135): (1) full rollback; (2) no second, run-only
+transaction; (3) the run stays `running`; (4) the CLI reports a
+completion lock timeout and exits with code 1; (5) the message states
+that the run status is not yet final (proposal: "Completion lock
+timeout: the account-scope lock was not obtained within N s; import run
+{id} is still running and its status is not final; `ingestion
+fail-stale` will recover it once it is stale"); (6) `ingestion
+fail-stale` recovers the run later in its order scope → run (decision
+122). The timeout does not enter the failure transition.
+
+*Failure transition* (decision 142): (1) full rollback; (2) no run-only
+fallback transaction; (3) the run stays `running`; (4) no second
+attempt within the same failure handling; (5) the original error stays
+the primary error (report, log, exit code); (6) the report states
+separately that the terminal status transition could not be completed
+(proposal: "The failure of import run {id} could not be recorded: the
+account-scope lock was not obtained within N s; the run is still
+running and will be recovered by `ingestion fail-stale` once it is
+stale"); (7) the exit status stays non-zero (the code of the original
+error; an original `internal_error` is still re-raised); (8) later
+handling is done by `ingestion fail-stale`. The original error category
+is **not** replaced by `interrupted` in the primary diagnostics (report
+and log), even though recovery may end the run as `interrupted` later;
+the run row then carries `interrupted`, the original category stays in
+the importer's report and log.
+
+**Why a run-only status transition is unsafe.** A gate transaction holds
+L-scope, reads the run status without a run lock (5.3) and, if it reads
+`running`, commits `sending`. A transaction that changes the run with
+only L-run does not wait for that L-scope (the gate's update of its
+request row does not change a foreign-key column, so it takes no lock on
+the run row; to be proven by TT-1n). It can therefore commit the
+terminal status after the gate has read `running` and before the gate
+commits; the gate then commits `sending` for a run that has already
+ended. Only a transition under L-scope excludes that interleaving.
+
+**Consequences accepted with decisions 135 and 142.** The importer
+process ends after the report, so the run receives no further heartbeat
+and becomes stale after `T` (`INGESTION_STALE_AFTER_MINUTES`, 30 min);
+only then can `fail-stale` recover it (`failed`, `interrupted`). Until
+then the "active run" refusal blocks new runs of the source, and
+`ll2-import retry` needs the run to have failed. Data committed by the
+run stays stored as observations of a run that will fail; no checkpoint
+is derived from it. Under persistent contention on the scope the run
+row ends with `interrupted` instead of the original category; the
+original category stays in the report and log of the importer.
+
+#### 6.12.6 O-46: the run-only failure path [Closed by D34, decision 141]
+
+The audit of 2026-12-23 confirmed that the existing failure path (6.11.3
+L7: `fail_import_run` with L-run only) can commit `failed` between a
+foreign gate's read of `running` and its `sending` commit. D34 closes
+O-46 by moving the failure of a `running` run into the terminal
+transition guard (6.12.3) with the timeout handling of 6.12.5. The
+retry rules (decision 58, D31) and the error classification of the run
+(6.11.2, decisions 114, 117) are unchanged.
+
+#### 6.12.7 Finalisation overtaken by recovery (N3) and `FinishOutcome` [Approved, D33, decision 136; contract Decided, D34, decision 144]
+
+Decision 113 is unchanged: a finalisation that recovery has demonstrably
+overtaken logs a warning, returns normally and makes no second attempt.
+When that happens, the importer stops further processing of the run,
+reports according to decision 81 and does not try to finalise the
+request again (decision 136).
+
+*Contract* [D34, decision 144]. The finish methods of `RequestRegister`,
+`finish_completed`, `finish_transport_error`, `finish_unknown` and
+`mark_not_sent`, return:
+
+```python
+class FinishOutcome(str, Enum):
+    FINISHED = "finished"
+    ALREADY_RECOVERED = "already_recovered"
+```
+
+* `FINISHED`: the update changed exactly one row.
+* `ALREADY_RECOVERED`: the update changed no row, and the row, re-read
+  in the same transaction under the scope lock, has the recovery status
+  of the method (`unknown` for the three `finish_*` methods, `not_sent`
+  for `mark_not_sent`) **and** `error_category = 'interrupted'`. That
+  pair is a proof of recovery because only recovery writes `interrupted`
+  (decision 129, extended by decision 145) and `finish_unknown` always
+  writes `unknown_error`.
+* Database errors, uncertain commits and unexpected zero-row updates
+  stay **exceptions** (`RequestRegisterLockTimeout`,
+  `RequestRegisterUnavailable`, `RequestRegisterInvariantError`; the
+  register becomes unreliable, decision 115); a caller-supplied
+  `interrupted` stays `RequestParameterInvalid` before any database
+  access (decision 129). An unreliable register is never reported
+  through a normal return value.
+* This is a limited, migration-free change of accepted WP4 code
+  (`register.py`, the package exports), carried out within WP6a. Recovery
+  (WP5) is not affected; it does not call the finish methods. Existing
+  tests that ignore the return value keep working; RG-10 and RG-11 are
+  kept.
+
+*Fact (2026-12-23, history):* before D34, `_finish` and the four public
+methods returned `None` in both cases; the overtaken case was visible
+only in the warning log.
+
+#### 6.12.8 No masking of the original error (N4) [Approved, D33, decision 137; updated by D34, decision 142]
+
+* A failure during the failure transition never masks the original
+  error: the original exception stays the one that determines the
+  report and exit code.
+* On `ServiceConflictError`, a lock timeout of the failure transition
+  (6.12.5), a run that recovery has already ended, or an uncertain
+  commit, the report says explicitly that the terminal status transition
+  was not completed, that its outcome is uncertain or that it was
+  decided by another transaction; it claims neither success nor failure.
+* The original error category stays available in the report and the
+  log (only safe text, decision 120), also when recovery later ends the
+  run as `interrupted`.
+* No HTTP traffic is started again automatically.
+
+#### 6.12.9 Transaction hygiene before every HTTP attempt [Approved, D33, decision 138; worked out by D34, decision 146]
+
+**Heartbeat** [D34, decision 146]. `commit_heartbeat` (WP1, decisions
+79, 89) runs before **every** HTTP attempt, including in-client retries
+and the attempt after a rate-limit wait. It commits completely before
+`plan` and the gate. A heartbeat failure (`HeartbeatBoundaryError`,
+`ServiceConflictError` for a run that is no longer running, decision 81,
+or a database error) stops the attempt before any request is planned.
+*Fact:* today `commit_heartbeat` has no caller; the LL2 client calls only
+`on_wait` during rate-limit waits, so WP6a adds the `before_attempt`
+call.
+
+**Control A, before `plan`** [D34, decision 146]. Order per attempt:
+
+1. execute and commit the heartbeat;
+2. check that the importer's session (session A) has no open transaction
+   (`Session.in_transaction()` is false);
+3. if it has: stop fail-closed with `internal_error`; no request is
+   planned and no HTTP is sent;
+4. only then call `plan`.
+
+A failed control A therefore leaves no orphaned `planned` row.
+
+**Control B, after the gate commit and before transport** [D34,
+decision 146]:
+
+1. check that session A has no open transaction;
+2. check that the register operation has finished completely and the
+   register's session has no open transaction;
+3. if a check fails: no HTTP is sent;
+4. the request (already `sending`) is finalised with
+   `finish_transport_error(possibly_delivered=False, category="internal_error",
+   summary="transport_not_started")`;
+5. the importer stops fail-closed with `internal_error`.
+
+`not_sent` and `finish_unknown` are **not** used here: the row is already
+`sending`, and the approved state machine forbids `sending → not_sent`
+(design document 7.1; the database guard refuses it), while the approved
+D19 rule records a `sending` row whose request provably did not leave
+the client as `transport_error` that was not delivered. That row does
+not count as possibly delivered and never uses `interrupted`. The check
+is placed after the gate has returned, so the register's own committed
+gate transaction is never taken for an open transaction.
+
+*Why the transaction budget needs this rule.* `W` bounds the duration of
+a database transaction (6.11.3). A transaction left open during an HTTP
+call (for example a read, or an ORM lazy load after the expiry of a
+heartbeat commit, that autobegins a transaction) would spend the HTTP
+time inside its budget, and with the idle bound of 6.11.8 its connection
+would be ended after `I_idle`. *Facts:* today a transaction is open
+during HTTP in `_reconcile` (reads before `_lookup_batch`) and in
+`_lookup_batch` (writes before `get_launch` and the scope check);
+decision 80 (phases A/B/C) removes the latter, and the heartbeat before
+every attempt commits any open read transaction.
+
+```text
+importer (session A)          client                          register (session B)
+[no transaction open]          _count_request()
+                               before_attempt:
+  commit_heartbeat(A) ───────    sentinel → heartbeat → COMMIT (closes a read tx)
+                                 run not running → decision 81, no row
+                               CONTROL A: not A.in_transaction()  → else internal_error, no row
+                               plan()  ───────────────────────────► BEGIN; INSERT planned; COMMIT
+                               gate()  ───────────────────────────► BEGIN; scope FOR UPDATE; … sending; COMMIT
+                               CONTROL B: A and B outside a tx    → else finish_transport_error(
+                                                                     possibly_delivered=False,
+                                                                     internal_error, transport_not_started)
+                               send / read body (no database work; progress heartbeats)
+                               finish_*()  ───────────────────────► BEGIN; scope FOR UPDATE; UPDATE; COMMIT
+                                                                   → FinishOutcome
+```
+
+#### 6.12.10 WP6a not operational before WP6b [Approved, D33, decision 139]
+
+* WP6a and WP6b belong to the same implementation track.
+* WP6a may, after implementation and tests, **not** be used
+  operationally.
+* Operational use is allowed only after WP6b is implemented and its
+  start-up checks and technical validations (6.11.5, 6.11.8) have
+  passed.
+* The production-readiness check of decision 93 stays leading.
+* **Future implementation requirement:** an explicit, fail-closed
+  start-up refusal. The `ll2-import` commands that start or resume a run
+  (`initial`, `incremental`, `reconcile`, `retry`) refuse to start with a
+  `configuration` error naming the missing conditions as long as the
+  WP6b conditions are not met (watchdog active, `L` and `W` configured
+  and the budget mechanism active, the margin rule satisfied). In WP6a,
+  where these mechanisms do not exist yet, the refusal therefore always
+  applies. Tests exercise the importer below that start-up check; there
+  is no environment switch that production could set to bypass it
+  (Proposal). *Implemented in WP6a:* `run_start_refusal()` in
+  `launch_library_2/commands.py`, applied by `cli.py` after the
+  configuration check for every run command; `status` is not refused;
+  test SU-1. (Recorded first as "Not implemented now", kept as history.)
+* Separate from it, and part of WP6a, is the paging start-up check of
+  decision 149 (9.3.1 (7)).
+
+#### 6.12.11 Policy hooks cannot produce `interrupted` [Decided, D34, decision 145; extends decision 129]
+
+* `HookResult` does not accept the category `interrupted`. A hook can
+  therefore not produce `not_sent` with `interrupted`, or any other
+  combination with it; only the central recovery code
+  (`requests/recovery.py`) writes `interrupted`.
+* The validation happens when the hook result is constructed, before
+  the gate writes anything: it uses the existing validation convention
+  of `HookResult` (D29, decision 112; an invalid result raises at
+  construction). The gate transaction is rolled back without a write
+  (the register treats it as a defect of the hook and stays usable,
+  decision 115); the importer ends the run with `internal_error`; the
+  `planned` row is later recovered by the backstop.
+* *Fact (2026-12-23):* before D34 `HookResult` accepted every request
+  error category and `_write_refusal` wrote the hook's category
+  unchecked; this was the only ordinary register path that could write
+  `interrupted`. The other paths cannot: `plan` writes no category, the
+  fixed gate refusals use `internal_error` or `rate_limit`,
+  `finish_unknown` uses `unknown_error`, and `mark_not_sent`,
+  `finish_completed` and `finish_transport_error` refuse `interrupted`
+  (decision 129).
+
+#### 6.12.12 Tests for 6.12 [Proposal; none written or run]
+
+Common setup: scope S without windows, sources X and Y in S, run R
+`running` with a fresh heartbeat, a register of R with a small `L`
+(2 s), the step hooks of 6.12.3, waits proven with
+`wait_until_lock_waiter` (`tests/request_register_support.py`), a spy
+transport where a client takes part.
+
+| ID | Proves |
+| --- | --- |
+| CG-1 | completion: gate paused after its scope lock or guard paused at `completion:after_check`; the later gate refuses (`not_sent`, `internal_error`, `import_run_not_running`); spy zero |
+| CG-1n | negative control: a raw-SQL completion without L-scope lets the gate commit `sending` |
+| CG-1b-i, CG-1b-ii | a row planned before / after the check: `open_requests_at_completion` respectively the accepted window of 6.12.1 |
+| CG-2, CG-3, CG-4 | gate commits `sending` before the guard → run `failed`; finalisation versus guard in both orders; two guards of one run |
+| CG-5a/b, CG-6 | guard versus `fail-stale` in both orders; guard, gate of source Y and recovery together without `40P01` |
+| CG-7 | completion lock timeout: `55P03`, nothing written, run `running`, no failure transition, exit 1 and the message of 6.12.5 |
+| CG-8 | lock modes of the guard (`FOR UPDATE` on the scope, `FOR NO KEY UPDATE` on the run) |
+| CG-9 | sealing: `plan` after the seal is refused in-process |
+| TT-1 | gate wins the scope lock (paused at `gate:after_update`); the failure transition waits; after the gate commits `sending`, the run becomes `failed` with the original category; the row is later `unknown` through the backstop |
+| TT-1n | negative control: a run-only failure (raw SQL) does not wait and the gate commits `sending` after `failed` |
+| TT-2 | the failure transition wins (paused at `failure:before_commit`); the gate waits, then refuses with `import_run_not_running`; spy zero |
+| TT-3 | completion versus failure of the same run: one terminal transition, the other writes nothing and reports according to decision 81 |
+| TT-4a/b | failure transition versus `fail-stale` in both orders: no deadlock; `failed` with the original category, respectively `interrupted` with a decision 81 report |
+| TT-5 | failure-transition lock timeout: `55P03`, full rollback, run `running`, no second transaction or attempt, original error primary, separate message, exit non-zero |
+| TT-6 | two sources of one scope: completion of X, failure of Y, a gate and recovery together; no `40P01` |
+| TT-7 | the failure transition keeps the original category and safe summary |
+| TT-8 | `pending → failed` stays allowed for a pending run (limited exception) |
+| TT-9 | architecture test (mandatory): no production call of `complete_import_run` or `fail_import_run` outside the terminal transition guard |
+| N3-1 | normal finish → `FINISHED` (all four methods) |
+| N3-2 | finish after recovery → `ALREADY_RECOVERED`, row unchanged, warning logged, register usable |
+| N3-3 | unexpected zero-row → `RequestRegisterInvariantError` (RG-11 kept) |
+| N3-4 | database error → exception, register unreliable |
+| N3-5 | uncertain commit → `RequestRegisterUnavailable`, register unreliable |
+| N3-6 | RG-10 and RG-11 unchanged and passing |
+| HK-1 | `HookResult` with `interrupted` is refused at construction; in a gate: no write, row stays `planned`, register usable, run `internal_error` |
+| HY-1, HY-2 | control A passes; control A fails: no row, `internal_error`, spy zero |
+| HY-3, HY-4 | control B passes; control B fails: `transport_error`, `possibly_delivered = false`, `internal_error`, `transport_not_started`, not counted, spy zero |
+| HY-5 | no open transaction during HTTP (spy transport checks `in_transaction()` of both sessions) |
+| HY-6 | heartbeat before every attempt, including a network retry, a 5xx retry and the attempt after a 429 wait |
+| HY-7 | a lazy load after the heartbeat is caught by control B |
+| HY-8 | a heartbeat failure stops the attempt before `plan` |
+| N4-1 | a `ServiceConflictError` or lock timeout in the failure transition keeps the original error and reports an uncertain or incomplete transition |
+| SU-1 | the WP6b start-up refusal of 6.12.10 for `initial`, `incremental`, `reconcile` and `retry`; `status` is not refused |
+| AL-1 … AL-13 | the LL2 policy of 9.3.1: each of the seven types with required, optional and forbidden keys; UUID normalisation in the parser and canonical-only builder; `offset` 0, 20,000 and 20,001; the paging start-up check; builder round trip; stored parameters equal to sent parameters (spy); a `next` URL never followed literally; a deviating next-page `limit` fail-closed |
 
 ---
 
@@ -4035,11 +4967,19 @@ windows. `/api-throttle/` registered, not budgeted.
 * `list_launches(params, *, request_type)` and `follow_next(url,
   original_params)` (type `launch_next_page`) carry the type; the
   importer passes it at each call site.
+* [Approved, D33, decisions 131, 138] Before the completion the importer
+  seals the client and the register (6.12.2); before every attempt the
+  client runs the committed `before_attempt` heartbeat and checks that
+  the importer's session is outside a transaction (6.12.9). Every
+  request is built by one parameter builder (D34, decision 147; 9.3.1).
 
 ### 9.3 Types, call sites and parameter allowlist [Approved, decision 57; mapping Proposal]
 
 *Open point O-45 (WP6; added 2026-12-22):* the mapping below is a
-[Proposal], not a definitively approved decision. WP4 implements it
+[Proposal], not a definitively approved decision. *Update 2026-12-23:*
+the final mapping, the UUID rules and one parameter builder are worked
+out in 9.3.1; *update D34:* decided (decisions 147–150), the table below
+stays the provisional WP4 mapping until WP6a implements 9.3.1. WP4 implements it
 provisionally in `LL2RequestPolicy`; WP6 must review and record it
 explicitly before the LL2 importer integration relies on it (section 13).
 
@@ -4064,6 +5004,163 @@ Types follow the HTTP operation, not the run kind [Approved, decision
 for its listings, `launch_count` for counts, `launch_id_lookup`,
 `launch_detail` and `launch_scope_check` in its lookup batches. There
 is no reconciliation type; the run kind is visible through the run.
+
+#### 9.3.1 LL2 request policy: allowlist, builder, UUIDs and paging bounds (O-45) [Decided, D34, decisions 147–150; implementation WP6a]
+
+**Status.** Decided by the owner in the D34 decision round (2026-12-23),
+after the read-only WP6 audit that verified the earlier proposal against
+the LL2 client, parser, fixtures and tests. Decision 57 (classes, types,
+the principle of an allowlist, public launch UUIDs stored) is unchanged.
+This replaces the provisional WP4 mapping of 9.3 once WP6a implements
+it. One point is **not** an established fact and stays an external
+verification requirement: that LL2 keeps the requested `limit` in every
+real `next` URL (decision 150, (6)).
+
+*Facts (read-only, 2026-12-23):* `LL2_REQUEST_TYPES` in
+`requests/policy.py` lists the allowed keys per type, without required
+keys or combination rules; `limit` and `offset` accept any digit string;
+ids must be lowercase hyphenated UUIDs. `split_launch` validates every
+launch through `LaunchCore` (`id: UUID`) and uses `str(UUID)`, so a
+launch id is normalised to the canonical lowercase hyphenated form and
+an invalid id makes the launch a failed record (`LaunchParseError`);
+`_identifier` only supplies the raw id for that failure and for the
+tie-pass key `_raw_key` (lowercased). `test_launch_core_is_tolerant`
+asserts the normalisation of an uppercase id. Failed records create no
+`ExternalRecord`, so every stored launch `external_id`, and therefore
+every lookup candidate, comes from `str(UUID)` (inference; a read-only
+check of the stored data is left to the operator). The client sends
+`id` (comma-joined) where the policy stores `ids`, sends the launch id
+as a path segment where the policy stores `launch_id`, and follows a
+validated `next` URL as a whole URL. The API key travels only in the
+`Authorization: Token …` header. `validate_next_url` refuses another
+host, scheme, path, port, credentials, fragment, repeated keys, changed
+or missing filters and non-digit `limit`/`offset`, but accepts a changed
+`limit`. `follow_next` is used only in the paged pass of an
+unsplittable (tie) window. There is no `max_pages` setting;
+`_count_request` counts every attempt, retries included, against
+`LL2_MAX_REQUESTS_PER_RUN` (default 200, configurable without an upper
+bound); `LL2_PAGE_SIZE` is at most 100. `throttle_status` sends one
+`GET /api-throttle/` without a retry and does not count.
+
+**(1) Classes and types** [Decided, D34, decision 147; decision 57
+unchanged]: class `ll2_api` for `launch_window_list`, `launch_count`,
+`launch_next_page`, `launch_id_lookup`, `launch_scope_check` and
+`launch_detail`; class `ll2_throttle_status` for `throttle_status`. No
+other type, no other class. The allowlist is closed and explicit: every
+key not listed below is refused.
+
+**(2) Parameters per type** [Decided, D34, decision 147]. All values are
+strings in the stored JSON object, except `ids` (a JSON array of
+strings). "Fixed" means exactly that value.
+
+| Type | Required | Optional | Combination rules | Sent to LL2 (derived from the stored parameters) |
+| --- | --- | --- | --- | --- |
+| `launch_window_list` | `mode` (fixed `detailed`), `limit`, `net__gte`, `include_suborbital` | `net__lte`; `last_updated__gte` with `last_updated__lte` | the two `last_updated` keys both or neither (window pass: both; reconciliation scope pass: neither) | `GET /launches/` with exactly these keys and values |
+| `launch_count` | `mode` (fixed `list`), `limit` (fixed `1`), `net__gte`, `include_suborbital` | `net__lte`; `last_updated__gte`; `last_updated__lte` | `last_updated__lte` only together with `last_updated__gte`; `last_updated__gte` alone is allowed (the "after" count of the completeness check) | `GET /launches/` with exactly these keys and values |
+| `launch_next_page` | `limit`, `offset`, and every key of the original `launch_window_list` request with the same value | none | `limit` equal to the original `limit` ((6)); no key beyond the original keys plus `offset` | `GET /launches/` rebuilt from the stored parameters, **never** the received `next` URL |
+| `launch_id_lookup` | `mode` (fixed `detailed`), `limit`, `ids` | none | `limit` equals the number of ids | `GET /launches/` with `id` = the ids joined with `,` in stored order, `mode`, `limit` |
+| `launch_scope_check` | `mode` (fixed `list`), `limit`, `ids`, `net__gte`, `include_suborbital` | `net__lte` | `limit` equals the number of ids; no `last_updated` keys | `GET /launches/` with `id` joined as above, plus the other keys |
+| `launch_detail` | `launch_id`, `mode` (fixed `detailed`) | none | — | `GET /launches/{launch_id}/` with `mode` |
+| `throttle_status` | none | none | empty object | `GET /api-throttle/` without query |
+
+Retry behaviour is unchanged (decision 58): `MAX_ATTEMPTS` = 3 for
+network errors and retryable 5xx, two attempts for HTTP 500, waits after
+429; every attempt is a new row with the **same** stored parameters and
+the retry reference of D31.
+
+**(3) Value rules** [Decided, D34, decisions 147, 149]:
+
+| Key | Rule |
+| --- | --- |
+| `limit` | canonical decimal integer (no sign, no leading zero), 1 ≤ `limit` ≤ 100 (`MAX_PAGE_SIZE`); fixed values per type as above |
+| `offset` | canonical non-negative decimal integer (`0` or no leading zero), 0 ≤ `offset` ≤ **20,000** |
+| `net__gte`, `net__lte`, `last_updated__gte`, `last_updated__lte` | the existing `format_api_datetime` format (`YYYY-MM-DDTHH:MM:SSZ`, a valid date) |
+| `include_suborbital` | `true` or `false` |
+| `mode` | fixed per type (table (2)) |
+| `ids` | JSON array of 1 to 50 (`LOOKUP_BATCH_SIZE`) canonical UUIDs (5), without duplicates, order kept |
+| `launch_id` | one canonical UUID |
+
+A value outside these rules is refused fail-closed
+(`RequestParameterInvalid`, run `internal_error`, decisions 114, 118).
+
+**(4) Refused and never stored** [Decided, D34, decision 147; the
+sensitive-value detection of the register, decision 114, unchanged]:
+
+* unknown keys (for example `search`, `ordering`, `format`, `offset` on a
+  type other than `launch_next_page`) → `RequestParameterNotAllowed`;
+  a missing required key, a broken combination rule or an invalid value
+  → `RequestParameterInvalid`; both classified `internal_error`, never a
+  record failure;
+* credentials and API keys: never a parameter; the key travels only in
+  the `Authorization` header, which is never stored;
+* full URLs: never stored and never followed literally ((6));
+* request bodies, headers and cookies: not stored; LL2 requests are
+  `GET` without a body;
+* `retry_of_request_id` and `retry_reason` are register columns (5.4,
+  D31), not parameters, and are never sent to LL2; no request-id header
+  or query parameter is sent.
+
+**(5) UUID rules** [Decided, D34, decision 148]:
+
+* The existing behaviour is kept: `LaunchCore.id` is parsed as a UUID
+  and normalised to the canonical lowercase hyphenated form (36
+  characters, `0-9a-f`, 8-4-4-4-12). Normalisation never merges two
+  different external identities (one 128-bit value, one string).
+* The builder accepts only canonical UUIDs for `ids` and `launch_id`.
+* Invalid identifiers are refused before `RequestRegister.plan`: an
+  invalid launch id in a response is a launch parse failure (failed
+  record, as today); an id that still reaches the builder in a
+  non-canonical or invalid form raises `RequestParameterInvalid` before
+  `plan` (no row, no HTTP).
+* **Withdrawn:** the earlier proposal of this subsection (2026-12-23,
+  D33 round) to refuse uppercase or other valid notations instead of
+  normalising them. It rested on the incorrect statement that the
+  parser accepts any string as a launch id, and it would have changed
+  existing parser behaviour and the existing test.
+
+**(6) One central builder** [Decided, D34, decisions 147, 150]. One
+builder derives, from the same validated representation of a request:
+(1) the stored request parameters (`ExternalApiRequest.parameters`),
+(2) the HTTP path and (3) the HTTP query parameters. It validates before
+`RequestRegister.plan`, and the client sends exactly the path and query
+of that representation, so what is registered cannot differ from what is
+sent. The only differences between stored and sent are fixed and
+reversible: `ids` (array) ↔ `id` (comma-joined), and `launch_id` → path
+segment. Retries reuse the same validated representation. Round-trip
+tests cover both directions (stored → HTTP → stored).
+
+*Next page.* The builder keeps the original validated `limit`. A received
+`next` URL is validated (as today) and is **never followed literally**:
+its `offset` is taken, checked against (3), and the next page is rebuilt
+from the original validated parameters plus that `offset`. A `next` URL
+whose `limit` differs from the original `limit` is treated fail-closed
+(the attempt is not planned; run `internal_error`). **External
+verification requirement:** that LL2 returns the same `limit` in every
+real `next` URL is **not** established by the audit (no external call
+was made; only the test fake does so). It is recorded as an external
+contract point to verify, not as an LL2 fact; until verified, a
+deviation stops the run instead of being followed.
+
+**(7) Start-up check for paging** [Decided, D34, decision 149; part of
+WP6a]. The LL2 importer refuses to start, fail-closed with a
+`configuration` error, unless
+`(LL2_MAX_REQUESTS_PER_RUN − 1) × LL2_PAGE_SIZE ≤ 20,000`. Assumptions:
+every page costs one counted request; the first page of a pass has no
+offset (0); a pass restarts at offset 0; so with the configured budget no
+legitimate `next` page can exceed `(LL2_MAX_REQUESTS_PER_RUN − 1) ×
+LL2_PAGE_SIZE`; with the defaults (200, 100) that is 19,900. The check
+keeps the fixed policy bound consistent with the configured paging; it
+is separate from the WP6b start-up refusal of decision 139.
+
+**(8) Code changes implied** (described only; nothing changed):
+
+| File | Change |
+| --- | --- |
+| `backend/app/ingestion/requests/policy.py` | `LL2_REQUEST_TYPES` with required and optional keys, fixed values per type and combination rules; canonical integers, `limit` ≤ 100, `offset` 0–20,000; duplicate-free `ids` |
+| `backend/app/ingestion/sources/launch_library_2/client.py` (and a new builder module) | requests built only by the builder; `follow_next` validates the `next` URL, refuses a deviating `limit` and sends the rebuilt request; `get_launch` builds `launch_detail`; retries reuse the representation |
+| `backend/app/ingestion/sources/launch_library_2/parser.py`, `schemas.py` | unchanged (the `LaunchCore` normalisation stays) |
+| `backend/app/ingestion/sources/launch_library_2/importer.py` | call sites pass builder values |
+| `backend/app/ingestion/sources/launch_library_2/config.py` (or the start-up check) | the paging check of (7) |
 
 ### 9.4 Registration points and outcome classification in `_request`
 
@@ -6729,7 +7826,13 @@ hierarchy and redaction fallback of the register errors; 17.26 records
 D31 (decisions 121, 121a, 121b), which decides O-44; 17.27 records D32
 (decisions 122–129), the WP5 recovery specification, which opens and
 closes no O-point but makes O-2 and O-4 precise and adds WP5 tests to
-them, see the row "D32" in the table, after O-44). The open
+them, see the row "D32" in the table, after O-44; 17.28 records D33
+(decisions 130–140, 2026-12-23), the acceptance of WP5 and the WP6
+design decisions, which closes no O-point, records proposals for O-32c,
+O-32i, O-39, O-40, O-41 and O-45 without deciding them, and opens O-46,
+see the rows "D33" and "O-46"; 17.29 records D34 (decisions 141–150,
+2026-12-23), which decides O-45 and O-46 and the N3 contract, see the
+row "D34"). The open
 points are ordered by decision moment in 13.1. The sentence that follows
 describes the state when this table was written; WP1–WP3 have since
 been accepted by the owner (status update at the top). **No PostgreSQL test in this table has been run.**
@@ -6780,13 +7883,13 @@ the decision does not replace it.
 | O-32 | A reliable upper bound for the heartbeat gap | **Direction decided**: header deadline + bounded scope-lock wait + bounded database phases with heartbeats at safe boundaries; gap recomputed; start-up accepts only a demonstrable fit (6.11); the parts below are open | D25, decisions 92–94 | PG-G1 … PG-G12, HT-1 … HT-5, U-G1 | via O-32a … O-32h |
 | O-32a | Mechanism of the header deadline | **Decided in part** (D28, decision 102): the deadline includes a watchdog; the technique (socket shutdown via the httpcore `trace` extension; alternative `AsyncClient` with `anyio.fail_after`) stays a proposal to be proven (6.11.1). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104; no decision renumbered) | D25; D28 | HT-1, HT-2, HT-4 | technique only if HT-1/2/4 fail |
 | O-32b | Value of the HTTP deadline `D_h` | **Decided**: 190 s including the watchdog (D28, decision 102); configuration name not decided; scope see O-32i | D25; D28 | U-G1 | no |
-| O-32c | Classification of an expired deadline | **Proposal, to confirm** (not decided by D28): `transport_error`, possibly delivered, `network`; LL2 retried as a network error, Space-Track not; no retry rule changed (6.11.1). The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105; no decision renumbered) | decisions 58, 72, 82; D6; D28 | HT-1, HT-5 | **yes** (confirmation of the classification) |
+| O-32c | Classification of an expired deadline | **Proposal, to confirm** (not decided by D28): `transport_error`, possibly delivered, `network`; LL2 retried as a network error, Space-Track not; no retry rule changed (6.11.1). The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105; no decision renumbered) *Status 2026-12-23:* still to confirm; proposal unchanged, summary `http_deadline_exceeded` (6.11.8 (9)). | decisions 58, 72, 82; D6; D28 | HT-1, HT-5 | **yes** (confirmation), before WP6b |
 | O-32d | Lock timeout `L` and where it applies | **Decided**: `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default 10 s, configurable, per lock acquisition (not a transaction deadline), in register and gate (WP4), recovery and backstop (WP5), unblock (WP7) (D28, decision 97). The importer's transactions get a separate setting (decision 101; O-40) | D25, decision 94; D28 | PG-G1, PG-G2, PG-G12 (WP4); PG-G10 (WP6, after O-40) | no |
 | O-32e | Effect of a lock timeout | **Decided in part** (D28, decision 97): fail closed, no HTTP when registration or gate is not confirmed, no automatic gate retry (the alternative is rejected), dedicated `RequestRegisterLockTimeout`; the run outcome when the importer handles it is decided in WP6 (proposal: `database_error`, `account_scope_lock_timeout`, 6.11.2) | D25, decision 94; D28 | PG-G1, PG-G3, PG-G4 | the run outcome, with WP6 |
 | O-32f | Time bound of database phases | **(a) Decided**: transaction budget with initial operational value `W` = 150 s (D28, decision 103; within `4W + D_h + r ≤ T/2`, 6.11.4); not empirically proven; WP6 may propose a change, never silently; mechanism and PG-G9 in WP6 (decision 107); technique O-41. **(b) Open**: definitive value after the measurements | D25; D28 | PG-G9, PG-G11 (WP6) | (b) **yes**; O-41 |
 | O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations in 10.8.12; ordered as B1 in 13.1 (one question with O-19); stays open until the results of 10.8.10 exist and the owner has assessed them | D25 | PG-G5, PG-G6 (independent of the value); measurements of 10.8 | **yes** |
 | O-32h | Python work that cannot be interrupted (JSON decoding, per-row validation) | **Decided**: heartbeat gaps are accepted as a monitored operational risk; a missing heartbeat is stale; the watchdog bounds the HTTP call at 190 s; a crash or long database blockage can leave an unresolved `sending` row, recovered by the WP5 backstop; no guarantee that gaps cannot occur (D28, decision 106; 6.11.4, 6.11.5) | D25, decision 93; D28 | U-G1, PG-G11 | no |
-| O-32i | Scope of the 190 s watchdog | **Open** (new, D28): decisions 102 and 106 speak of the total runtime of the HTTP call; 6.11.1 and HT-3 bound the time until the response headers and leave the body to the read timeout and progress heartbeats | D28; 6.11.1 | HT-1, HT-3 | **yes**, before WP6 |
+| O-32i | Scope of the 190 s watchdog | **Open** (new, D28): decisions 102 and 106 speak of the total runtime of the HTTP call; 6.11.1 and HT-3 bound the time until the response headers and leave the body to the read timeout and progress heartbeats *Proposal 2026-12-23 (not approved):* for LL2 the watchdog covers the whole call until the body is read; Space-Track outside WP6 (6.11.8 (8)). | D28; 6.11.1 | HT-1, HT-3 | **yes**, before WP6b |
 | O-32j | Connect timeout | **Decided**: 10 s, bounds only the establishment of the connection (D28, decision 104; recorded by the owner under the label O-32a; code introduced 2026-12-22) | D28 | LL2-1, U-G1 | no |
 | O-32k | Read timeout | **Decided**: 30 s; the total HTTP deadline of 190 s including the watchdog stays leading (D28, decision 105; recorded by the owner under the label O-32c; code introduced 2026-12-22). Applicability to LL2 and Space-Track, and to pool and write: O-39 | D28 | LL2-1, U-G1 | applicability only (O-39) |
 | O-33 | Throttle request when the own run has ended | **Decided**: always `LL2ImportRunNotRunningError`, never D14 (9.5) | D24, decision 87 | — (LL2-15, LL2-15b) | no |
@@ -6795,14 +7898,17 @@ the decision does not replace it.
 | O-36 | Mutual order of the hard refusals in gate check 4 and the hook contract | **Decided** (D29, decision 112): `extra_refusal` → `schedule_allows` → `class_slot` → account-wide windows; first applicable refusal decides; structured hook result (`outcome`, `reason`, `error_category`); hooks run by the register, read-only; `decide()` pure; categories `authentication`, `rate_limit`, `configuration` (5.1.1, 5.3) | D28, decision 111; D29 | D-1 … D-12, RG-13 | no |
 | O-37 | Zero-row gate update and zero-row finalisation | **Decided** (D29, decision 113): variant A — re-read in the same transaction; a proven recovery (`not_sent`/`unknown` with `interrupted`) is an expected interruption; any impossible state is `RequestRegisterInvariantError` (subclass of `RequestRegisterUnavailable`); an uncertain commit stays `RequestRegisterUnavailable`; a finish overtaken by recovery logs a warning and returns normally, no second attempt (5.2.1, rule 7) | D28, decisions 100, 110; D29 | RG-8 … RG-11 | no (run category of the invariant error decided by D30, decision 117: `internal_error`) |
 | O-38 | Exception classes for parameter, allowlist and sensitive-value failures | **Decided** (D29, decision 114): `RequestParameterError` with `RequestParameterNotAllowed`, `RequestParameterInvalid`, `SensitiveRequestParameter`, not subclasses of `ServiceValidationError`; run `internal_error`, never a record failure; only safe paths in messages and logs; `RequestRegisterConfigurationError` (`configuration`) for a missing policy or unknown scope (5.1.2, 5.5). Base class `Exception`, not `ValueError` (D30, decision 118); the configuration error outside the `RequestRegisterUnavailable` hierarchy, distinct from a hook's `configuration` refusal (D30, decision 119); redaction failure → fixed `error_summary_redaction_failed` (D30, decision 120) | D28, decision 110; D29; D30 | RG-7, RG-12, RG-14, RG-15; IC-3, IC-4 (WP6) | no |
-| O-39 | Applicability of the read timeout of 30 s | **Open** (new, D28): whether decision 105 changes the existing LL2 default (`read_timeout_seconds = 60.0`), applies to the Space-Track client, and also changes the pool and write timeouts that today equal the read timeout | D28, decision 105 | LL2-1, U-G1 (WP6) | **yes**, before WP6 |
-| O-40 | Importer lock timeout: setting name and value | **Open** (new, D28): a separate, independently configurable setting (decision 101); not derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`; no default assumed | D28, decision 101 | PG-G10 (WP6) | **yes**, before WP6 |
+| O-39 | Applicability of the read timeout of 30 s | **Open** (new, D28): whether decision 105 changes the existing LL2 default (`read_timeout_seconds = 60.0`), applies to the Space-Track client, and also changes the pool and write timeouts that today equal the read timeout *Proposal 2026-12-23 (not approved):* LL2 read timeout 30 s, write and pool follow it; Space-Track outside WP6 (6.11.8 (7)). | D28, decision 105 | LL2-1, U-G1 (WP6) | **yes**, before WP6b |
+| O-40 | Importer lock timeout: setting name and value | **Open** (new, D28): a separate, independently configurable setting (decision 101); not derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`; no default assumed *Proposal 2026-12-23 (not approved):* `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` = 30 s, `L < L_imp ≤ W_stmt`, including run creation (Q9); the completion guard uses `L` instead (D33, decision 134) (6.11.8 (6)). | D28, decision 101 | PG-G10 (WP6) | **yes**, before WP6b |
 | O-42 | WP8 and the generic parts of WP6 | **Open** (new, 2026-12-22): budget mechanism, deadline/watchdog, start-up checks and `commit_heartbeat` call sites are placed in WP6; with that placement WP8 depends on WP6 (section 1). Whether these generic parts move to a separate work package is not decided; no split is made in this document | D28, decision 108 | — | before WP8 |
-| O-45 | Final LL2 parameter allowlist mapping (9.3: request types, call sites, stored keys per type, value rules) | **Open** (new, 2026-12-22; WP6): the mapping of 9.3 is marked [Proposal] and is **not** a definitively approved decision; decision 57 is not changed by this entry. WP4 implements the proposed mapping provisionally in `LL2RequestPolicy`, unused by the importer. WP6 must review and record the mapping explicitly before the LL2 importer integration relies on it | 9.3; WP4 implementation report 2026-12-22 | — (WP6 specifies the tests) | before the WP6 importer integration |
+| O-45 | Final LL2 parameter allowlist mapping (9.3: request types, call sites, stored keys per type, value rules) | **Open** (new, 2026-12-22; WP6): the mapping of 9.3 is marked [Proposal] and is **not** a definitively approved decision; decision 57 is not changed by this entry. WP4 implements the proposed mapping provisionally in `LL2RequestPolicy`, unused by the importer. WP6 must review and record the mapping explicitly before the LL2 importer integration relies on it *Proposal 2026-12-23 (not approved):* required and optional keys per type, `limit` ≤ 100, `offset` ≤ 20,000, canonical lowercase UUIDs, non-canonical ids refused before `plan`, one parameter builder (9.3.1). **Decided** (D34, decisions 147–150, 2026-12-23): closed allowlist of the seven types with required, optional and forbidden keys; one central builder; the `LaunchCore` UUID normalisation kept (the refusal proposal withdrawn); `limit` ≤ 100, `offset` 0–20,000 with the paging start-up check; a deviating next-page `limit` fail-closed, the LL2 `limit` contract an external verification requirement (9.3.1). | 9.3; WP4 implementation report 2026-12-22 | — (WP6 specifies the tests) | no (decided; implementation WP6a) |
 | O-44 | Retry validation in `plan`: error class and protection of R6 against concurrent retries | **Decided** (D31, decisions 121, 121a, 121b): R1–R6 before the insert, `RequestParameterInvalid`, no new class; L-prev `FOR NO KEY UPDATE` after the unlocked first read, R6 check after the lock, one transaction; 23505 on `uq_external_api_requests_retry_of` → `RequestRegisterInvariantError`; other database errors fail closed; no new constraint, no migration (5.4.1) | D31 | **RT-1 … RT-12, PG-L16 … PG-L19** | no; implemented with the owner's explicit permission and tested (2026-12-22, not committed; formal acceptance of WP4 pending) |
-| D32 | WP5 recovery specification (no O-point) | **Decided** (D32, decisions 122–129, 2026-12-22): recovery flow with one shared stale query builder; errors and exit codes 0/4/1 (`4` checked as free); lock timeout per scope, also for the backstop; reporting without request ids; fixed summaries; backstop only in `ingestion fail-stale`; missing link = integrity finding `missing_account_scope_link`, exit code 1; `interrupted` reserved for recovery and the backstop (7.1–7.3, 5.1.2, 5.2.1) | D32; design doc 17.27 | **PG-K2 … PG-K4, PG-K8, PG-K9, PG-L10 … PG-L12, PG-L20, PG-L21a … c, PG-G1b, PG-G4b, PG-G13, PG-C1 … PG-C5**; CLI-4 … CLI-7 (CLI-6a, CLI-6b), FS-1, RG-16; PG-C6 optional | no; WP5 implementation needs separate, explicit permission (not started) |
+| D32 | WP5 recovery specification (no O-point) | **Decided** (D32, decisions 122–129, 2026-12-22): recovery flow with one shared stale query builder; errors and exit codes 0/4/1 (`4` checked as free); lock timeout per scope, also for the backstop; reporting without request ids; fixed summaries; backstop only in `ingestion fail-stale`; missing link = integrity finding `missing_account_scope_link`, exit code 1; `interrupted` reserved for recovery and the backstop (7.1–7.3, 5.1.2, 5.2.1) | D32; design doc 17.27 | **PG-K2 … PG-K4, PG-K8, PG-K9, PG-L10 … PG-L12, PG-L20, PG-L21a … c, PG-G1b, PG-G4b, PG-G13, PG-C1 … PG-C5**; CLI-4 … CLI-7 (CLI-6a, CLI-6b), FS-1, RG-16; PG-C6 optional | no; WP5 implementation needs separate, explicit permission (not started) *Status D33 (2026-12-23):* WP5 implemented, tested and formally accepted (decision 130). |
+| D33 | WP5 acceptance and WP6 design decisions (no O-point) | **Decided** (D33, decisions 130–140, 2026-12-23): WP5 implemented, tested and accepted (precondition of decision 108 met); completion guard with invariant A on the database level and B in-process (seal), `plan` unchanged; scope → run lock order of the guard as an explicit exception for importer transactions; open requests → `failed`/`internal_error`/`open_requests_at_completion: planned=N sending=M`; `L` for the guard (decision 97 extended, exception to 101); completion lock timeout: rollback, no retry, no run-only failure transaction, run stays `running`, exit 1, `fail-stale` later; N3 with decision 113 unchanged; N4; transaction hygiene before every HTTP attempt; WP6a not operational before WP6b with a fail-closed start-up refusal; `transaction_timeout` outside WP6 (6.12, 6.11.2, 6.2, 6.3) | D33; design doc 17.28 | CG-1 … CG-9, HY-1, HY-2, N3-1, N4-1, SU-1 (6.12.12; 6.12.11 before D34) | no; WP6a implemented and tested (formal final acceptance pending); WP6b not started and needs separate, explicit permission |
+| O-46 | Run-only failure path versus a foreign gate | **Open** (new, 2026-12-23, D33): the existing failure path (6.11.3 L7) fails a run with L-run only; by the reasoning of decision 135 a gate of another actor that has read `running` under L-scope could still commit `sending` afterwards. For the importer's own requests invariant B excludes it. Whether the failure path should also take L-scope first, or the window is accepted, is not decided (6.12.6) **Decided** (D34, decision 141, 2026-12-23): the failure of a `running` run goes through the terminal transition guard (scope → run, `L`, no run-only fallback); architecture test; limited `pending → failed` exception (6.12.3, 6.12.5, 6.12.6). | D33, decisions 131, 135 | — | no (decided; implementation WP6a) |
+| D34 | Remaining WP6a decisions (O-45, O-46, N3) | **Decided by the owner and formally approved** (D34, decisions 141–150, 2026-12-23; the formal approval was pending when recorded): terminal transition guard for completion and failure including L7, architecture test, limited `pending → failed` exception (141); failure-transition lock timeout `L`, `55P03` without run-only fallback, original error primary (142); precise invariant A (143); `FinishOutcome` (144); `HookResult` refuses `interrupted` (145); controls A and B, `transport_error`/`possibly_delivered = false` after a failed control B, heartbeat before every attempt (146); LL2 request policy and builder (147), UUID normalisation kept (148), `limit`/`offset` bounds and paging start-up check (149), next-page `limit` fail-closed with an external verification requirement (150) (6.12, 9.3.1) | D34; design doc 17.29 | CG-*, TT-1 … TT-9, N3-1 … N3-6, HK-1, HY-1 … HY-8, N4-1, SU-1, AL-1 … AL-13 (6.12.12) | no; WP6a implemented and tested under separate permission (WP6a status update in the introduction); formal final acceptance pending; not operational before WP6b (decision 139) |
 | O-43 | Run category of `RequestRegisterInvariantError` | **Decided** (D30, decision 117): `internal_error`, summary `register_invariant_violation`; the class stays a subclass of `RequestRegisterUnavailable` (fail-closed safe stop); WP6 classifies it before the general `RequestRegisterUnavailable` mapping; run classification and register safety are separate aspects (5.1.2, 9.6) | D29, decision 113; D30 | RG-9 (WP4, hierarchy); IC-1 (WP6, run category) | no (mapping code in WP6) |
-| O-41 | Technique of the transaction budget | **Open** (new, D28): `W` is decided (decision 103); whether the mechanism is option 1 of 6.11.3 (client-side `before_cursor_execute` hook setting `statement_timeout` to the remaining budget) is not separately decided | D28, decisions 103, 107 | PG-G9 (WP6) | **yes**, before WP6 |
+| O-41 | Technique of the transaction budget | **Open** (new, D28): `W` is decided (decision 103); whether the mechanism is option 1 of 6.11.3 (client-side `before_cursor_execute` hook setting `statement_timeout` to the remaining budget) is not separately decided *Conditional proposal 2026-12-23 (not approved):* S2b + S2c on a separate lazy ingestion engine, `W_stmt` = 140 s, `I_idle` = 10 s within `W` = 150 s; ε not bounded; conditions BG-6, BG-7, I-1, BG-9 (6.11.8 (1)–(4)). Precondition approved: decision 138. | D28, decisions 103, 107 | PG-G9 (WP6) | **yes**, before WP6b |
 
 **PostgreSQL proofs that must pass before the register and the LL2
 integration are accepted** (none of them has been run): PG-L1 with
@@ -7112,6 +8218,8 @@ a decision of the owner.
 | `backend/tests/ingestion_support.py` | WP1: a helper that prepares runs with database-relative timestamps (6.7); WP3: seed scopes in `pg` | WP1, WP3 |
 | `backend/tests/ll2_fake.py`, LL2 and ingestion tests | WP1: rewritten heartbeat and stale assertions that relied on an injected application clock, `test_retrieved_at_is_set_by_the_service` rewritten as PG-K7 (section 6.7), and the WP1 tests of section 1.1, including PG-L15/PG-L15n; later: setup (register fake, scope key) and the new tests of section 12, each with the work package that introduces the functionality (section 1.1); WP9: completion of the matrix | WP1, WP3–WP9 |
 | `backend/tests/` (WP5 tests, D32) | the WP5 tests of 1.1 (6.6, 6.11.7, 12.2.2, 12.3, 12.6), for example in new files for recovery concurrency and the `fail-stale` command, with the support helpers they need (stale runs relative to the database clock, a run without a link in the disposable test schema for CLI-7); rewrites of `test_fail_stale`, `test_stale_running_runs_are_detected_and_failed` and `test_stale_handling_skips_a_run_that_is_registering` [Proposal: file names] | WP5 |
+| WP6a and WP6b (D33, 2026-12-23; WP6a since implemented, WP6b not started) | WP6a [Approved design, D33]: a completion-guard module in `backend/app/ingestion/requests/` (for example `completion.py`) with the flow of 6.12.3; sealing of `LL2Client` and `RequestRegister`; the before-attempt `commit_heartbeat` and the session check of 6.12.9 in the client; N3/N4 handling in `importer.py` (6.12.7, 6.12.8; the return value of the finish methods only if the owner approves the proposal of 6.12.7); the completion-lock-timeout report and exit code 1 in `commands.py`; the fail-closed start-up refusal of 6.12.10 in the `ll2-import` start path; the allowlist, builder and UUID rule of 9.3.1 only once O-45 is approved. WP6b [Proposal, 6.11.8, not approved]: `create_ingestion_engine` and the budget listeners (new module, used by `cli.py` for `ll2-import` run commands only), `RequestRegisterBudgetExceeded` in `requests/errors.py`, `vocabulary.py` and `register._transaction`, the SQLSTATE classification in `importer._classify_failure`, `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` in `config.py`, LL2 timeouts in `launch_library_2/config.py`, the watchdog in `client.py`, the start-up check additions; tests 6.11.8 (11) and 6.12.12 (6.12.11 before D34) with a fixture `ingestion_pg` | WP6a, WP6b |
+| WP6a additions (D34, 2026-12-23; since implemented in WP6a) | the terminal transition guard module (for example `requests/run_termination.py`) for completion **and** failure, used by `importer._complete` and the failure path of `importer._execute`; an architecture test (TT-9); `FinishOutcome` in `requests/register.py` and the package exports (decision 144, a WP4 change); the `interrupted` refusal in `HookResult` (`requests/policy.py`, decision 145, a WP4 change); controls A and B in the LL2 client with `finish_transport_error(possibly_delivered=False, internal_error, transport_not_started)` (decision 146); the LL2 policy, builder and paging start-up check of 9.3.1 (`requests/policy.py`, LL2 client, a builder module, LL2 configuration or start-up check; decisions 147–150); tests of 6.12.12 | WP6a |
 | `docs/data-model.md`, `docs/ll2-ingestion-design.md` | describe the new tables and the LL2 registration | WP9 |
 
 Configuration: `INGESTION_STALE_AFTER_MINUTES` (decision 67),
@@ -7150,6 +8258,8 @@ SQLAlchemy and Alembic are present).
 | Run category of the invariant error, base class of the parameter errors, configuration error outside the unavailable hierarchy, redaction fallback | D30, decisions 117–120 (17.1, 17.25); worked out in 1, 5.1.1, 5.1.2, 5.2.1, 5.5, 6.11.2, 9.4, 9.6, 12.2.2, 13, 14 |
 | Retry validation R1–R6 in `plan`, L-prev and the R6 check after the lock, mapping of the retry unique violation | D31, decisions 121, 121a, 121b (17.1, 17.26); worked out in 3.4, 5.1.2, 5.2, 5.4.1, 6.1, 6.2, 6.6, 12.2.3, 13 |
 | WP5 recovery specification: flow with one shared stale query builder, errors and exit codes, lock timeout per scope (also backstop), reporting, summaries, backstop placement, missing scope link, reserved category `interrupted` | D32, decisions 122–129 (17.1, 17.27); worked out in 1, 1.1, 5.1, 5.1.2, 5.2, 5.2.1, 6.4, 6.6, 6.11.2, 6.11.7, 7.1–7.3, 12.2.2, 12.3, 12.6, 13, 14 |
+| WP5 acceptance; completion guard (invariants A and B, seal, scope → run, open requests, lock timeout `L`, timeout handling), N3, N4, transaction hygiene, WP6a not operational before WP6b, `transaction_timeout` outside WP6 | D33, decisions 130–140 (17.1, 17.28); worked out in 1, 6.1–6.3, 6.11.2, 6.11.3, 6.11.5, 6.12, 9.2, 13, 14; proposals (not decided) in 6.11.8 and 9.3.1 |
+| Terminal transition guard for completion and failure, failure-transition lock timeout, precise invariant A, `FinishOutcome`, `HookResult` without `interrupted`, transaction controls A and B, LL2 request policy, builder, UUID normalisation, paging bounds, next-page `limit` | D34, decisions 141–150 (17.1, 17.29); worked out in 1, 1.1, 5.4.1, 6.1–6.3, 6.11.2, 6.11.3, 6.11.8, 6.12, 9.2, 9.3, 9.3.1, 13, 14 |
 | Risks | §14 |
 
 ---
@@ -7182,3 +8292,7 @@ SQLAlchemy and Alembic are present).
 | 2026-12-22 | Decision group **D31** (decisions 121, 121a and 121b, design document 17.26) after the WP4 implementation (documentation and test specification only; no code, test, configuration, migration, database, container or API action). Records that the implemented WP4 left the retry rules of 3.4 to the insert guard, contrary to decision 83. Added: status update (1); test assignment of RT-1 … RT-12 and PG-L16 … PG-L19 (1.1); D31 notes in 3.4; `RequestParameterInvalid` for R1–R6, the retry unique violation as `RequestRegisterInvariantError` and the rule that database errors are never translated into parameter errors (5.1.2); the planning row of 5.2; new 5.4.1 (rules R1–R6, order and transaction boundaries with the R6 check after the lock, lock mode, behaviour of A and B including A's rollback, backstop and error mapping, deadlock argument); L-prev in 6.1 and 6.2; PG-L16, PG-L16r, PG-L16t, PG-L17, PG-L18, PG-L19 in 6.6; new 12.2.3 (RT-1 … RT-12); O-44 decided (13); 14; 15. No new constraint, no migration. D29 (112–116) and D30 (117–120) unchanged. The retry validation is not implemented and needs separate permission. |
 | 2026-12-22 | WP4 documentation completion after the read-only WP4 completion check (documentation only; no code, test, configuration, migration, database, container or API action): PG-L16 describes both pause points (`plan:after_lock`, `plan:after_insert`), PG-L16r refers to variant (b) and its rollback through the test hook, PG-L16t names `plan:after_lock` (6.6); status markers updated for the implemented and tested WP4 and D31 (status line, D31 status update and a new status update in 1; 1.1; 5.4.1; PG-L4 detail; 6.11.7; 12.2.1–12.2.3; O-44; 14; full suite 2756 passed, 0 failed, 0 errors, 0 skipped with PostgreSQL); new open point O-45, final LL2 allowlist mapping before the WP6 importer integration (9.3, 13, 13.1). No decision changed; formal acceptance of WP4 pending. |
 | 2026-12-22 | Decision group **D32** (decisions 122–129, design document 17.27) after the two read-only WP5 design reviews (documentation and test specification only; no code, test, configuration, migration, database, container, API or Git action; the WP5 implementation is not started and not accepted). Status line and a new status update in 1 (WP1–WP4 formally accepted according to the owner; WP5 design approved). Section 1: WP5 row. 1.1 (3): new WP5 row (PG-K8, PG-K9, PG-L20, PG-L21a–c, PG-G13, PG-C1–C5, FS-1, CLI-4–CLI-7 with CLI-6a/CLI-6b, RG-16 mandatory; PG-C6 optional). 5.1: `register.py`, `recovery.py`, `liveness.py`. 5.1.2: `RequestParameterInvalid` row and the reserved category `interrupted`. 5.2: recovery summaries. 5.2.1 rule 7: addition on the reserved category (decision 113 unchanged). 6.4: new scenarios. 6.6: PG-K8, PG-K9, PG-L20, PG-L21a–c and the detailed setup of PG-K2, PG-K3 and PG-L21. 6.11.2: recovery row refined (decisions 123, 124). 6.11.7: PG-G1b and PG-G4b made precise, new PG-G13. 7.1: "Flow after D32" (original sketch kept as history). 7.2: "Backstop after D32". 7.3: error handling, three transaction states, reporting and exit codes 0/4/1 (exit code 4 checked as free). 12.2.2: RG-16. 12.3: PG-C1–C5 assigned to WP5 and made precise, PG-C6 optional. 12.6: CLI-4, CLI-5, CLI-6a, CLI-6b, CLI-7, FS-1 and the test rewrites. 13: D32 in the introduction, O-2 and O-4 made precise, new row D32. 14: WP5 rows. 15: D32 reference. D29 (112–116), D30 (117–120) and D31 (121, 121a, 121b) unchanged; no Approved decision changed. All WP5 tests are planned; none written or run. |
+| 2026-12-23 | Decision group **D33** (decisions 130–140, design document 17.28) after the read-only WP6 design audit and the owner's decision note (documentation only; HEAD `b6f4bb7`, working tree clean before the change; no code, test, configuration, migration, database, container, API or Git action; WP6a and WP6b not started). Status line and a new status update at the top: WP5 implemented, tested and formally accepted (decision 130), the earlier "not started and not accepted" statements kept as history; decision 108 refers to that acceptance. Section 1: WP6 row (WP6a/WP6b, decision 139) and the status of decision 108. 6.1–6.3: the completion guard as the only importer transaction with L-scope (scope → run), point 4 exception and the no-cycle argument for its L-run wait; 5.4.1 bullet. 6.11.2: holders of L-scope, the extension of decision 97, the completion-guard row of the lock-timeout table, the exception to decision 101. 6.11.3 L6 and status note; 6.11.1, 6.11.4, 6.11.5 pointers. New 6.11.8: the conditional WP6b design (O-41 S2b + S2c, values `W_stmt` 140 s and `I_idle` 10 s, ε, conditions BG-6, BG-7, I-1, BG-9, ingestion engine, error classification by SQLSTATE, O-40, O-39, O-32i, O-32c, `B_bounded` and start-up check), **proposal, not approved**. New 6.12: completion guard and flow, seal, open requests, completion lock timeout without a run-only failure transaction and its reasoning, O-46, N3 (with the fact that the finish methods return `None` in both cases), N4, transaction hygiene, WP6a not operational before WP6b, tests. 9.2 wiring; new 9.3.1: the O-45 allowlist, UUID rules and one parameter builder, **proposal, not approved**. 13: rows O-32c, O-32i, O-39, O-40, O-41, O-45 annotated, new rows D33 and O-46. 14, 15 updated. D29–D32 unchanged. |
+| 2026-12-23 | Decision group **D34** (decisions 141–150, design document 17.29) after the final read-only WP6 audit (documentation only; HEAD `b6f4bb7` with the uncommitted D33 documentation round in the working tree, kept; no code, test, configuration, migration, database, container, API or Git action; WP6a and WP6b not started). Status line and status update D34. Section 1 WP6 row, 1.1 test assignment, 5.4.1, 6.1–6.3: the completion guard generalised to the terminal transition guard for completion and failure. 6.11.2: holders, extension of decision 97 by decision 142, failure-transition row of the lock-timeout table, the exception to decision 101 now covering the failure transition (the D33 wording that put L7 under O-40 kept as history). 6.11.3 L7. 6.11.8 (6): the failure path removed from the proposed O-40 scope; the WP6b conditions otherwise unchanged. 6.12 rewritten: precise invariant A, terminal transition guard with completion and failure flows and the limited `pending → failed` exception, failure-transition timeout, O-46 closed, `FinishOutcome`, N4 update, controls A and B with `transport_error`/`possibly_delivered = false`, heartbeat before every attempt, the `HookResult` refusal of `interrupted`, test matrix. 9.2, 9.3; 9.3.1 rewritten as the decided LL2 request policy (the uppercase-refusal proposal withdrawn; the next-page `limit` an external verification requirement). 13: O-45 and O-46 decided, new row D34. 14, 15. D29–D33 unchanged except the named extensions and refinements. |
+| 2026-12-23 | **WP6a implementation** (WP6a.1 request policy and register; WP6a.2 terminal transition guard, transaction controls and importer; WP6a.3 validation, accepted by the owner) under the owner's separate, explicit permission after the formal approval of D34 (HEAD `b6f4bb7`, uncommitted working tree; no migration, no API or frontend change, no WP6b work). WP6a.3 results on the isolated PostgreSQL 16 test database: 3056 passed, 0 failed, 0 errors, 0 skipped; without a database 1916 passed and 1140 PostgreSQL tests skipped by convention; 690 repeated concurrency executions passed (500 + 190), no deadlock. See the WP6a status update in the introduction |
+| 2026-12-23 | **WP6a completion round** after the final read-only code audit (result: go with points of attention; no blocker, no high finding), findings F-01 to F-08: status of this document and of the design document corrected (F-01); tests of the `not_executed` and `uncertain` outcomes of the failure transition with `format_report` assertions (F-02); the lock-timeout test now proves exactly one attempt (F-03); `interrupted` re-checked when the gate processes a hook result and before it writes a refusal, `RequestPolicyInvariantError` (`internal_error`, rollback, register usable) (F-04, decisions 129 and 145 unchanged); best-effort report counts that never mask the original error (F-05, N4 unchanged); `commit_heartbeat` docstring and `LOOKUP_BATCH_SIZE` derived from `LL2_MAX_IDS` (F-08). Results: full backend suite on the isolated PostgreSQL 16 test database 3067 passed, 0 failed, 0 errors, 0 skipped; without a database 1918 passed and 1149 PostgreSQL tests skipped by convention; concurrency suites repeated five times, 465 executions passed, no deadlock. No decision changed; formal final acceptance of WP6a pending; WP6a not operational (decision 139); WP6b not started |

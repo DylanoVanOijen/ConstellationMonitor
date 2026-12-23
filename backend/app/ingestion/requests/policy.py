@@ -9,9 +9,13 @@
   decision 112). Hooks **only read**: no INSERT, UPDATE, DELETE, no
   explicit lock, no HTTP.
 * ``HookResult``: the structured result of a hook (``outcome``,
-  ``reason``, ``error_category``).
-* ``LL2RequestPolicy``: the concrete LL2 policy (types, classes and the
-  parameter allowlist of section 9.3; none of the hooks applies).
+  ``reason``, ``error_category``). The reserved category
+  ``interrupted`` is refused at construction (D34, decision 145): only
+  ``recovery.py`` writes it.
+* ``LL2RequestPolicy``: the concrete LL2 policy: the closed allowlist of
+  the seven request types with required and optional keys, fixed
+  values, combination rules and value bounds of section 9.3.1 (D34,
+  decisions 147-150); none of the hooks applies.
 * ``ScopeRequestPolicy`` and ``SCOPE_REQUEST_POLICIES``: the account
   windows and non-counting classes, once per account scope, in an
   explicit in-code registry keyed by the scope key (D28 decision 111;
@@ -31,7 +35,7 @@ from app.ingestion.requests.errors import (
     RequestParameterInvalid,
     RequestParameterNotAllowed,
 )
-from app.ingestion.requests.vocabulary import ERROR_CATEGORIES
+from app.ingestion.requests.vocabulary import ERROR_CATEGORIES, RECOVERY_ERROR_CATEGORY
 from app.models.external_api import REQUEST_IDENTIFIER_PATTERN
 
 _IDENTIFIER = re.compile(REQUEST_IDENTIFIER_PATTERN)
@@ -46,7 +50,9 @@ class HookResult:
 
     ``allowed``: ``reason`` and ``error_category`` are empty.
     ``refused``: a stable ``reason`` code and an ``error_category`` from
-    the request error categories.
+    the request error categories, never ``interrupted`` (D34, decision
+    145: reserved for recovery; refused here, at construction, before
+    the gate writes anything).
     """
 
     outcome: Literal["allowed", "refused"]
@@ -62,6 +68,10 @@ class HookResult:
                 raise ValueError("a refused hook result needs a stable reason code")
             if self.error_category not in ERROR_CATEGORIES:
                 raise ValueError("a refused hook result needs a request error category")
+            if self.error_category == RECOVERY_ERROR_CATEGORY:
+                raise ValueError(
+                    "a hook result cannot use the error category reserved for recovery"
+                )
         else:
             raise ValueError("hook outcome must be 'allowed' or 'refused'")
 
@@ -132,31 +142,64 @@ def describe_type(request_type: object) -> str:
 LL2_CLASS_API = "ll2_api"
 LL2_CLASS_THROTTLE_STATUS = "ll2_throttle_status"
 
-_LL2_FILTER_KEYS = frozenset({
-    "net__gte", "net__lte", "include_suborbital",
-    "last_updated__gte", "last_updated__lte",
-})
-_LL2_LISTING_KEYS = frozenset({"mode", "limit"}) | _LL2_FILTER_KEYS
+LL2_MAX_IDS = 50  # the LL2 importer derives LOOKUP_BATCH_SIZE from this (9.3.1 (3))
+LL2_MAX_LIMIT = 100  # MAX_PAGE_SIZE of the LL2 adapter (9.3.1 (3))
+LL2_MAX_OFFSET = 20_000  # D34, decision 149
 
-# Section 9.3 [Approved, decision 57; mapping Proposal].
-LL2_REQUEST_TYPES: dict[str, tuple[str, frozenset[str]]] = {
-    "launch_window_list": (LL2_CLASS_API, _LL2_LISTING_KEYS),
-    "launch_count": (LL2_CLASS_API, _LL2_LISTING_KEYS),
-    "launch_next_page": (
-        LL2_CLASS_API, frozenset({"limit", "offset"}) | _LL2_LISTING_KEYS,
+
+@dataclass(frozen=True)
+class LL2TypeSpec:
+    """The closed parameter rules of one LL2 request type (9.3.1 (2))."""
+
+    request_class: str
+    required: frozenset[str]
+    optional: frozenset[str] = frozenset()
+    fixed: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def allowed(self) -> frozenset[str]:
+        return self.required | self.optional
+
+
+_SCOPE_REQUIRED = frozenset({"net__gte", "include_suborbital"})
+_LISTING_OPTIONAL = frozenset({"net__lte", "last_updated__gte", "last_updated__lte"})
+
+# Section 9.3.1 (1), (2) [Decided, D34, decision 147; decision 57 unchanged].
+LL2_TYPE_SPECS: Mapping[str, LL2TypeSpec] = {
+    "launch_window_list": LL2TypeSpec(
+        LL2_CLASS_API, frozenset({"mode", "limit"}) | _SCOPE_REQUIRED,
+        _LISTING_OPTIONAL, {"mode": "detailed"},
     ),
-    "launch_id_lookup": (LL2_CLASS_API, frozenset({"mode", "limit", "ids"})),
-    "launch_scope_check": (
-        LL2_CLASS_API,
-        frozenset({"mode", "limit", "net__gte", "net__lte",
-                   "include_suborbital", "ids"}),
+    "launch_count": LL2TypeSpec(
+        LL2_CLASS_API, frozenset({"mode", "limit"}) | _SCOPE_REQUIRED,
+        _LISTING_OPTIONAL, {"mode": "list", "limit": "1"},
     ),
-    "launch_detail": (LL2_CLASS_API, frozenset({"launch_id", "mode"})),
-    "throttle_status": (LL2_CLASS_THROTTLE_STATUS, frozenset()),
+    "launch_next_page": LL2TypeSpec(
+        LL2_CLASS_API, frozenset({"mode", "limit", "offset"}) | _SCOPE_REQUIRED,
+        _LISTING_OPTIONAL, {"mode": "detailed"},
+    ),
+    "launch_id_lookup": LL2TypeSpec(
+        LL2_CLASS_API, frozenset({"mode", "limit", "ids"}), frozenset(),
+        {"mode": "detailed"},
+    ),
+    "launch_scope_check": LL2TypeSpec(
+        LL2_CLASS_API, frozenset({"mode", "limit", "ids"}) | _SCOPE_REQUIRED,
+        frozenset({"net__lte"}), {"mode": "list"},
+    ),
+    "launch_detail": LL2TypeSpec(
+        LL2_CLASS_API, frozenset({"launch_id", "mode"}), frozenset(),
+        {"mode": "detailed"},
+    ),
+    "throttle_status": LL2TypeSpec(LL2_CLASS_THROTTLE_STATUS, frozenset()),
 }
-LL2_MAX_IDS = 50  # LOOKUP_BATCH_SIZE of the LL2 importer
 
-_DIGITS = re.compile(r"^[0-9]+$")
+# Request type -> (class, allowed keys); kept for callers of the WP4 name.
+LL2_REQUEST_TYPES: dict[str, tuple[str, frozenset[str]]] = {
+    name: (spec.request_class, spec.allowed) for name, spec in LL2_TYPE_SPECS.items()
+}
+
+# Canonical decimal integers: no sign, no leading zero (``0`` itself allowed).
+_CANONICAL_INT = re.compile(r"^(0|[1-9][0-9]*)$")
 _API_DATETIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _UUID = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
@@ -173,49 +216,76 @@ def _is_api_datetime(value: object) -> bool:
     return True
 
 
-def _is_uuid(value: object) -> bool:
+def is_canonical_uuid(value: object) -> bool:
+    """The canonical lowercase hyphenated form (9.3.1 (5), decision 148)."""
     return isinstance(value, str) and bool(_UUID.fullmatch(value))
+
+
+def canonical_int(value: object, minimum: int, maximum: int) -> bool:
+    """A canonical decimal integer string within ``[minimum, maximum]``."""
+    if not isinstance(value, str) or len(value) > 6 or not _CANONICAL_INT.fullmatch(value):
+        return False
+    return minimum <= int(value) <= maximum
 
 
 _LL2_VALUE_RULES = {
     "mode": lambda v: v in ("list", "detailed"),
-    "limit": lambda v: isinstance(v, str) and bool(_DIGITS.fullmatch(v)),
-    "offset": lambda v: isinstance(v, str) and bool(_DIGITS.fullmatch(v)),
+    "limit": lambda v: canonical_int(v, 1, LL2_MAX_LIMIT),
+    "offset": lambda v: canonical_int(v, 0, LL2_MAX_OFFSET),
     "net__gte": _is_api_datetime,
     "net__lte": _is_api_datetime,
     "last_updated__gte": _is_api_datetime,
     "last_updated__lte": _is_api_datetime,
     "include_suborbital": lambda v: v in ("true", "false"),
-    "launch_id": _is_uuid,
+    "launch_id": is_canonical_uuid,
     "ids": lambda v: (
         isinstance(v, list) and 0 < len(v) <= LL2_MAX_IDS
-        and all(_is_uuid(item) for item in v)
+        and all(is_canonical_uuid(item) for item in v)
+        and len(set(v)) == len(v)
     ),
 }
 
 
 class LL2RequestPolicy(RequestPolicy):
-    """Launch Library 2 (section 9.3). No windows, slots, schedules or
-    authentication rules: every hook keeps its neutral behaviour."""
+    """Launch Library 2 (section 9.3.1; D34, decisions 147-150). No
+    windows, slots, schedules or authentication rules: every hook keeps
+    its neutral behaviour.
+
+    Checks, in this order, each raising before anything is written: the
+    request type; the parameters are an object; every key is allowed for
+    the type (``RequestParameterNotAllowed``); every value meets its
+    value rule; fixed values; required keys; the combination rules (all
+    ``RequestParameterInvalid``). Messages name the type and the key,
+    never a value.
+    """
 
     def request_class_for(self, request_type: str) -> str:
-        entry = LL2_REQUEST_TYPES.get(request_type) if isinstance(request_type, str) else None
-        if entry is None:
+        return self._spec(request_type).request_class
+
+    @staticmethod
+    def _spec(request_type: object) -> LL2TypeSpec:
+        spec = LL2_TYPE_SPECS.get(request_type) if isinstance(request_type, str) else None
+        if spec is None:
             raise RequestParameterNotAllowed(
                 None, f"Unknown LL2 request type {describe_type(request_type)}"
             )
-        return entry[0]
+        return spec
 
     def validate_parameters(self, request_type: str, parameters: Mapping[str, Any]) -> None:
-        self.request_class_for(request_type)
-        _, allowed = LL2_REQUEST_TYPES[request_type]
+        spec = self._spec(request_type)
         if not isinstance(parameters, Mapping):
             raise RequestParameterInvalid(
                 request_type,
                 f"Parameters of LL2 request type '{request_type}' must be an object",
             )
+
+        def invalid(message: str) -> RequestParameterInvalid:
+            return RequestParameterInvalid(
+                request_type, f"LL2 request type '{request_type}': {message}"
+            )
+
         for key in sorted(parameters, key=str):
-            if not isinstance(key, str) or key not in allowed:
+            if not isinstance(key, str) or key not in spec.allowed:
                 path = key if isinstance(key, str) and _IDENTIFIER.fullmatch(key) else "(key)"
                 raise RequestParameterNotAllowed(
                     request_type,
@@ -228,6 +298,27 @@ class LL2RequestPolicy(RequestPolicy):
                     f"Parameter '{key}' of LL2 request type '{request_type}' "
                     "has an invalid value",
                 )
+        for key, value in spec.fixed.items():
+            if key in parameters and parameters[key] != value:
+                raise invalid(f"parameter '{key}' must have its fixed value")
+        missing = sorted(spec.required - set(parameters))
+        if missing:
+            raise invalid("missing required parameter(s) " + ", ".join(
+                f"'{key}'" for key in missing))
+        self._combinations(request_type, parameters, invalid)
+
+    @staticmethod
+    def _combinations(request_type: str, parameters: Mapping[str, Any], invalid) -> None:
+        has_gte = "last_updated__gte" in parameters
+        has_lte = "last_updated__lte" in parameters
+        if request_type == "launch_count":
+            if has_lte and not has_gte:
+                raise invalid("'last_updated__lte' needs 'last_updated__gte'")
+        elif has_gte != has_lte:
+            raise invalid("'last_updated__gte' and 'last_updated__lte' go together")
+        if request_type in ("launch_id_lookup", "launch_scope_check"):
+            if parameters["limit"] != str(len(parameters["ids"])):
+                raise invalid("'limit' must equal the number of ids")
 
 
 # --- Scope-wide policy ---------------------------------------------------------

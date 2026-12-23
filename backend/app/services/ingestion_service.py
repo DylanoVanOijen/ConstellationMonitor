@@ -888,8 +888,10 @@ def commit_heartbeat(
 
     Unlike the services, which only flush, this function commits on
     purpose. It is meant to be called by an importer at a safe boundary
-    in its own session, never by a service method. In this phase no
-    importer calls it yet. Requires PostgreSQL 13 or later.
+    in its own session, never by a service method. The LL2 importer
+    calls it before every HTTP attempt, during a long response body and
+    while waiting (WP6a; D34, decision 146), and before the completion
+    of the terminal transition guard. Requires PostgreSQL 13 or later.
     """
     xid = db.scalar(text("SELECT pg_current_xact_id_if_assigned()"))
     if xid is not None:

@@ -59,6 +59,9 @@ API_VERSION = "2.3.0"
 LAUNCHES_PATH = f"/{API_VERSION}/launches/"
 THROTTLE_PATH = f"/{API_VERSION}/api-throttle/"
 MAX_PAGE_SIZE = 100
+# The largest ``offset`` an LL2 request may carry (implementation design
+# 9.3.1 (3); D34, decision 149).
+MAX_OFFSET = 20_000
 # Bumped when the adapter's behaviour changes in a way that matters for
 # interpreting stored runs; recorded in every run's parameters.
 ADAPTER_VERSION = 1
@@ -181,3 +184,29 @@ def _positive_int(environ: Mapping[str, str], name: str, default: int) -> int:
     if parsed <= 0:
         raise ConfigurationError(f"{name} must be greater than zero")
     return parsed
+
+
+def check_paging_bounds(settings: LL2Settings) -> None:
+    """The paging start-up check of 9.3.1 (7) (D34, decision 149): the
+    LL2 importer refuses to start unless
+    ``(LL2_MAX_REQUESTS_PER_RUN - 1) * LL2_PAGE_SIZE <= 20,000``.
+
+    Every page costs one counted request and a pass starts at offset 0,
+    so with this budget no legitimate ``next`` page can carry an offset
+    above the fixed policy bound. Separate from the WP6b start-up refusal
+    of decision 139. Raises ``ConfigurationError`` (fail-closed)."""
+    page_size = settings.page_size
+    budget = settings.max_requests_per_run
+    for name, value in (("LL2_PAGE_SIZE", page_size),
+                        ("LL2_MAX_REQUESTS_PER_RUN", budget)):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise ConfigurationError(f"{name} must be a positive integer")
+    if page_size > MAX_PAGE_SIZE:
+        raise ConfigurationError(f"LL2_PAGE_SIZE cannot exceed {MAX_PAGE_SIZE}")
+    if (budget - 1) * page_size > MAX_OFFSET:
+        raise ConfigurationError(
+            "LL2 paging bound exceeded: (LL2_MAX_REQUESTS_PER_RUN - 1) x "
+            f"LL2_PAGE_SIZE = {(budget - 1) * page_size} is more than "
+            f"{MAX_OFFSET}, the largest offset an LL2 request may carry; "
+            "lower LL2_MAX_REQUESTS_PER_RUN or LL2_PAGE_SIZE"
+        )

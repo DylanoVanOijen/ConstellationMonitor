@@ -22,12 +22,20 @@ access (decision 115). Nothing is retried automatically; a gate call
 after ``DEFER`` is a regular re-evaluation of the same row (decision 98).
 
 The register writes with Core statements only and sends no HTTP request.
+
+WP6a (D33, decisions 131, 136; D34, decision 144): the four
+finalisations return a ``FinishOutcome`` (``FINISHED`` or
+``ALREADY_RECOVERED``); errors stay exceptions. ``seal()`` refuses every
+later ``plan`` in-process, before any database access (6.12.2), and
+``in_transaction()`` tells control B of 6.12.9 whether the register's
+own session holds a transaction.
 """
 
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import Enum
 from typing import Any, Literal
 
 from sqlalchemy import (
@@ -65,6 +73,8 @@ from app.ingestion.requests.errors import (
     RequestRegisterConfigurationError,
     RequestRegisterInvariantError,
     RequestRegisterLockTimeout,
+    RequestPolicyInvariantError,
+    RequestRegisterSealed,
     RequestRegisterUnavailable,
     SensitiveRequestParameter,
 )
@@ -111,6 +121,22 @@ _RETRY_OF_UNIQUE = "uq_external_api_requests_retry_of"
 _SAFE_PATH = re.compile(r"^[A-Za-z0-9_.\[\]]{1,100}$")
 
 StepHook = Callable[[str, Session], None]
+
+
+class FinishOutcome(str, Enum):
+    """Result of a finalisation (D34, decision 144; 6.12.7).
+
+    ``FINISHED``: the update changed exactly one row.
+    ``ALREADY_RECOVERED``: the update changed no row and the row, re-read
+    in the same transaction under the scope lock, has the recovery status
+    of the method with ``error_category = 'interrupted'`` (decision 113:
+    a warning is logged, no second attempt). Every other outcome is an
+    exception; an unreliable register is never reported through a
+    return value (decision 115).
+    """
+
+    FINISHED = "finished"
+    ALREADY_RECOVERED = "already_recovered"
 
 
 @dataclass(frozen=True)
@@ -244,6 +270,7 @@ class RequestRegister:
         self._run_id = import_run_id
         self._policy = policy
         self._unreliable = False
+        self._sealed = False
         # Test seam only (never set in production code): called at named
         # steps inside a register transaction.
         self._step_hook: StepHook | None = None
@@ -309,6 +336,22 @@ class RequestRegister:
     def unreliable(self) -> bool:
         return self._unreliable
 
+    @property
+    def sealed(self) -> bool:
+        return self._sealed
+
+    def seal(self) -> None:
+        """Refuse every later ``plan`` in-process (6.12.2; D33, decision
+        131). The finalisations of handles already planned stay
+        possible."""
+        self._sealed = True
+
+    def in_transaction(self) -> bool:
+        """Whether the register's own session holds a transaction
+        (control B, 6.12.9). After every completed operation it does not;
+        a closed session (unreliable register) holds none either."""
+        return self._session.in_transaction()
+
     def close(self) -> None:
         self._session.close()
 
@@ -342,6 +385,11 @@ class RequestRegister:
         ``RequestRegisterInvariantError``; other database errors keep the
         fail-closed mapping."""
         self._ensure_usable()
+        if self._sealed:
+            raise RequestRegisterSealed(
+                f"plan refused: the request register of import run {self._run_id} "
+                "is sealed"
+            )
         request_class = self._policy.request_class_for(request_type)
         if not isinstance(parameters, Mapping):
             raise RequestParameterInvalid(
@@ -422,11 +470,11 @@ class RequestRegister:
         category: str | None = None,
         summary: str | None = None,
         records_received: int | None = None,
-    ) -> None:
+    ) -> FinishOutcome:
         """``sending -> completed`` once response headers were received
         (decision 82)."""
         self._refuse_reserved_category(handle, category, "finish_completed")
-        self._finish(handle, "sending", "unknown", "finish_completed", {
+        return self._finish(handle, "sending", "unknown", "finish_completed", {
             "status": "completed",
             "http_status": http_status,
             "response_body_status": body_status,
@@ -442,21 +490,24 @@ class RequestRegister:
         possibly_delivered: bool,
         category: str = "network",
         summary: str | None = None,
-    ) -> None:
+    ) -> FinishOutcome:
         """``sending -> transport_error`` when no response headers were
-        received (decision 72)."""
+        received (decision 72), or, with ``possibly_delivered=False``, a
+        ``sending`` row whose request provably did not leave the client
+        (D19; control B of 6.12.9)."""
         self._refuse_reserved_category(handle, category, "finish_transport_error")
-        self._finish(handle, "sending", "unknown", "finish_transport_error", {
+        return self._finish(handle, "sending", "unknown", "finish_transport_error", {
             "status": "transport_error",
             "possibly_delivered": possibly_delivered,
             "error_category": category,
             "error_summary": self._safe_summary(summary, handle.id),
         })
 
-    def finish_unknown(self, handle: RequestHandle, *, summary: str | None = None) -> None:
+    def finish_unknown(self, handle: RequestHandle, *,
+                       summary: str | None = None) -> FinishOutcome:
         """``sending -> unknown`` for an error the client cannot classify
         (decision 71)."""
-        self._finish(handle, "sending", "unknown", "finish_unknown", {
+        return self._finish(handle, "sending", "unknown", "finish_unknown", {
             "status": "unknown",
             "error_category": "unknown_error",
             "error_summary": self._safe_summary(summary, handle.id),
@@ -464,10 +515,10 @@ class RequestRegister:
 
     def mark_not_sent(
         self, handle: RequestHandle, *, category: str, summary: str | None = None,
-    ) -> None:
+    ) -> FinishOutcome:
         """``planned -> not_sent`` for a request that will not be sent."""
         self._refuse_reserved_category(handle, category, "mark_not_sent")
-        self._finish(handle, "planned", "not_sent", "mark_not_sent", {
+        return self._finish(handle, "planned", "not_sent", "mark_not_sent", {
             "status": "not_sent",
             "error_category": category,
             "error_summary": self._safe_summary(summary, handle.id),
@@ -659,8 +710,19 @@ class RequestRegister:
 
     @staticmethod
     def _hook_result(result: object, hook: str) -> HookResult:
+        """Accept exactly a ``HookResult`` (no subclass, which could skip
+        its validation) and re-check the reserved category at processing
+        time (D34, decision 145): construction-time validation alone can
+        be bypassed by a manipulated object."""
         if not isinstance(result, HookResult):
             raise TypeError(f"policy hook {hook} must return a HookResult")
+        if type(result) is not HookResult:
+            raise RequestPolicyInvariantError(
+                f"policy hook {hook} must return exactly a HookResult, not a subclass")
+        if result.error_category == RECOVERY_ERROR_CATEGORY:
+            raise RequestPolicyInvariantError(
+                f"policy hook {hook} returned the error category "
+                f"'{RECOVERY_ERROR_CATEGORY}', which is reserved for recovery")
         return result
 
     def _window_facts(self, db: Session, now: datetime) -> tuple[WindowFact, ...]:
@@ -686,6 +748,12 @@ class RequestRegister:
 
     def _write_refusal(self, db: Session, handle: RequestHandle,
                        decision: GateDecision, row) -> None:
+        if decision.error_category == RECOVERY_ERROR_CATEGORY:
+            # Decision 129/145: the gate never writes ``interrupted``,
+            # whatever produced the decision; raised before the update.
+            raise RequestPolicyInvariantError(
+                f"gate refusal with the error category '{RECOVERY_ERROR_CATEGORY}' "
+                "is not allowed; only recovery writes it")
         if decision.reason == REASON_IMPORT_RUN_NOT_RUNNING:
             summary = (
                 f"import_run_not_running: import run {self._run_id} is no longer "
@@ -730,7 +798,7 @@ class RequestRegister:
             )
 
     def _finish(self, handle: RequestHandle, expected: str, recovered_status: str,
-                operation: str, values: dict[str, Any]) -> None:
+                operation: str, values: dict[str, Any]) -> FinishOutcome:
         def work(db: Session) -> bool:
             db.execute(
                 select(ExternalApiAccountScope.id)
@@ -764,6 +832,8 @@ class RequestRegister:
                 "Request already finalised by recovery; %s left it unchanged: "
                 "request_id=%s import_run_id=%s", operation, handle.id, self._run_id,
             )
+            return FinishOutcome.ALREADY_RECOVERED
+        return FinishOutcome.FINISHED
 
     # --- Transactions and safety --------------------------------------------
 

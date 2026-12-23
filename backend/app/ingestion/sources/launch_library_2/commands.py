@@ -30,6 +30,7 @@ from app.ingestion.sources.launch_library_2.config import (
     SOURCE_HOSTS,
     SOURCE_NAMES,
     LL2Settings,
+    check_paging_bounds,
 )
 from app.ingestion.sources.launch_library_2.importer import (
     ClientFactory,
@@ -62,6 +63,20 @@ EXIT_STUCK = 3
 # timeout (D32, decision 123; checked free on 2026-12-22).
 EXIT_INCOMPLETE = 4
 STATUS_RUN_LIMIT = 10
+
+# Run commands of ``ll2-import`` that start or resume a run (6.12.10).
+RUN_ACTIONS = ("initial", "incremental", "reconcile", "retry")
+
+# The WP6b conditions that must hold before WP6a may be used
+# operationally (D33, decision 139; implementation design 6.12.10,
+# 6.11.8). None of them exists in WP6a, so the refusal always applies;
+# there is deliberately no environment switch to bypass it.
+WP6B_START_CONDITIONS = (
+    "HTTP watchdog active (decision 102, O-32i)",
+    "importer lock timeout configured (decision 101, O-40)",
+    "transaction budget W configured and its mechanism active (decisions 103, 107, O-41)",
+    "heartbeat margin rule satisfied (decision 93)",
+)
 
 KIND_BY_COMMAND = {
     "initial": "initial",
@@ -184,6 +199,27 @@ def _settings(source_key: str, environ: Mapping[str, str]) -> LL2Settings:
     return LL2Settings.for_source(source_key, environ)
 
 
+def wp6b_start_conditions_missing() -> list[str]:
+    """The WP6b start conditions that are not met. In WP6a none of their
+    mechanisms exists, so every condition is missing (decision 139)."""
+    return list(WP6B_START_CONDITIONS)
+
+
+def run_start_refusal() -> str | None:
+    """The fail-closed start-up refusal of 6.12.10 (D33, decision 139)
+    for ``ll2-import initial|incremental|reconcile|retry``; ``None`` only
+    once every WP6b condition is met. ``status`` is never refused."""
+    missing = wp6b_start_conditions_missing()
+    if not missing:
+        return None
+    return (
+        "Configuration error: LL2 import runs are not enabled. The request "
+        "governance of phase 3.5.3 (WP6a) may not be used operationally before "
+        "WP6b is implemented and validated (decision 139). Missing: "
+        + "; ".join(missing)
+    )
+
+
 def format_report(report: ImportReport) -> str:
     lines = [
         f"Import run {report.import_run_id} ({report.kind}, attempt "
@@ -196,6 +232,11 @@ def format_report(report: ImportReport) -> str:
     ]
     if report.error_category:
         lines.append(f"  error: {report.error_category}: {report.error_summary}")
+    if report.stored_run_status and report.stored_run_status != report.status:
+        lines.append(f"  stored run status: {report.stored_run_status} (not changed by "
+                     "this command)")
+    for note in report.notes:
+        lines.append(f"  note: {note}")
     if report.warnings:
         lines.append(f"  warnings ({len(report.warnings)}):")
         lines += [f"  {w.line()}" for w in report.warnings]
@@ -223,6 +264,7 @@ def import_command(
     """``ll2-import initial|incremental|reconcile|retry``."""
     try:
         settings = _settings(source_key, environ)
+        check_paging_bounds(settings)  # D34, decision 149
     except ConfigurationError as exc:
         return EXIT_ERROR, f"Configuration error: {exc}"
     importer = LL2Importer(
@@ -238,7 +280,11 @@ def import_command(
             report = importer.run(KIND_BY_COMMAND[action])
     except LL2ImportError as exc:
         return EXIT_ERROR, f"Error: {exc}"
-    return (EXIT_ERROR if report.status == "failed" else EXIT_OK), format_report(report)
+    # Only a final, successful run status exits 0: a failed run, a
+    # completion lock timeout (still running) and an uncertain outcome
+    # exit 1 (decisions 135, 137, 142).
+    ok = report.status in ("completed", "completed_with_warnings")
+    return (EXIT_OK if ok else EXIT_ERROR), format_report(report)
 
 
 def status_command(

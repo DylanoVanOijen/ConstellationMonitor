@@ -47,8 +47,8 @@ def run_import(pg, registry, fake, action, clock=lambda: NOW, **kw):  # noqa: F8
     fake.server_time = clock
     return commands.import_command(
         pg, KEY, action, environ=dict(ENV, LL2_PAGE_SIZE="5"), registry=registry,
-        client_factory=lambda on_wait: fake.client(
-            commands._settings(KEY, dict(ENV, LL2_PAGE_SIZE="5")), on_wait),
+        client_factory=lambda hooks: fake.client(
+            commands._settings(KEY, dict(ENV, LL2_PAGE_SIZE="5")), hooks),
         clock=clock, **kw,
     )
 
@@ -93,9 +93,14 @@ def test_cli_main_dev_source_refused_in_production(pg, capsys) -> None:  # noqa:
 
 
 def test_cli_main_import_of_unregistered_source_makes_no_request(pg, capsys) -> None:  # noqa: F811
+    # WP6a (D33, decision 139; 6.12.10): every ll2-import run command is
+    # refused before the importer starts, so the refusal comes before the
+    # "not registered" check of the importer; still no request, no run.
     code = cli.main(["ll2-import", "initial", "--source", KEY],
                     session_factory=pg, environ=ENV)
-    assert code == 1 and "not registered" in capsys.readouterr().err
+    assert code == 1 and "not enabled" in capsys.readouterr().err
+    with pg() as db:
+        assert db.scalar(select(ImportRun)) is None
 
 
 def test_import_and_status_with_stuck_checkpoint(pg, registry) -> None:  # noqa: F811
@@ -142,7 +147,7 @@ def test_failed_import_exit_code_and_retry(pg, registry) -> None:  # noqa: F811
     fake.server_time = NOW + timedelta(hours=1)
     code, text = commands.import_command(
         pg, KEY, "initial", environ=ENV, registry=registry,
-        client_factory=lambda on_wait: fake.client(commands._settings(KEY, ENV), on_wait),
+        client_factory=lambda hooks: fake.client(commands._settings(KEY, ENV), hooks),
         clock=lambda: NOW,
     )
     assert code == 1 and "failed" in text and "configuration" in text

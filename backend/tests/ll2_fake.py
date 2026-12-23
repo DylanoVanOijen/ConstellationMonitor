@@ -21,6 +21,9 @@ from typing import Any
 
 import httpx
 
+from app.ingestion.requests.errors import RequestGateRefused
+from app.ingestion.requests.policy import LL2RequestPolicy
+from app.ingestion.requests.register import FinishOutcome, GateResult, RequestHandle
 from app.ingestion.sources.launch_library_2.client import LL2Client
 from app.ingestion.sources.launch_library_2.config import LL2Settings
 
@@ -64,6 +67,87 @@ def make_launch(number: int, last_updated: datetime | None,
     return launch
 
 
+class MemoryRegister:
+    """An in-memory stand-in for ``RequestRegister`` (tests only; 9.2):
+    validates parameters with the real LL2 policy, records every row and
+    its transitions, and can refuse a gate or report a recovered row."""
+
+    account_scope_key = "launch_library_2_production"
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.sealed = False
+        self.refuse: tuple[str, str] | None = None  # (reason, category) of the next gate
+        self.recovered: set[int] = set()              # handles reported ALREADY_RECOVERED
+        self.open_transaction = False
+        self._policy = LL2RequestPolicy()
+
+    def plan(self, request_type, parameters, *, retry_of=None, retry_reason=None):
+        assert not self.sealed, "plan after seal"
+        request_class = self._policy.request_class_for(request_type)
+        self._policy.validate_parameters(request_type, parameters)
+        row = {"id": len(self.rows) + 1, "type": request_type,
+               "parameters": copy.deepcopy(dict(parameters)), "status": "planned",
+               "retry_of": None if retry_of is None else retry_of.id,
+               "retry_reason": retry_reason}
+        self.rows.append(row)
+        return RequestHandle(row["id"], request_class, request_type)
+
+    def _row(self, handle) -> dict[str, Any]:
+        return self.rows[handle.id - 1]
+
+    def gate(self, handle):
+        row = self._row(handle)
+        assert row["status"] == "planned"
+        if self.refuse is not None:
+            reason, category = self.refuse
+            self.refuse = None
+            row.update(status="not_sent", error_category=category)
+            raise RequestGateRefused(reason, category, handle.id)
+        row["status"] = "sending"
+        return GateResult("allow", NOW)
+
+    def _finish(self, handle, expected, **values):
+        row = self._row(handle)
+        if handle.id in self.recovered:
+            return FinishOutcome.ALREADY_RECOVERED
+        assert row["status"] == expected, (row, expected)
+        row.update(values)
+        return FinishOutcome.FINISHED
+
+    def finish_completed(self, handle, *, http_status, body_status, category=None,
+                         summary=None, records_received=None):
+        assert category != "interrupted"
+        return self._finish(handle, "sending", status="completed", http_status=http_status,
+                            body_status=body_status, error_category=category,
+                            summary=summary)
+
+    def finish_transport_error(self, handle, *, possibly_delivered, category="network",
+                               summary=None):
+        assert category != "interrupted"
+        return self._finish(handle, "sending", status="transport_error",
+                            possibly_delivered=possibly_delivered,
+                            error_category=category, summary=summary)
+
+    def finish_unknown(self, handle, *, summary=None):
+        return self._finish(handle, "sending", status="unknown",
+                            error_category="unknown_error", summary=summary)
+
+    def mark_not_sent(self, handle, *, category, summary=None):
+        assert category != "interrupted"
+        return self._finish(handle, "planned", status="not_sent",
+                            error_category=category, summary=summary)
+
+    def seal(self) -> None:
+        self.sealed = True
+
+    def in_transaction(self) -> bool:
+        return self.open_transaction
+
+    def statuses(self) -> list[str]:
+        return [row["status"] for row in self.rows]
+
+
 class FakeLL2:
     def __init__(self, launches: list[dict[str, Any]] = (), *,
                  server_time: datetime | Callable[[], datetime] | None = NOW,
@@ -94,9 +178,14 @@ class FakeLL2:
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self.handle)
 
-    def client(self, settings: LL2Settings, on_wait=None) -> LL2Client:
+    def client(self, settings: LL2Settings, hooks=None) -> LL2Client:
+        """A client on this fake; ``hooks`` are the importer's
+        ``ClientHooks`` (register, heartbeat, session check), else an
+        in-memory register."""
+        kwargs = hooks.client_kwargs() if hooks is not None else {
+            "register": MemoryRegister()}
         return LL2Client(settings, transport=self.transport(), sleep=lambda s: None,
-                         on_wait=on_wait, jitter=lambda: 0.0)
+                         jitter=lambda: 0.0, **kwargs)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)

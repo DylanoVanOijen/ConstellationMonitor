@@ -448,7 +448,11 @@ def test_rg12_parameter_errors(pg, caplog, policy_kind, request_type, parameters
     assert MARKER not in caplog.text
     assert count_requests(pg) == 0
     assert not register.unreliable
-    valid = ("launch_window_list", {"mode": "list"}) if policy_kind == "ll2" else ("probe", {})
+    # D34 (decision 147): a complete, valid launch_window_list.
+    valid = (("launch_window_list", {"mode": "detailed", "limit": "100",
+                                     "net__gte": "2019-01-01T00:00:00Z",
+                                     "include_suborbital": "false"})
+             if policy_kind == "ll2" else ("probe", {}))
     register.plan(*valid)
     assert count_requests(pg) == 1
 

@@ -1,4 +1,9 @@
-"""LL2 HTTP client: only httpx.MockTransport, never a real request."""
+"""LL2 HTTP client: only httpx.MockTransport, never a real request.
+
+WP6a (D34, decisions 147-150): every request is built by the central
+builder and registered with a register (here the in-memory
+``MemoryRegister`` of ``ll2_fake``); the behavioural assertions of LL2-1
+are unchanged."""
 
 import json
 import logging
@@ -18,12 +23,19 @@ from app.ingestion.sources.launch_library_2.client import (
     UnsafeNextUrlError,
     validate_next_url,
 )
+from app.ingestion.sources.launch_library_2 import request_builder as build
 from app.ingestion.sources.launch_library_2.config import LL2Settings
+from ll2_fake import MemoryRegister
 
 FIXTURES = Path(__file__).parent / "fixtures" / "ll2"
 KEY = "sekrit-ll2-key-0123456789"
-PARAMS = {"mode": "detailed", "limit": "100", "ordering": "last_updated,id",
-          "last_updated__gte": "2026-01-01T00:00:00Z"}
+# WP6a: built by the builder (the earlier raw dict carried ``ordering``,
+# which the closed allowlist of D34 refuses).
+REQUEST = build.window_list(
+    limit=100, scope={"net__gte": "2019-01-01T00:00:00Z", "include_suborbital": "false"},
+    window={"last_updated__gte": "2026-01-01T00:00:00Z",
+            "last_updated__lte": "2026-01-31T00:00:00Z"})
+PARAMS = REQUEST.query_params()
 
 
 def settings(**overrides) -> LL2Settings:
@@ -50,9 +62,10 @@ class Recorder:
         return response(request) if callable(response) else response
 
 
-def client(recorder, *, sleeps=None, waits=None, **overrides) -> LL2Client:
+def client(recorder, *, sleeps=None, waits=None, register=None, **overrides) -> LL2Client:
     return LL2Client(
         settings(**overrides),
+        register=register if register is not None else MemoryRegister(),
         transport=httpx.MockTransport(recorder),
         sleep=(sleeps.append if sleeps is not None else lambda s: None),
         on_wait=(lambda: waits.append(1)) if waits is not None else None,
@@ -63,7 +76,7 @@ def client(recorder, *, sleeps=None, waits=None, **overrides) -> LL2Client:
 def test_request_headers_timeouts_and_params() -> None:
     recorder = Recorder(httpx.Response(200, json=page(), headers={"Date": "Mon, 21 Dec 2026 10:00:00 GMT"}))
     with client(recorder) as c:
-        result = c.list_launches(PARAMS)
+        result = c.list_launches(REQUEST)
         assert c._http.timeout.connect == 10.0 and c._http.timeout.read == 60.0
         assert c._http.follow_redirects is False
     request = recorder.requests[0]
@@ -79,7 +92,7 @@ def test_request_headers_timeouts_and_params() -> None:
 def test_anonymous_client_sends_no_authorization() -> None:
     recorder = Recorder(httpx.Response(200, json=page()))
     with client(recorder, api_key=None) as c:
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert "Authorization" not in recorder.requests[0].headers
 
 
@@ -96,7 +109,7 @@ def test_key_not_in_settings_repr() -> None:
 def test_no_retry_on_client_errors(status, error) -> None:
     recorder = Recorder(httpx.Response(status, headers={"Location": "https://evil.example/"}))
     with client(recorder) as c, pytest.raises(error) as exc_info:
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert len(recorder.requests) == 1
     assert exc_info.value.category == error.category
     assert KEY not in str(exc_info.value)
@@ -106,19 +119,19 @@ def test_502_503_504_retry_three_attempts_with_backoff() -> None:
     sleeps: list[float] = []
     recorder = Recorder(httpx.Response(502), httpx.Response(503), httpx.Response(200, json=page()))
     with client(recorder, sleeps=sleeps) as c:
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert len(recorder.requests) == 3 and sleeps == [1.0, 2.0]
 
     recorder = Recorder(httpx.Response(504), httpx.Response(504), httpx.Response(504))
     with client(recorder) as c, pytest.raises(LL2SourceError):
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert len(recorder.requests) == 3
 
 
 def test_500_retried_once() -> None:
     recorder = Recorder(httpx.Response(500), httpx.Response(500))
     with client(recorder) as c, pytest.raises(LL2SourceError):
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert len(recorder.requests) == 2
 
 
@@ -128,7 +141,7 @@ def test_network_errors_retry_then_fail_as_network() -> None:
 
     recorder = Recorder(boom, boom, boom)
     with client(recorder) as c, pytest.raises(LL2NetworkError) as exc_info:
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert len(recorder.requests) == 3
     assert exc_info.value.category == "network"
 
@@ -138,7 +151,7 @@ def test_429_with_retry_after_waits_with_heartbeats() -> None:
     recorder = Recorder(httpx.Response(429, headers={"Retry-After": "150"}),
                         httpx.Response(200, json=page()))
     with client(recorder, sleeps=sleeps, waits=waits) as c:
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert sleeps == [60, 60, 30]
     assert len(waits) == 4  # before every chunk and after the wait
 
@@ -149,7 +162,7 @@ def test_429_without_retry_after_uses_throttle_endpoint() -> None:
     recorder = Recorder(httpx.Response(429), httpx.Response(200, json=throttle),
                         httpx.Response(200, json=page()))
     with client(recorder, sleeps=sleeps) as c:
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert recorder.requests[1].url.path == "/2.3.0/api-throttle/"
     assert sum(sleeps) == 120
 
@@ -157,17 +170,17 @@ def test_429_without_retry_after_uses_throttle_endpoint() -> None:
 def test_429_beyond_maximum_wait_fails_as_rate_limit() -> None:
     recorder = Recorder(httpx.Response(429, headers={"Retry-After": "7200"}))
     with client(recorder) as c, pytest.raises(LL2RateLimitError) as exc_info:
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert exc_info.value.category == "rate_limit"
 
 
 def test_request_budget() -> None:
     recorder = Recorder(*[httpx.Response(200, json=page()) for _ in range(3)])
     with client(recorder, max_requests_per_run=2) as c:
-        c.list_launches(PARAMS)
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
+        c.list_launches(REQUEST)
         with pytest.raises(LL2SourceError, match="budget"):
-            c.list_launches(PARAMS)
+            c.list_launches(REQUEST)
     assert len(recorder.requests) == 2
 
 
@@ -179,7 +192,7 @@ def test_request_budget() -> None:
 def test_invalid_pages_are_parse_errors(body) -> None:
     recorder = Recorder(httpx.Response(200, content=body))
     with client(recorder) as c, pytest.raises(LL2ParseError) as exc_info:
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert exc_info.value.category == "parse_error"
 
 
@@ -188,7 +201,7 @@ def test_follow_valid_next() -> None:
         httpx.QueryParams({**PARAMS, "offset": "100"}))
     recorder = Recorder(httpx.Response(200, json=page()))
     with client(recorder) as c:
-        c.follow_next(next_url, PARAMS)
+        c.next_page(REQUEST, next_url)
     assert recorder.requests[0].url.params["offset"] == "100"
     assert recorder.requests[0].headers["Authorization"] == f"Token {KEY}"
 
@@ -213,7 +226,7 @@ def test_follow_valid_next() -> None:
 def test_unsafe_next_urls_are_refused_without_request(url) -> None:
     recorder = Recorder()
     with client(recorder) as c, pytest.raises(UnsafeNextUrlError):
-        c.follow_next(url, {"mode": "detailed", "limit": "100"})
+        c.next_page(REQUEST, url)
     assert recorder.requests == []
 
 
@@ -240,6 +253,6 @@ def test_key_never_logged(caplog) -> None:
     recorder = Recorder(httpx.Response(503), httpx.Response(401))
     caplog.set_level(logging.DEBUG)
     with client(recorder) as c, pytest.raises(LL2AuthenticationError):
-        c.list_launches(PARAMS)
+        c.list_launches(REQUEST)
     assert caplog.records
     assert KEY not in caplog.text

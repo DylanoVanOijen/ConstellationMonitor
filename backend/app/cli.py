@@ -199,9 +199,19 @@ def run_ingestion_command(
     session_factory: SessionFactory,
     environ: Mapping[str, str],
 ) -> tuple[int, str]:
+    from app.config import ConfigurationError
     from app.ingestion.sources.launch_library_2 import commands
 
     if args.command == "ll2-import" and args.action != "status":
+        # Configuration errors first (unchanged), then the fail-closed
+        # WP6b start-up refusal (D33, decision 139; 6.12.10).
+        try:
+            commands._settings(args.source, environ)
+        except ConfigurationError as exc:
+            return commands.EXIT_ERROR, f"Configuration error: {exc}"
+        refusal = commands.run_start_refusal()
+        if refusal is not None:
+            return commands.EXIT_ERROR, refusal
         return commands.import_command(
             session_factory, args.source, args.action,
             run_id=args.run_id, environ=environ,

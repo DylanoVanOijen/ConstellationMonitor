@@ -14,6 +14,13 @@ Hierarchy (D28 decision 97; D29 decisions 113-115; D30 decisions
 * ``RequestRegisterConfigurationError``: unknown account scope, no
   ``ScopeRequestPolicy``, invalid window or timeout; outside the
   ``RequestRegisterUnavailable`` hierarchy (decision 119).
+* ``RequestRegisterSealed``: ``plan`` after the register was sealed
+  (6.12.2), raised in-process before any database access.
+* ``RequestPolicyInvariantError``: a policy hook result that is not an
+  exact ``HookResult`` or that carries the recovery category
+  ``interrupted`` (D34, decision 145; decision 129), detected while the
+  gate processes it: the gate transaction is rolled back, nothing is
+  written, the register stays usable; run category ``internal_error``.
 * ``RequestParameterError`` and its subclasses: parameter failures,
   raised before anything is written. They derive from ``Exception``, not
   ``ValueError`` (decision 118), and never from ``ServiceValidationError``
@@ -63,6 +70,29 @@ class RequestRegisterConfigurationError(Exception):
     timeout. Not a gate refusal; raised before anything is written."""
 
     error_category = "configuration"
+
+
+class RequestRegisterSealed(Exception):
+    """``plan`` after ``RequestRegister.seal()`` (6.12.2; D33, decision
+    131): refused in-process, before any database access. A defect of the
+    caller, classified ``internal_error``; not a register failure, so the
+    register stays usable for the finalisations of handles already
+    planned."""
+
+    error_category = "internal_error"
+
+
+class RequestPolicyInvariantError(Exception):
+    """A policy hook result the gate must not act on (D34, decision 145;
+    decision 129; 6.12.11): not exactly a ``HookResult``, or a result
+    with the category ``interrupted``, which only the recovery code may
+    write. Raised inside the gate transaction before any write; the
+    transaction is rolled back and, because the rollback is known, the
+    register stays usable (decision 115). A defect of the policy, not a
+    parameter error and not a register failure: classified
+    ``internal_error``."""
+
+    error_category = "internal_error"
 
 
 class RequestParameterError(Exception):

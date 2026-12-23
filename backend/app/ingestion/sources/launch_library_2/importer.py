@@ -3,8 +3,19 @@
 The importer owns the transactions: one commit per completed window (or
 per page of a tie window, or per lookup batch), a savepoint per launch
 and a nested savepoint per payload flight; services only flush. A
-run-level failure rolls back the current window and is recorded with
-``fail_import_run`` in a new transaction; windows committed earlier stay.
+run-level failure rolls back the current window and is recorded through
+the terminal transition guard in a new transaction; windows committed
+earlier stay.
+
+Request governance (phase 3.5.3, WP6a; implementation design 6.12, 9):
+every HTTP attempt is registered and gated by a ``RequestRegister`` of
+the run (its own session), preceded by a committed heartbeat and the
+transaction controls of decision 146. Completion and failure of the run
+go through the terminal transition guard (``requests/run_termination``:
+scope -> run, lock timeout ``L``; D33, D34, decisions 132-135, 141, 142).
+A lookup batch is split into an HTTP phase A, a data phase B that
+commits, and an HTTP phase C (decision 80), so no heartbeat ever falls
+inside uncommitted writes.
 
 At most one run per data source is active: creating, retrying and
 starting lock the ``external_data_sources`` row and refuse while a
@@ -30,21 +41,40 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.config import Settings, get_settings
 from app.ingestion.redaction import get_ingestion_logger, redact_sensitive_text
 from app.ingestion.registry import AdapterRegistry, adapter_registry
+from app.ingestion.requests.errors import RequestRegisterConfigurationError
+from app.ingestion.requests.policy import LL2_MAX_IDS, LL2RequestPolicy
+from app.ingestion.requests.register import RequestRegister
+from app.ingestion.requests.run_termination import (
+    COMPLETED,
+    LOCK_TIMEOUT,
+    NOT_EXECUTED,
+    NOT_RUNNING,
+    OPEN_REQUESTS,
+    UNCERTAIN,
+    StepHook,
+    TerminalTransitionGuard,
+    TransitionResult,
+)
 from app.ingestion.sources.launch_library_2 import parser as P
+from app.ingestion.sources.launch_library_2 import request_builder as build
 from app.ingestion.sources.launch_library_2.client import (
     LL2BudgetExceededError,
     LL2Client,
     LL2ClientError,
     LL2ConfigurationError,
+    LL2ImportRunNotRunningError,
     LL2PageResponse,
     LL2ParseError,
+    LL2Request,
     LL2SourceError,
 )
 from app.ingestion.sources.launch_library_2.config import (
     ADAPTER_VERSION,
     LL2Settings,
+    check_paging_bounds,
 )
 from app.ingestion.sources.launch_library_2.fingerprint import (
     CURRENT_FINGERPRINT_VERSION,
@@ -82,7 +112,6 @@ from app.models.ingestion import (
 from app.schemas.ingestion import (
     ImportRunCompletion,
     ImportRunCreate,
-    ImportRunFailure,
     PayloadRegistration,
 )
 from app.services.errors import (
@@ -94,13 +123,16 @@ from app.services.ingestion_service import (
     CURRENT_OBSERVATION_ORDER,
     ExternalRecordService,
     ImportRunService,
+    commit_heartbeat,
 )
 
 logger = get_ingestion_logger("app.ingestion.ll2")
 
 WARNINGS_FORMAT = "ll2-warnings v1"
 MAX_WARNING_ITEMS = 20
-LOOKUP_BATCH_SIZE = 50
+# One id-lookup batch is one launch_id_lookup request, whose ``ids`` the
+# policy bounds (9.3.1 (3)): one source for both (D34, decision 147).
+LOOKUP_BATCH_SIZE = LL2_MAX_IDS
 # PostgreSQL-only query (the importer runs on PostgreSQL).
 FLIGHT_IDS_PATH = "$.rocket.payloads[*].id"
 CHECKPOINT_KINDS = ("initial", "incremental")
@@ -221,6 +253,14 @@ class ImportReport:
     warnings: list[WarningItem] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     requests: int = 0
+    # The run status read by the terminal transition guard or after a
+    # decision 81 detection, when the importer did not write it itself.
+    stored_run_status: str | None = None
+    # Outcome of the terminal transition (run_termination outcomes).
+    transition: str | None = None
+    # Separate, safe statements about the terminal transition (6.12.5,
+    # 6.12.8); the primary error stays in error_category/error_summary.
+    notes: list[str] = field(default_factory=list)
 
 
 # --- Run state ---------------------------------------------------------------
@@ -249,7 +289,28 @@ def _raw_key(raw: Any) -> str:
 # --- Importer ---------------------------------------------------------------
 
 
-ClientFactory = Callable[[Callable[[], None]], LL2Client]
+@dataclass(frozen=True)
+class ClientHooks:
+    """What the importer hands to a client (9.2): the run's request
+    register, the committed heartbeat for ``before_attempt``,
+    ``on_body_progress`` and ``on_wait``, and the session check of the
+    transaction controls (decision 146)."""
+
+    register: RequestRegister
+    heartbeat: Callable[[], None]
+    importer_in_transaction: Callable[[], bool]
+
+    def client_kwargs(self) -> dict[str, Any]:
+        return {
+            "register": self.register,
+            "before_attempt": self.heartbeat,
+            "on_body_progress": self.heartbeat,
+            "on_wait": self.heartbeat,
+            "importer_in_transaction": self.importer_in_transaction,
+        }
+
+
+ClientFactory = Callable[[ClientHooks], LL2Client]
 
 
 class LL2Importer:
@@ -261,15 +322,25 @@ class LL2Importer:
         client_factory: ClientFactory | None = None,
         clock: Callable[[], datetime] = utcnow,
         registry: AdapterRegistry | None = None,
+        app_settings: Settings | None = None,
+        guard_step_hook: StepHook | None = None,
     ):
+        check_paging_bounds(settings)  # D34, decision 149: fail-closed
         self.session_factory = session_factory
         self.registry = registry if registry is not None else adapter_registry
         self.settings = settings
         self.source_key = settings.source_key
         self.client_factory = client_factory or (
-            lambda on_wait: LL2Client(settings, on_wait=on_wait)
+            lambda hooks: LL2Client(settings, **hooks.client_kwargs())
         )
         self.clock = clock
+        # Central stale threshold and request-governance lock timeout L
+        # (decisions 67, 97, 134, 142).
+        self.app_settings = app_settings if app_settings is not None else get_settings()
+        self.lock_timeout = timedelta(
+            seconds=self.app_settings.ingestion_register_lock_timeout_seconds)
+        # Test seam only (never set in production code).
+        self.guard_step_hook = guard_step_hook
 
     # --- Public entry points -------------------------------------------------
 
@@ -316,7 +387,7 @@ class LL2Importer:
                 db.rollback()
                 raise LL2ImportError(str(exc)) from None
             db.commit()
-            return self._execute(db, run.id, run.run_key, run.attempt, params)
+            return self._execute(db, source.id, run.id, run.run_key, run.attempt, params)
 
     def retry(self, import_run_id: int) -> ImportReport:
         """Retry a failed run with identical parameters (section 6.2)."""
@@ -342,23 +413,36 @@ class LL2Importer:
                     f"Import run {import_run_id} has no valid LL2 parameters"
                 ) from exc
             db.commit()
-            return self._execute(db, retry.id, retry.run_key, retry.attempt, params)
+            return self._execute(db, source.id, retry.id, retry.run_key, retry.attempt,
+                                 params)
 
     # --- Execution ---------------------------------------------------------
 
-    def _execute(self, db: Session, run_id: int, run_key: str, attempt: int,
-                 params: LL2RunParameters) -> ImportReport:
+    def _execute(self, db: Session, source_id: int, run_id: int, run_key: str,
+                 attempt: int, params: LL2RunParameters) -> ImportReport:
         state = _RunState(run_id, params, WarningLog(run_id))
         report = ImportReport(run_id, run_key, params.kind, attempt,
                               params.window_from, params.window_to)
 
-        def on_wait() -> None:
-            # Called while waiting inside a request, i.e. between commits.
-            ImportRunService(db, self.registry).heartbeat_import_run(run_id, now=self.clock())
-            db.commit()
+        def heartbeat() -> None:
+            # Committed heartbeat at a safe boundary (decisions 79, 89,
+            # 146): before every attempt, during a body, while waiting.
+            try:
+                commit_heartbeat(db, run_id, self.registry)
+            except ServiceConflictError:
+                db.rollback()
+                raise LL2ImportRunNotRunningError(
+                    "No request was sent. This is not a rate limit and not an "
+                    "HTTP 429.") from None
 
-        client = self.client_factory(on_wait)
+        register: RequestRegister | None = None
+        client: LL2Client | None = None
         try:
+            register = RequestRegister.from_settings(
+                self.session_factory, source_id, run_id, LL2RequestPolicy(),
+                settings=self.app_settings,
+            )
+            client = self.client_factory(ClientHooks(register, heartbeat, db.in_transaction))
             logger.info(
                 "LL2 run started: source=%s import_run_id=%s kind=%s window=%s..%s",
                 self.source_key, run_id, params.kind,
@@ -372,52 +456,144 @@ class LL2Importer:
             else:
                 unverified = self._completeness_check(client, state, root)
                 if unverified and params.kind == "reconciliation":
-                    self._paged_pass(db, client, state, self._base_params(params),
+                    self._paged_pass(db, client, state, self._listing(params),
                                      label="scope")
             if params.kind == "reconciliation":
                 self._reconcile(db, client, state)
-            self._complete(db, state, report)
+            self._complete(db, client, register, heartbeat, state, report)
         except Exception as exc:  # noqa: BLE001 - recorded, then re-raised if unexpected
-            db.rollback()
+            self._rollback(db)
             category, summary = self._classify_failure(exc)
-            ImportRunService(db, self.registry).fail_import_run(
-                run_id,
-                ImportRunFailure(error_category=category, error_summary=summary),
-                now=self.clock(),
-            )
-            db.commit()
             report.status = "failed"
             report.error_category = category
-            report.error_summary = redact_sensitive_text(summary)
-            if category == "internal_error":
-                raise
+            if isinstance(exc, LL2ImportRunNotRunningError):
+                # Decision 81 (9.6): the run row is already final and stays
+                # unchanged; the stored status is reported, nothing re-raised.
+                stored = self._stored_status(run_id)
+                report.stored_run_status = stored
+                report.transition = NOT_RUNNING
+                summary = (f"import_run_not_running: import run {run_id} is no longer "
+                           f"running (stored status '{stored}'). {exc}")
+                report.error_summary = redact_sensitive_text(summary)
+                logger.warning("LL2 run stopped: import_run_id=%s %s", run_id,
+                               report.error_summary)
+            else:
+                report.error_summary = redact_sensitive_text(summary)
+                self._fail(db, run_id, category, summary, report)
+                if category == "internal_error":
+                    raise
         finally:
-            report.requests = client.request_count
-            client.close()
-        run = db.get(ImportRun, run_id)
-        db.refresh(run)
-        report.counts = {
-            "received": run.records_received,
-            "created": run.records_created,
-            "updated": run.records_updated,
-            "unchanged": run.records_unchanged,
-            "failed": run.records_failed,
-        }
+            if client is not None:
+                report.requests = client.request_count
+                client.close()
+            if register is not None:
+                register.close()
+        self._read_counts(db, run_id, report)
         report.warnings = list(state.warnings.items)
         report.findings = list(state.findings)
         return report
+
+    def _read_counts(self, db: Session, run_id: int, report: ImportReport) -> None:
+        """Best-effort secondary reporting: the run's counts. A failure
+        here never replaces the run's outcome or its original error (N4,
+        decision 137): it is logged and noted safely (exception type
+        only) and the report is returned as it is."""
+        try:
+            run = db.get(ImportRun, run_id)
+            db.refresh(run)
+            report.counts = {
+                "received": run.records_received,
+                "created": run.records_created,
+                "updated": run.records_updated,
+                "unchanged": run.records_unchanged,
+                "failed": run.records_failed,
+            }
+        except Exception as exc:  # noqa: BLE001 - secondary; must not mask the outcome
+            self._rollback(db)
+            note = (f"The record counts of import run {run_id} could not be read "
+                    f"({type(exc).__name__}); the counts in this report are "
+                    "incomplete. The run status and error above are unaffected.")
+            report.notes.append(note)
+            logger.error("LL2 run %s: report incomplete: counts not read (%s)",
+                         run_id, type(exc).__name__)
+
+    @staticmethod
+    def _rollback(db: Session) -> None:
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001 - must not mask the original error
+            pass
+
+    def _stored_status(self, run_id: int) -> str | None:
+        try:
+            with self.session_factory() as other:
+                return other.scalar(select(ImportRun.status).where(ImportRun.id == run_id))
+        except Exception:  # noqa: BLE001 - diagnostics only
+            return None
+
+    def _guard(self, db: Session, run_id: int) -> TerminalTransitionGuard:
+        return TerminalTransitionGuard(
+            db, run_id, lock_timeout=self.lock_timeout, registry=self.registry,
+            step_hook=self.guard_step_hook,
+        )
+
+    def _fail(self, db: Session, run_id: int, category: str, summary: str,
+              report: ImportReport) -> None:
+        """The failure transition of the terminal transition guard (D34,
+        decisions 141, 142). The original error stays primary whatever
+        the outcome (N4, decision 137); an incomplete or uncertain
+        transition is stated separately in ``report.notes``."""
+        result = self._guard(db, run_id).fail(category, summary)
+        report.transition = result.outcome
+        if result.outcome == NOT_RUNNING:
+            report.stored_run_status = result.run_status
+        note = self._failure_note(run_id, result)
+        if note:
+            report.notes.append(note)
+            logger.error("LL2 run %s: original error_category=%s; %s",
+                         run_id, category, note)
+
+    def _failure_note(self, run_id: int, result: TransitionResult) -> str | None:
+        seconds = int(self.lock_timeout.total_seconds())
+        if result.outcome == LOCK_TIMEOUT:
+            return (f"The failure of import run {run_id} could not be recorded: the "
+                    f"account-scope lock was not obtained within {seconds} s; the run "
+                    "is still running and will be recovered by `ingestion fail-stale` "
+                    "once it is stale.")
+        if result.outcome == NOT_RUNNING:
+            return (f"The failure was not recorded: import run {run_id} had already "
+                    f"ended (stored status '{result.run_status}'), decided by another "
+                    "transaction.")
+        if result.outcome == NOT_EXECUTED:
+            return (f"The failure of import run {run_id} could not be recorded "
+                    f"({result.error_type}); the run is still running and will be "
+                    "recovered by `ingestion fail-stale` once it is stale. The "
+                    "original error above remains the primary error.")
+        if result.outcome == UNCERTAIN:
+            return (f"The failure transition of import run {run_id} has an uncertain "
+                    f"outcome (the commit was not confirmed: {result.error_type}); "
+                    "the terminal status transition could not be confirmed, check the "
+                    "run status. The original error above remains the primary error.")
+        return None
 
     @staticmethod
     def _classify_failure(exc: Exception) -> tuple[str, str]:
         if isinstance(exc, LL2ClientError):
             return exc.category, str(exc) or type(exc).__name__
+        if isinstance(exc, RequestRegisterConfigurationError):
+            return "configuration", str(exc) or type(exc).__name__
         if isinstance(exc, SQLAlchemyError):
             return "database_error", f"Database error ({type(exc).__name__})"
         return "internal_error", f"Unexpected error ({type(exc).__name__})"
 
-    def _complete(self, db: Session, state: _RunState, report: ImportReport) -> None:
-        runs = ImportRunService(db, self.registry)
-        run = runs.get_import_run(state.run_id)
+    def _complete(self, db: Session, client: LL2Client, register: RequestRegister,
+                  heartbeat: Callable[[], None], state: _RunState,
+                  report: ImportReport) -> None:
+        """Seal (6.12.2), committed heartbeat, then the completion of the
+        terminal transition guard (6.12.3-6.12.5; D33, decisions 132-135)."""
+        client.seal()
+        register.seal()
+        run = ImportRunService(db, self.registry).get_import_run(state.run_id)
         if state.warnings or run.records_failed:
             completion = ImportRunCompletion(
                 status="completed_with_warnings",
@@ -425,10 +601,44 @@ class LL2Importer:
             )
         else:
             completion = ImportRunCompletion(status="completed")
-        run = runs.complete_import_run(state.run_id, completion, now=self.clock())
-        db.commit()
-        report.status = run.status
-        report.error_summary = run.error_summary
+        heartbeat()  # commits the read above: the guard starts outside a transaction
+        result = self._guard(db, state.run_id).complete(completion)
+        report.transition = result.outcome
+        seconds = int(self.lock_timeout.total_seconds())
+        if result.outcome == COMPLETED:
+            report.status = completion.status
+            run = db.get(ImportRun, state.run_id)
+            report.error_summary = run.error_summary
+        elif result.outcome == OPEN_REQUESTS:
+            report.status = "failed"
+            report.error_category = "internal_error"
+            report.error_summary = (f"open_requests_at_completion: planned={result.planned} "
+                                    f"sending={result.sending}")
+            report.notes.append(
+                "Open requests at completion: a 'sending' request counts and can keep "
+                "the account scope blocked until `ingestion fail-stale` has recovered "
+                "it; run `ingestion fail-stale`.")
+        elif result.outcome == NOT_RUNNING:
+            report.status = "failed"
+            report.error_category = "internal_error"
+            report.stored_run_status = result.run_status
+            report.error_summary = (
+                f"import_run_not_running: import run {state.run_id} is no longer "
+                f"running (stored status '{result.run_status}'). This is not a rate "
+                "limit and not an HTTP 429.")
+        elif result.outcome == LOCK_TIMEOUT:
+            report.status = "running"
+            report.notes.append(
+                f"Completion lock timeout: the account-scope lock was not obtained "
+                f"within {seconds} s; import run {state.run_id} is still running and "
+                "its status is not final; `ingestion fail-stale` will recover it once "
+                "it is stale.")
+        else:  # UNCERTAIN
+            report.status = "unknown"
+            report.notes.append(
+                f"The completion of import run {state.run_id} has an uncertain outcome "
+                f"(the commit was not confirmed: {result.error_type}); check the run "
+                "status.")
         for finding in state.findings:
             logger.info(
                 "LL2 finding: import_run_id=%s category=%s entity_type=%s "
@@ -440,16 +650,17 @@ class LL2Importer:
     # --- Listing -------------------------------------------------------------
 
     @staticmethod
-    def _base_params(params: LL2RunParameters) -> dict[str, str]:
-        return {
-            "mode": "detailed",
-            "limit": str(params.page_size),
-            **params.scope.query_params(),
-        }
+    def _listing(params: LL2RunParameters,
+                 window: Window | None = None) -> LL2Request:
+        """``launch_window_list`` of a window, or of the whole scope."""
+        return build.window_list(
+            limit=params.page_size, scope=params.scope.query_params(),
+            window=window.query_params() if window is not None else None,
+        )
 
     def _fetch(self, client: LL2Client, state: _RunState,
-               query: dict[str, str]) -> LL2PageResponse:
-        response = client.list_launches(query)
+               request: LL2Request) -> LL2PageResponse:
+        response = client.list_launches(request)
         self._check_clock(state, response)
         return response
 
@@ -469,10 +680,9 @@ class LL2Importer:
 
     def _walk(self, db: Session, client: LL2Client, state: _RunState,
               root: Window) -> None:
-        base = self._base_params(state.params)
         planner = WindowPlanner(root)
         while (window := planner.next_window()) is not None:
-            query = {**base, **window.query_params()}
+            query = self._listing(state.params, window)
             response = self._fetch(client, state, query)
             page = response.page
             if page.next is None:
@@ -489,13 +699,17 @@ class LL2Importer:
                 )
 
     def _paged_pass(self, db: Session, client: LL2Client, state: _RunState,
-                    query: dict[str, str], *, label: str,
+                    query: LL2Request, *, label: str,
                     first: LL2PageResponse | None = None) -> bool:
-        """Page a window that cannot be split with validated ``next`` URLs
-        until a pass is stable (section 3.2). Everything seen is stored."""
+        """Page a window that cannot be split until a pass is stable
+        (section 3.2). Every next page is rebuilt from the original
+        request and the validated offset of ``next`` (D34, decision 150);
+        the ``next`` URL itself is never followed. Everything seen is
+        stored."""
         for number in range(self.settings.tie_window_max_passes):
             response = first if number == 0 and first is not None else \
                 self._fetch(client, state, query)
+            current = query
             tie = TiePass(response.page.count)
             while True:
                 self._register_launches(db, state, response.page.results)
@@ -504,7 +718,7 @@ class LL2Importer:
                              [_raw_key(raw) for raw in response.page.results])
                 if response.page.next is None:
                     break
-                response = client.follow_next(response.page.next, query)
+                current, response = client.next_page(current, response.page.next)
             if tie.accepted:
                 return True
             logger.info(
@@ -518,8 +732,7 @@ class LL2Importer:
 
     def _count(self, client: LL2Client, state: _RunState,
                filters: dict[str, str]) -> int:
-        query = {"mode": "list", "limit": "1",
-                 **state.params.scope.query_params(), **filters}
+        query = build.count(scope=state.params.scope.query_params(), filters=filters)
         return self._fetch(client, state, query).page.count
 
     def _completeness_check(self, client: LL2Client, state: _RunState,
@@ -659,7 +872,6 @@ class LL2Importer:
         ]
         for start in range(0, len(missing), LOOKUP_BATCH_SIZE):
             self._lookup_batch(db, client, state, missing[start:start + LOOKUP_BATCH_SIZE])
-            db.commit()
 
         # Payload flights no longer listed by their launch's current content.
         current = current_launch_summaries(db, source_id)
@@ -682,15 +894,21 @@ class LL2Importer:
     def _lookup_batch(self, db: Session, client: LL2Client, state: _RunState,
                       ids: list[str]) -> None:
         """Id lookup with only ``id``/``mode``/``limit``; every miss is
-        confirmed with the unfiltered detail endpoint (section 4.1)."""
-        response = self._fetch(client, state, {
-            "id": ",".join(ids), "mode": "detailed", "limit": str(len(ids)),
-        })
+        confirmed with the unfiltered detail endpoint (section 4.1).
+
+        Restructured into three phases (decision 80; 6.8): **A** HTTP
+        only (id lookup, detail requests), failures and findings kept in
+        memory; **B** the data transaction in the original order (failed
+        records, then the registrations), then **commit**; **C** HTTP only
+        (the scope check). No heartbeat can fall inside phase B."""
+        # Phase A: no writes.
+        response = self._fetch(client, state, build.id_lookup(ids))
         returned: dict[str, Any] = {}
         for raw in response.page.results:
             key = _raw_key(raw)
             if key in ids:
                 returned[key] = raw
+        lookup_failures: list[tuple[str, str]] = []
         for launch_id in ids:
             if launch_id in returned:
                 continue
@@ -699,14 +917,17 @@ class LL2Importer:
             except LL2BudgetExceededError:
                 raise
             except (LL2SourceError, LL2ParseError) as exc:
-                self._fail_record(db, state, f"lookup:{launch_id}", LAUNCH, launch_id,
-                                  P.LOOKUP_ERROR, type(exc).__name__, self.clock())
+                lookup_failures.append((launch_id, type(exc).__name__))
                 continue
             if detail is None:
                 state.findings.append(Finding(NOT_FOUND_AT_SOURCE, LAUNCH, launch_id))
             else:
                 returned[launch_id] = detail
 
+        # Phase B: one data transaction, committed before phase C.
+        for launch_id, error_type in lookup_failures:
+            self._fail_record(db, state, f"lookup:{launch_id}", LAUNCH, launch_id,
+                              P.LOOKUP_ERROR, error_type, self.clock())
         candidates: list[str] = []
         for launch_id, raw in returned.items():
             parsed = self._register_launch(db, state, raw)
@@ -720,13 +941,13 @@ class LL2Importer:
                 continue  # changed after the run's window: legitimately not listed
             else:
                 candidates.append(launch_id)
+        db.commit()
         if not candidates:
             return
-        # Which candidates the listing filters select (assumption A8).
-        scoped = self._fetch(client, state, {
-            "id": ",".join(candidates), "mode": "list", "limit": str(len(candidates)),
-            **state.params.scope.query_params(),
-        })
+        # Phase C: which candidates the listing filters select (assumption
+        # A8); no writes.
+        scoped = self._fetch(client, state, build.scope_check(
+            candidates, scope=state.params.scope.query_params()))
         selected = {_raw_key(raw) for raw in scoped.page.results}
         for launch_id in candidates:
             if launch_id in selected:

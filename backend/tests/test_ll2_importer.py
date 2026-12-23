@@ -82,7 +82,7 @@ def importer(pg, registry, fake: FakeLL2, clock: Clock, **settings) -> LL2Import
     values.update(settings)
     config = LL2Settings(**values)
     fake.server_time = clock
-    return LL2Importer(pg, config, client_factory=lambda on_wait: fake.client(config, on_wait),
+    return LL2Importer(pg, config, client_factory=lambda hooks: fake.client(config, hooks),
                        clock=clock, registry=registry)
 
 
