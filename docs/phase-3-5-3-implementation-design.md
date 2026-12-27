@@ -6,12 +6,14 @@ WP6a including its completion round, 2026-12-23; WP6a committed as
 `e3de075`). D29–D34 are decided and formally approved. The WP6b design
 of 6.11.9 (WB-1 … WB-19) is **Approved — project owner decision**
 (2026-12-23) and is the binding baseline for WP6b; a deviation needs
-the owner's explicit permission. WP6b.1 is implemented and accepted
-(not committed). WP6b.2 is implemented, tested on PostgreSQL 16 and
+the owner's explicit permission (deviations approved 2026-12-27: WB-14
+and WB-15, 6.11.9.9 and 6.11.9.10). WP6b.1 is implemented and accepted. WP6b.2 is
+implemented, tested on PostgreSQL 16 and
 **formally accepted by the owner** (2026-12-24; full suite 3232
-passed, 0 failed, 0 errors, 1 skipped; BG-9 measured, 6.11.9.17); no Git
-commit made yet (status update of 2026-12-24 on the formal acceptance
-below). The acceptance sets no `ε_max` (open, WP6b.5) and gives no
+passed, 0 failed, 0 errors, 1 skipped; BG-9 measured, 6.11.9.17; status
+update of 2026-12-24 on the formal acceptance below). WP6b.1 and WP6b.2
+are completed and committed together in
+`a0ba294ee8bb504d9276ae44148443f72f9571c1`. The acceptance sets no `ε_max` (open, WP6b.5) and gives no
 operational release. WP6b.3–WP6b.5 are not started. WP6a is not
 operational before WP6b (decision 139; SU-1 active). WP7 and WP8 are
 not started. PostgreSQL 16 is the only supported database version of
@@ -498,6 +500,67 @@ D1–D34 are unchanged.
   replication) is required before the operational release
   (6.11.9.2 (7), 6.12.10).
 
+*Status update (2026-12-27, WP6b.3 design decisions; project owner
+decisions without a decision number, as for A–D; documentation only).*
+
+1. **Git state.** WP6b.1 and WP6b.2 are committed together in
+   `a0ba294ee8bb504d9276ae44148443f72f9571c1`. The statements "not
+   committed" and "no Git commit made yet" in the earlier status lines
+   and status updates record the state at their date and are kept as
+   history.
+2. **Three decisions for WP6b.3**, taken after the read-only technical
+   analysis of WP6b.3 and recorded in 6.11.9.9:
+   (1) the watchdog shuts down a duplicate of the socket
+   (`socket.dup()`), an approved deviation from the original text of
+   WB-14; (2) the deadline is also checked when the transport returns
+   normally; (3) the TLS test certificate is generated with OpenSSL
+   during the test.
+3. **Status corrections.** O-32i and O-39 were decided on 2026-12-23
+   (WB-13 and WB-7); the places in the running text that still called
+   them open are corrected or annotated. The summary of an expired
+   deadline is `http_deadline_exceeded` (WB-16) throughout.
+
+*Status update (2026-12-27, hard HTTP deadline for WP6b.3; project owner
+decisions without a decision number; documentation only).* After a
+read-only feasibility study the owner approved four design choices,
+recorded in 6.11.9.9 as decisions (4)–(7):
+
+1. DNS in a separate process that can be killed, an own `httpcore`
+   network backend, and a watchdog attached before the TCP connect
+   (4). WB-15 changes from Option A to Option B2, and WB-14 changes for
+   the moment of registration.
+2. The body heartbeats stay. The hard deadline of 190 s applies to the
+   network operation, not to the return of the function (5). WB-13 is
+   unchanged.
+3. The deadline applies per HTTP attempt (6).
+4. Proxies from environment variables are not supported (7).
+
+The test matrix is in 6.11.9.13 (HT-1 … HT-17). The status of O-32a,
+O-32b, O-32c, O-40 and O-41 is corrected where the running text still
+called them open.
+
+*Clarification (2026-12-27, project owner decision without a decision
+number; documentation only).* 6.11.9.9 (5) now defines when an attempt is
+on time: the last socket read needed for the complete body decides, not
+the return of a heartbeat. It also fixes the precedence of errors. WB-13
+and WB-16 are unchanged in substance; HT-12, HT-13 and HT-14 are aligned.
+
+*Completion after the final design review (2026-12-27, project owner
+decisions without a decision number; documentation only).* Recorded in
+6.11.9.9 (8): the bounded clean-up of the DNS helper process (at most
+0.20 s in total), the division of the configuration over WP6b.3 and
+WP6b.5, the run-level message of an expired attempt, the relation between
+the deadline check and existing exceptions, and four implementation
+notes. The test descriptions in 6.11.9.13 are made more precise; the
+tolerance of the deadline tests is 0.25 s.
+
+Unchanged by the updates of 2026-12-27: WP6b.3–WP6b.5 are not started and
+each needs the owner's separate permission; SU-1 and decision 139;
+`ε_max` open (WP6b.5); every decided value and retry rule; D1–D34.
+Changed are acceptance criteria of WP6b.3: HT-6 is extended, HT-7 is
+redefined for Option B2, HT-8 … HT-17 are new, and the other HT
+descriptions are more precise (6.11.9.13).
+
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
 (below "the design document"; section numbers such as "§7.1" and
 decision numbers such as "D16" or "decision 59" refer to it). Where
@@ -532,7 +595,7 @@ SATCAT import. In build order:
 | WP3 | Source registration | `create_data_source(..., account_scope_key=...)`, LL2 scope assignment, test fixtures with scopes (section 4.6) | WP2 |
 | WP4 | Request register | planning, gate, finalisation, pure decision function, the generic `RequestPolicy` contract with `LL2RequestPolicy`, the scope-wide `ScopeRequestPolicy`, the shared stale-run predicate used by the gate only, the request-governance lock timeout (D28, decisions 97, 107–111; section 5), the policy hook contract and the order of the hard refusals, zero-row handling, the error classes and the safe stop, the `ScopeRequestPolicy` registry (D29, decisions 112–116; sections 5.1.1, 5.1.2, 5.2.1), the error hierarchy and the redaction fallback (D30, decisions 117–120; 5.1.2) | WP2 (with the scope fixtures of WP3) |
 | WP5 | Recovery | `fail-stale` with scope → run order and request recovery, backstop (section 7); per D32 (decisions 122–129, 2026-12-22): one shared stale query builder for the candidate query and `find_stale_import_runs` (no `coalesce`), the stale re-check in SQL with `stale_run_predicate`, error handling and exit codes 0/4/1, the lock timeout per account scope (also for the backstop), reporting, fixed recovery summaries, the missing-link integrity finding, and the limited register hardening that reserves `interrupted` for recovery (decision 129; part of WP5, no separate work package). One work package with three internal parts: record the design (D32), implement, validate (1.1, 12.3, 12.6); no production caller of the gate (decision 108) | WP4 |
-| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9). Per D33 (decisions 130–140, 2026-12-23) one implementation track in two parts: **WP6a** (register and gate around every attempt, the terminal transition guard for completion and failure, transaction controls A and B, `FinishOutcome`, the `HookResult` refusal of `interrupted`, N3/N4, the LL2 request policy with one builder and the paging start-up check; D33, D34; 6.12, 9.3.1) and **WP6b** (transaction budget, importer lock timeout, HTTP watchdog and timeouts, start-up checks; 6.11.8). WP6a is not used operationally before WP6b is implemented and validated (decision 139). Both not started *(state of D33, kept as history; status 2026-12-23: WP6a accepted and committed (`e3de075`); WP6b.1 accepted, not committed; WP6b.2 implemented and tested, formal acceptance pending, not committed; WP6b.3–WP6b.5 not started; see the status updates in the introduction; 2026-12-24: WP6b.2 formally accepted by the owner, no Git commit made yet, no operational release)* | WP4, WP5 (accepted, decision 130) |
+| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9). Per D33 (decisions 130–140, 2026-12-23) one implementation track in two parts: **WP6a** (register and gate around every attempt, the terminal transition guard for completion and failure, transaction controls A and B, `FinishOutcome`, the `HookResult` refusal of `interrupted`, N3/N4, the LL2 request policy with one builder and the paging start-up check; D33, D34; 6.12, 9.3.1) and **WP6b** (transaction budget, importer lock timeout, HTTP watchdog and timeouts, start-up checks; 6.11.8). WP6a is not used operationally before WP6b is implemented and validated (decision 139). Both not started *(state of D33, kept as history; status 2026-12-23: WP6a accepted and committed (`e3de075`); WP6b.1 accepted, not committed; WP6b.2 implemented and tested, formal acceptance pending, not committed; WP6b.3–WP6b.5 not started; see the status updates in the introduction; 2026-12-24: WP6b.2 formally accepted by the owner, no Git commit made yet, no operational release; 2026-12-27: WP6b.1 and WP6b.2 committed together in `a0ba294`)* | WP4, WP5 (accepted, decision 130) |
 | WP7 | Authentication | `external_api_auth_events`, block derivation, the content of the `extra_refusal` hook for Space-Track (authentication block, one login per run), `spacetrack-auth-unblock` with the request-governance lock timeout (decision 97) (section 8) | WP4 |
 | WP8 | Space-Track client and SATCAT | client, the concrete `SpaceTrackRequestPolicy` (classes, schedule, class slots) and the `ScopeRequestPolicy` of the `spacetrack` scope (account windows), parser, validation, full/control/delta import, outcomes and rejected rows (section 10) | WP4, **WP5** (decision 108: no production caller of the gate before WP5 is accepted), WP6, WP7 — see the note below the table |
 | WP9 | Tests and documentation | matrix of section 12; update of `docs/data-model.md` and the LL2 design | all |
@@ -664,7 +727,7 @@ package that introduces what they need):
 | PG-H14, PG-H15, U-G1 | the start-up checks | WP6 |
 | CG-1 … CG-9, TT-1 … TT-9, N3-1 … N3-6, HK-1, HY-1 … HY-8, N4-1, SU-1, AL-1 … AL-13 | the terminal transition guard (completion and failure, architecture test), sealing, `FinishOutcome`, the hook refusal of `interrupted`, transaction controls A and B, N4, the start-up refusal and the LL2 request policy (D33, decisions 131–139; D34, decisions 141–150; 6.12.12, 9.3.1) | WP6a |
 | BG-1 … BG-12, I-1 | the transaction budget, if the conditional proposal of 6.11.8 is approved (*2026-12-23: written and passed on PostgreSQL 16 in WP6b.2; BG-9 measurement record 6.11.9.17*) | WP6b |
-| EN-1, BG-13, BG-14, BG-15, PG-G10r, HT-6, HT-7, SU-2 (new); BG-11, HT-3, HT-4 (redefined, conditional) | the consolidated WP6b design, if the decision points WB-1 … WB-19 are approved (6.11.9.13; *Proposal 2026-12-23, not approved; none written or run*; *approved 2026-12-23 by the project owner (WB-1 … WB-19), the redefinitions in force; EN-1 written and run in WP6b.1*; *BG-11 (redefined), BG-13, BG-14, BG-15 and PG-G10r written and passed in WP6b.2, 2026-12-23; HT-3, HT-4, HT-6, HT-7 and SU-2 (WP6b.3, WP6b.5) not written*) | WP6b |
+| EN-1, BG-13, BG-14, BG-15, PG-G10r, HT-6, HT-7, SU-2 (new); BG-11, HT-3, HT-4 (redefined, conditional) | the consolidated WP6b design, if the decision points WB-1 … WB-19 are approved (6.11.9.13; *Proposal 2026-12-23, not approved; none written or run*; *approved 2026-12-23 by the project owner (WB-1 … WB-19), the redefinitions in force; EN-1 written and run in WP6b.1*; *BG-11 (redefined), BG-13, BG-14, BG-15 and PG-G10r written and passed in WP6b.2, 2026-12-23; HT-3, HT-4, HT-6, HT-7 and SU-2 (WP6b.3, WP6b.5) not written*; *2026-12-27: HT-6 extended, HT-7 redefined and HT-8 … HT-17 added for the hard deadline (WP6b.3), none written*) | WP6b |
 | PG-G1a, PG-G2, PG-G3a, PG-G4a, PG-G12 | the request-governance lock timeout in the register: register behaviour, exceptions, request status, error mapping (D28, decision 97; split 2026-12-22, 6.11.7) | WP4 |
 | PG-G1b, PG-G4b | backstop and recovery of the rows left by a lock timeout | WP5 |
 | IC-1 … IC-4 | the importer's run classification of the register errors (D30, decisions 117–119; 12.2.2) | WP6 |
@@ -3484,7 +3547,7 @@ request status semantics (decisions 71, 72, 82), the retry rules
 | # | Decision | Replaces in this section |
 | --- | --- | --- |
 | 97 | request-governance lock timeout `L` = `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default 10 s, configurable, **per lock acquisition** (not a transaction deadline), in WP4 (register, gate), WP5 (recovery, backstop) and WP7 (unblock); fail closed, no automatic gate retry, `RequestRegisterLockTimeout` | the proposal and "To decide" of 6.11.2 (O-32d; O-32e in part) |
-| 101 | the importer's own transactions get their **own**, independently configurable lock-timeout setting, not derived from `L`; name and value are **open** (O-40) | the last paragraph of 6.11.2 ("the same `lock_timeout` is set in the importer's own transactions") |
+| 101 | the importer's own transactions get their **own**, independently configurable lock-timeout setting, not derived from `L`; name and value are **open** (O-40; *decided since, 2026-12-23, WB-5: `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS`, 30 s*) | the last paragraph of 6.11.2 ("the same `lock_timeout` is set in the importer's own transactions") |
 | 102 | total HTTP deadline `D_h` = **190 s, including the watchdog** | "Value [To decide, O-32b]" of 6.11.1 |
 | 103 | initial transaction budget `W` = **150 s**; an initial operational bound, not an empirically proven optimum; WP6 may evaluate it after measurements and propose a change, which needs an explicit decision | "Transaction budget [To decide, O-32f]" of 6.11.3 and route (a) of 6.11.5 |
 | 104 | connect timeout = **10 s**; it bounds only the establishment of the connection (code **O-32j**) | — (equals the existing LL2 default) |
@@ -3508,19 +3571,23 @@ not resolved here; section 13):
   through the httpcore `trace` extension, 6.11.1) stays a proposal to be
   proven by HT-1, HT-2 and HT-4. The classification of an expired
   deadline (this document's O-32c) is **not** decided by D28 and stays a
-  proposal to confirm.
+  proposal to confirm. *Decided since:* the technique by WB-14
+  (2026-12-23, amended 2026-12-27) and the classification by WB-16
+  (2026-12-23); 6.11.9.9.
 * *Scope of the watchdog* (O-32i). Decisions 102 and 106 speak of the
   watchdog bounding the **total runtime of the HTTP call**. 6.11.1 and
   HT-3 bound the time **until the response headers** and leave the body
   to the per-chunk read timeout and progress heartbeats. Which of the
-  two is meant is open.
+  two is meant is open. *Resolved (2026-12-23, WB-13):* for LL2 the
+  whole call including the body (6.11.9.9); Space-Track is outside WP6.
 * *Read timeout and existing defaults* (O-39). The existing LL2 default
   is `read_timeout_seconds = 60.0` (`launch_library_2/config.py`), and
   the client builds `httpx.Timeout(read, connect=connect)`, so the pool
   and write timeouts equal the read timeout (6.10). Whether decision 105
   changes the LL2 default (a behaviour change in WP6), applies to the
   Space-Track client, and also changes the pool and write timeouts is
-  open.
+  open. *Resolved (2026-12-23, WB-7):* the LL2 default becomes 30 s and
+  write and pool follow it (6.11.9.5); Space-Track is outside WP6.
 * *The symbol `r`.* In 6.11.4 `r` is the read timeout per chunk. The
   owner's derivation of `W` uses `r` = 60 s as a safety margin. With
   the decided read timeout of 30 s the formula of 6.11.4 gives a larger
@@ -3552,7 +3619,7 @@ Facts used below [Existing, HEAD `92633a0`]:
   `register_failed_record` touch the heartbeat inside the data
   transaction (`ingestion_service.py`, `_touch`).
 
-#### 6.11.1 Total deadline until response headers [Proposal; value Approved, D28 decision 102; scope open, O-32i]
+#### 6.11.1 Total deadline until response headers [Proposal; value Approved, D28 decision 102; scope for LL2 Approved, WB-13 (O-32i): the whole call, 6.11.9.9]
 
 The timeouts of one attempt, in the order they can occur:
 
@@ -3594,6 +3661,12 @@ write + read itself is the bound (does not help: write and read stay
 per operation); rejected: running `send` in a thread that is abandoned
 on expiry (the request would continue in the background, possibly
 being delivered after the row was finalised).
+*Status:* this paragraph is the original proposal, kept as history. The
+technique was approved as WB-14 (2026-12-23) and amended on 2026-12-27:
+a DNS helper process and an own network backend that registers the
+socket before the connect (6.11.9.9, 6.11.9.10). Alternative (a) is no
+alternative for the hard deadline: it does not stop a hanging DNS lookup
+(measured, 6.11.9.10).
 
 **Value** [Approved, D28, decision 102]: `D_h` = **190 s, including the
 watchdog**. Whether the watchdog stops at the response headers (this
@@ -3602,9 +3675,9 @@ wording of decisions 102 and 106) is open (O-32i; *proposal 2026-12-23,
 not approved:* for LL2 the whole call including the body, 6.11.8 (8);
 *approved 2026-12-23 as WB-13, 6.11.9.9*).
 The configuration
-name (`LL2_HEADER_DEADLINE_SECONDS` below) and a separate value for
-Space-Track are not decided. *Historical proposal (superseded as to the
-value):* by default `D_h` = pool + connect + write + read
+name for LL2 is `LL2_HTTP_DEADLINE_SECONDS` (WB-17, 6.11.9.5); a separate
+value for Space-Track is not decided. *Historical proposal (superseded as to the
+value and the name):* by default `D_h` = pool + connect + write + read
 of the same client (190 s with the defaults), configurable per client
 (`LL2_HEADER_DEADLINE_SECONDS`; Space-Track gets its own value with its
 own timeouts). Reason: this is exactly the conditional bound of 6.10,
@@ -3615,12 +3688,12 @@ requests; that is the owner's choice. The start-up check (6.11.5)
 refuses `D_h ≤ 0` and every value for which the margin rule fails.
 
 **When the deadline expires** [Proposal, consistent with decisions 72,
-82 and the retry rules; confirmation O-32c]:
+82 and the retry rules; O-32c, approved 2026-12-23 as WB-16]:
 
 | Question | Answer |
 | --- | --- |
 | possibly sent? | yes: the deadline can expire after request bytes were written (the gate already committed `sending`); no stage is assumed |
-| request status | `transport_error` (no headers received, decision 82), `possibly_delivered = true`, `error_category = 'network'`, summary `header_deadline_exceeded` plus the exception type; never `not_sent` (design document 7.1) and never `transport_error` with `possibly_delivered = false`, because non-delivery is not proven (decision 72) |
+| request status | `transport_error` (no headers received, decision 82), `possibly_delivered = true`, `error_category = 'network'`, summary `http_deadline_exceeded` (WB-16; without the exception type); never `not_sent` (design document 7.1) and never `transport_error` with `possibly_delivered = false`, because non-delivery is not proven (decision 72) |
 | counts for rate limiting? | yes, through the counting predicate (`transport_error` with `possibly_delivered`) |
 | retry? | LL2: handled exactly like any `httpx.TransportError` before headers today (a `ReadTimeout` that ends a slow header trickle is retried as a network error): a new attempt with its own row, `retry_reason = 'network_error'`, up to `MAX_ATTEMPTS`, with the existing backoff [Approved, decision 58; unchanged]. Space-Track: no automatic retry (D6). No retry rule changes; treating the deadline differently from a read timeout would be a separate decision |
 | run outcome | as for a transport error today: after the last attempt `LL2NetworkError` → run `failed`, `network` |
@@ -3739,9 +3812,13 @@ own transactions (heartbeat, data, completion) wait only for L-run,
 held by a `fail-stale` transaction or a writer of the same run. They get
 their **own**, independently configurable lock-timeout setting, which
 is **not** derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`. Its
-name and value are **open** (O-40); no default is assumed. The summary
-`import_run_lock_timeout` (`database_error`) for such a timeout stays a
-proposal (WP6). Q9 (run creation, L-source) is not covered by D28.
+name and value were left open by D28 (O-40) and are decided since
+(2026-12-23, WB-5; built in WP6b.2):
+`INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS`, default 30 s. The summary
+`import_run_lock_timeout` (`database_error`) for such a timeout was a
+proposal at D28 and is part of the approved design (6.11.9.4). Q9 (run
+creation, L-source) is not covered by D28; it is decided by WB-5 and
+WB-6.
 *Exception [Approved, D33, decision 134; extended by D34, decision
 142]:* from WP6a the completion and the failure of a `running` run are
 done by the terminal transition guard (6.12.3), which takes L-scope
@@ -3754,7 +3831,7 @@ approves the proposal of 6.11.8, run creation). *History:* the D33
 version of this paragraph listed the failure path of 6.11.3 L7 under
 O-40; D34 (decision 142) moved it to `L`.
 
-#### 6.11.3 Database phases: inventory, heartbeats and bounds [Proposal; `W` Approved, D28 decision 103; budget mechanism in WP6 (decision 107), technique open (O-41); O-32g open]
+#### 6.11.3 Database phases: inventory, heartbeats and bounds [Proposal; `W` Approved, D28 decision 103; budget mechanism in WP6 (decision 107), technique Approved, WB-1 … WB-4 (O-41), built in WP6b.2; O-32g open]
 
 Phases between two committed heartbeats. "HB" is `commit_heartbeat`
 (6.8) in the importer's session; "budget" is the transaction budget
@@ -3801,7 +3878,7 @@ Implementation note to verify: a heartbeat commit expires the
 session's ORM instances (`expire_on_commit`), so code after a new HB
 must reload what it uses (the run is re-read in `_execute` already).
 
-**Transaction budget** [existence and initial value Approved, D28, decisions 103 and 107; technique Proposal, O-41]. A size limit alone
+**Transaction budget** [existence and initial value Approved, D28, decisions 103 and 107; technique O-41, Approved as WB-1 … WB-4, 6.11.9.2; the text below is the earlier proposal]. A size limit alone
 does not bound time: a page can hold any number of payload flights, and
 a statement can be slow. PostgreSQL 13–16 has no per-transaction
 timeout (`transaction_timeout` exists only from PostgreSQL 17, above
@@ -3843,11 +3920,12 @@ explicit decision; the value is never changed silently. The budget
 mechanism, PG-G9 and the `57014` part of PG-G3 belong to **WP6**, not to
 WP4 (decision 107); from WP6 on it applies to the importer's and the
 register's transactions as listed under option 1. Whether the technique
-is option 1 as described is not separately decided (O-41, before WP6).
+is option 1 as described was not separately decided by D28 (O-41;
+*decided since, 2026-12-23: WB-1 … WB-4, 6.11.9.2*).
 The new failure cause (`transaction_budget_exceeded`) is accepted with
 the budget.
 
-*Status after D33 (2026-12-23).* O-41 is still open. A conditional
+*Status after D33 (2026-12-23), kept as history.* O-41 is still open. A conditional
 proposal (S2b: statement and commit listener with a server-side rest;
 S2c: `idle_in_transaction_session_timeout`; a separate lazy ingestion
 engine; `W_stmt` = 140 s and `I_idle` = 10 s within `W` = 150 s) is
@@ -3872,12 +3950,12 @@ Symbols and values:
 
 | Symbol | Meaning | Value | Status |
 | --- | --- | --- | --- |
-| `r` | read timeout (per chunk) | 30 s (decided); 60 s today | Approved, D28 decision 105 (Existing LL2 default 60 s; applicability O-39) |
-| `c`, `w`, `p` | connect, write, pool timeout | 10, 60, 60 s today | `c` = 10 s Approved (D28 decision 104, equals the Existing default); write and pool = read today (httpx semantics, unit test), whether they follow the read timeout of 30 s is open (O-39) |
+| `r` | read timeout (per chunk) | 30 s (decided); 60 s today | Approved, D28 decision 105 (Existing LL2 default 60 s; applicability to LL2 Approved, WB-7, O-39) |
+| `c`, `w`, `p` | connect, write, pool timeout | 10, 60, 60 s today | `c` = 10 s Approved (D28 decision 104, equals the Existing default); write and pool = read today (httpx semantics, unit test), for LL2 they follow the read timeout of 30 s (Approved, WB-7; O-39) |
 | `I` | heartbeat interval, wait chunk | 60 s | Existing |
 | `b` | longest backoff | < 3 s | Existing |
 | `T` | stale threshold | 1,800 s | Existing (central setting, decision 67) |
-| `D_h` | HTTP deadline, including the watchdog | 190 s | Approved, D28 decision 102 (scope: until headers or whole call, O-32i) |
+| `D_h` | HTTP deadline, including the watchdog | 190 s | Approved, D28 decision 102 (scope for LL2: the whole call, Approved, WB-13; O-32i) |
 | `L` | request-governance lock timeout per acquisition | 10 s (default of `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`) | Approved, D28 decision 97 |
 | `W` | budget of one database transaction (register, heartbeat, data, completion), including its lock waits (`L ≤ W`) | 150 s | Approved as initial operational value, D28 decision 103 (mechanism WP6) |
 | `P` | Python work outside database transactions between two points (JSON decoding of a body, validation of one row) | not bounded | accepted as a monitored risk, D28 decision 106 (O-32h) |
@@ -3932,7 +4010,7 @@ Classification:
 
 | Kind | Components |
 | --- | --- |
-| **Proven bound** (once the mechanism exists and its test passes) | `D_h` (watchdog, HT-1/HT-2), `L` (PostgreSQL `lock_timeout`, PG-G1, PG-G12), `W` (budget, PG-G9), `r`, `I`, `b` and the wait chunk (code constants and httpx timeouts, existing tests) |
+| **Proven bound** (once the mechanism exists and its test passes) | `D_h` (watchdog; for the network operation, every phase: HT-1 … HT-4 and HT-6 … HT-17, 6.11.9.13), `L` (PostgreSQL `lock_timeout`, PG-G1, PG-G12), `W` (budget, PG-G9), `r`, `I`, `b` and the wait chunk (code constants and httpx timeouts, existing tests) |
 | **Conditional bound** | the overshoot of a transaction budget by Python work between two statements, and the time of `COMMIT` itself and of the client round trip, which `statement_timeout` is not proven to cover (to be measured, PG-G9, PG-G11); the progress-heartbeat pacing relies on the monotonic process clock, while the gap is judged on the database clock (rate difference assumed negligible) |
 | **Not yet bounded** | `P`: JSON decoding of a whole response body in one call (S4; for SATCAT the body size is not limited) and the per-row validation time (S5); a heartbeat from a second session is excluded by decision 79 and is not a way out |
 
@@ -3966,7 +4044,7 @@ mechanism exists (WP6).
 Approved, decision 93, and is not weakened]. O-32f is decided in two
 parts (13.1.2, B2). *Status (D28):* part (a) is taken: `W` = 150 s,
 initial operational value (decision 103); the technique of the
-mechanism is O-41; part (b) stays open:
+mechanism is O-41 (decided since: WB-1 … WB-4); part (b) stays open:
 
 * **(a) First operational value** of `W`, with the mechanism. It is
   needed before this start-up check becomes active, that is before WP6
@@ -4003,17 +4081,18 @@ start or resume a run refuse to start, fail closed (decision 139,
 | O-32g | SATCAT batch size (same question as O-19) | none; options A–F in 10.7.6; measurement plan 10.8 | — | depends on the option; A–C keep all approved semantics |
 | O-32h | Python work that cannot be interrupted (`P`) | accept with declared allowance and monitor | refuse until bounded (body-size limit, streaming JSON parser) | a body-size limit would be a new failure cause for SATCAT |
 
-*Status after D28* (design document 17.23; the table above keeps the
-original proposals):
+*Status after D28, updated 2026-12-27 with the approvals of WB-1 … WB-19*
+(design document 17.23, 17.30; the table above keeps the original
+proposals):
 
 | Point | Status |
 | --- | --- |
-| O-32a | a watchdog is part of the deadline (decision 102); the concrete technique stays a proposal to be proven (HT-1, HT-2, HT-4). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104, 10 s) |
-| O-32b | **decided**: 190 s including the watchdog (decision 102); scope open (O-32i) |
-| O-32c | classification of an expired deadline **not decided** (proposal to confirm). The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105, 30 s) |
-| O-32d | **decided**: 10 s, `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, per acquisition, in register, gate, recovery, backstop and unblock (decision 97); the importer gets a separate setting (decision 101; name and value open, O-40) |
+| O-32a | a watchdog is part of the deadline (decision 102); the technique is **decided** by WB-14 (2026-12-23), amended 2026-12-27 (6.11.9.9). *Before:* a proposal to be proven (HT-1, HT-2, HT-4). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104, 10 s) |
+| O-32b | **decided**: 190 s including the watchdog (decision 102); scope for LL2 **decided** 2026-12-23: the whole call (WB-13; O-32i); name `LL2_HTTP_DEADLINE_SECONDS` (WB-17) |
+| O-32c | **decided** by WB-16 (2026-12-23): `network`, `http_deadline_exceeded`, possibly delivered (6.11.9.9). *At D28:* not decided, proposal to confirm. The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105, 30 s) |
+| O-32d | **decided**: 10 s, `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, per acquisition, in register, gate, recovery, backstop and unblock (decision 97); the importer gets a separate setting (decision 101; O-40, decided since by WB-5: `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS`, 30 s) |
 | O-32e | **decided in part**: fail closed, no automatic gate retry (the alternative is rejected), dedicated `RequestRegisterLockTimeout` (decision 97); the run outcome when the importer handles it is decided in WP6 (proposal: `database_error`, `account_scope_lock_timeout`) |
-| O-32f | (a) **decided**: `W` = 150 s, initial operational value (decision 103), mechanism in WP6 (decision 107); technique O-41; (b) definitive value open |
+| O-32f | (a) **decided**: `W` = 150 s, initial operational value (decision 103), mechanism in WP6 (decision 107); technique O-41, decided by WB-1 … WB-4 and built in WP6b.2; (b) definitive value open |
 | O-32g | open (B1) |
 | O-32h | **decided**: accepted as a monitored operational risk (decision 106) |
 
@@ -4027,13 +4106,17 @@ trickle over a real socket; no external request); **Mock** =
 handler or a streamed body generator); **Unit** = no database, no
 socket. Small settings with the production ratios are used (for
 example `r = 1 s`, `D_h = 3 s`, `L = 0.5 s`, `I = 0.5 s`, `T = 20 s`).
+*2026-12-27:* for WP6b.3 the HT rows are read together with the test
+matrix of the hard deadline (HT-1 … HT-17) in 6.11.9.13, which is leading.
+The Space-Track parts of HT-1 and HT-5 are not part of WP6b.3; they follow
+with the Space-Track client (WP8).
 
 | ID | Type | Prepared | Tested | Expected |
 | --- | --- | --- | --- | --- |
-| HT-1 | HTTP-server | server accepts, then sends the status line and header bytes one at a time, each within `r`, for longer than `D_h` | header deadline against slow headers | negative control without deadline: no exception before `D_h` (proves per-operation timeouts do not fire); with deadline: the attempt ends within `D_h` plus tolerance; row `transport_error`, `possibly_delivered = true`, `network`, summary `header_deadline_exceeded`; LL2 retries as `network_error` with a new row per attempt up to `MAX_ATTEMPTS`; Space-Track client: no retry |
+| HT-1 | HTTP-server | server accepts, then sends the status line and header bytes one at a time, each within `r`, for longer than `D_h` | header deadline against slow headers | negative control without deadline: no exception before `D_h` (proves per-operation timeouts do not fire); with deadline: the attempt ends within `D_h` plus tolerance; row `transport_error`, `possibly_delivered = true`, `network`, summary `http_deadline_exceeded`; LL2 retries as `network_error` with a new row per attempt up to `MAX_ATTEMPTS`; Space-Track client: no retry |
 | HT-2 | HTTP-server | server accepts the connection and reads the request, never answers | deadline before headers | ends at `D_h` (not at `r` per read if `r > D_h` in a variant); same classification as HT-1; the socket is closed; no later delivery possible from the client |
-| HT-3 | Mock | headers at once, then a streamed body whose generator yields a chunk every `0.9 · r` for longer than `D_h` | body after headers | no deadline expiry (the deadline stopped at the headers); `on_body_progress` commits at most once per `I`; row `completed`, `complete` |
-| HT-4 | HTTP-server | two consecutive attempts on one keep-alive connection; the first receives its headers just before `D_h` | watchdog cancelled after headers | the watchdog of the first attempt never shuts down the reused connection; the second attempt succeeds |
+| HT-3 | HTTP-server (HTTPS) | headers at once, then a body that is streamed slower than `D_h` in total, or stops | the whole call including the body is bounded (WB-13) | the attempt ends at `D_h` plus tolerance; row `completed`, `read_error`, `network`, `http_deadline_exceeded`; at least one `on_body_progress` heartbeat committed before it. *Before WB-13, history:* type Mock; prepared: headers at once, then a streamed body whose generator yields a chunk every `0.9 · r` for longer than `D_h`; tested: body after headers; expected: no deadline expiry (the deadline stopped at the headers); `on_body_progress` commits at most once per `I`; row `completed`, `complete` |
+| HT-4 | HTTP-server (HTTPS) | two consecutive attempts; the first runs into the deadline | every attempt has its own connection and deadline (keep-alive off, WB-14) | each attempt opens a new connection; expiry of the first never touches the second; the second succeeds. *Before WB-14, history:* prepared: two consecutive attempts on one keep-alive connection; the first receives its headers just before `D_h`; tested: watchdog cancelled after headers; expected: the watchdog of the first attempt never shuts down the reused connection; the second attempt succeeds |
 | HT-5 | Unit | deadline expiry injected through the client's watchdog hook | retry rules unchanged | same retry decision, backoff and `retry_reason` as a `ReadTimeout` before headers (LL2-1 rules); Space-Track: no retry |
 | PG-G1a (WP4) | PG | session X holds an LL2 scope row `FOR UPDATE` longer than `L` (test value injected into the register) | gate after a refused lock: register behaviour | the gate raises `RequestRegisterLockTimeout` (cause `55P03`) after about `L`, not before; the row stays `planned` (no `sending`, no `not_sent`); the register is unreliable afterwards (rule 5 of 5.2.1: a further `gate` call raises `RequestRegisterUnavailable` without database access) |
 | PG-G1b (WP5) | PG | as PG-G1a, then the run ends | backstop | the backstop sets the left `planned` row to `not_sent` (`interrupted`); summary `Recovered by the backstop: import run {id} had already ended` (D32, decision 126); report: backstop `not_sent=1`, exit code 0 |
@@ -4062,7 +4145,7 @@ mapping; decision 97); PG-G1b and PG-G4b in WP5 (backstop); PG-G1c,
 PG-G3c, PG-G4c, PG-G9, PG-G11 and U-G1 in WP6 (transport, run
 classification, HTTP outcomes, budget; decision 107); the importer lock-timeout
 test PG-G10 in WP6, once the setting of decision 101 is named and
-valued (O-40). The "chosen defaults" of U-G1 are now `L` = 10 s,
+valued (O-40; done: WB-5, written and passed in WP6b.2). The "chosen defaults" of U-G1 are now `L` = 10 s,
 `D_h` = 190 s and `W` = 150 s (decisions 97, 102, 103).
 *Addition (D32, 2026-12-22):* PG-G13 in WP5 (own lock timeout of
 recovery and backstop, decisions 123, 124); planned, not written or run.
@@ -4344,12 +4427,18 @@ owner after BG-9 (WB-2; *BG-9 measured 2026-12-23, record in
 6.11.9.17; the value is still open*); the executemany fallback of 6.11.9.2.1 is
 chosen by the owner if BG-14 shows it is needed (WB-3; *chosen
 2026-12-23: refusal on the ingestion engine, 6.11.9.2.1*); Option B1 is
-only the fallback of Option A (WB-15). The conditional redefinitions of
+only the fallback of Option A (WB-15; *replaced 2026-12-27 by Option
+B2, 6.11.9.10*). The conditional redefinitions of
 BG-11, HT-3 and HT-4 (WB-3, WB-13, WB-14) are now in force; their
 earlier texts stay as history. WB-19 has been carried out (WP6a
 committed as `e3de075`). The decision points keep their identifiers
 WB-1 … WB-19. The approval is not an implementation permission; every
 WP6b phase needs the owner's separate permission.
+*2026-12-27 (owner decision):* one deviation is approved, for the socket
+registration of WB-14; it and two additions for WP6b.3 are in 6.11.9.9.
+*2026-12-27 (owner decisions on the hard deadline):* WB-14 is amended a
+second time and WB-15 changes to Option B2; decisions (4)–(7) in
+6.11.9.9 and the note in 6.11.9.10.
 
 
 **Status and boundaries.** Documentation only. This subsection
@@ -4740,12 +4829,12 @@ decision is needed.
 | lock wait | PostgreSQL | `L_imp` (importer), `L` (register, guard) | inside `statement_timeout` |
 | `COMMIT` | PostgreSQL + network | remainder; the commit record and the network are outside | part of `ε` |
 | idle in transaction | PostgreSQL | `I_idle` = 10 s | FATAL `25P03` |
-| HTTP DNS | the OS resolver via `socket.create_connection` | none provable | 6.11.9.10 |
-| HTTP TCP connect | httpx/httpcore | `connect` = 10 s (decision 104) | per connect attempt |
+| HTTP DNS | the OS resolver in a helper process (WB-15, Option B2, 2026-12-27) | the remaining deadline | killed at the deadline; 6.11.9.10. *Before: `socket.create_connection` in the client, no provable bound* |
+| HTTP TCP connect | the own network backend (2026-12-27) | `connect` = 10 s (decision 104) | per address, limited by the remaining deadline |
 | HTTP TLS | httpcore | under `connect`/`read` per operation | inside `D_h` |
 | HTTP write / read / pool | httpx | 30 s each (decision 105; O-39) | per socket operation; httpx pool wait irrelevant with keep-alive off and one request at a time |
-| HTTP total | the watchdog | `D_h` = 190 s | whole call including the body (6.11.9.9) |
-| HTTP keep-alive | httpx `Limits` | `max_keepalive_connections=0` | every attempt opens a new connection (WB-14) |
+| HTTP total | the watchdog | `D_h` = 190 s | one monotonic end time per HTTP attempt over the whole network operation including DNS and the body (6.11.9.9) |
+| HTTP keep-alive | `Limits` on the own transport (6.11.9.9 (8)) | `max_keepalive_connections=0` | every attempt opens a new connection (WB-14) |
 
 Space-Track stays outside WP6 (6.11.8 (7)). Proposed setting names
 (all positive integers, parsed like the existing settings):
@@ -4757,7 +4846,8 @@ Space-Track stays outside WP6 (6.11.8 (7)). Proposed setting names
 `INGESTION_DB_CONNECT_TIMEOUT_SECONDS` (10),
 `INGESTION_DB_POOL_TIMEOUT_SECONDS` (30),
 `INGESTION_DB_TCP_USER_TIMEOUT_MS` (20,000), the keepalive values as
-fixed constants, `LL2_HTTP_DEADLINE_SECONDS` (`D_h`, 190); the default of
+fixed constants, `LL2_HTTP_DEADLINE_SECONDS` (`D_h`, 190; implemented in
+WP6b.3, 6.11.9.9 (8)); the default of
 `LL2_READ_TIMEOUT_SECONDS` becomes 30.
 
 ##### 6.11.9.6 Separate ingestion engine [PROPOSAL; WB-9; EN-1]
@@ -4925,8 +5015,11 @@ classification; `interrupted` stays with recovery.
 
 * **Scope (O-32i):** for LL2 the deadline `D_h` covers the whole call:
   DNS, TCP connect, TLS, request write, response headers, body
-  streaming and reading, until `_read_body` returns. Body-progress
-  heartbeats stay (they keep the stale clock fresh).
+  streaming and reading, until the last socket read needed for the
+  complete body (6.11.9.9 (5); *wording before 2026-12-27: "until
+  `_read_body` returns", which also covered the heartbeats inside that
+  function*). Body-progress heartbeats stay (they keep the stale clock
+  fresh).
 * **Mechanism (O-32a):** per attempt a deadline object (start =
   `monotonic()` before `build_request`), a `threading.Timer(D_h)` and a
   lock. The request carries `extensions={"trace": …}`; on
@@ -4939,23 +5032,34 @@ classification; `interrupted` stays with recovery.
   `WriteError`, `RemoteProtocolError` or `ConnectError`); TLS works on
   the same file descriptor (INFERENCE, HT-1/HT-2). The timer is
   cancelled in `finally` after `response.close()`.
+  *2026-12-27 (owner decisions):* this bullet is the original text of
+  WB-14, kept as history. Two parts of it are replaced: the registered
+  socket is a duplicate (decision (1) below), and the timer is stopped
+  before the database finalisation (decision (2) below).
+  *2026-12-27 (hard deadline):* a third part is replaced: the own
+  network backend registers the socket before the connect, not the
+  trace callback after it (decision (4) below).
 * **Keep-alive off** (`max_keepalive_connections=0`): every attempt opens
-  a new connection, so `connect_tcp` always fires and the watchdog
-  always finds the socket (HT-6). Cost: one TCP+TLS handshake per
+  a new connection, so `connect_tcp` always runs and the watchdog
+  always finds the socket (HT-6; since 2026-12-27 through the own
+  backend). Cost: one TCP+TLS handshake per
   request, negligible at 15 requests per hour.
 * **Concurrent heartbeat.** `on_body_progress` runs on the worker thread
   between chunk reads; the timer may shut the HTTP socket meanwhile; the
   heartbeat's database transaction is unaffected (another socket) and
-  finishes within `W + ε`; the next read raises.
+  finishes within `W + ε`; the next read raises. *2026-12-27:* a next
+  read is needed only if the body is not complete yet, and it can also
+  end as a normal, truncated return; the rule of decision (5) decides.
 * **Client disposal.** The shut connection is discarded by httpcore;
   `client.close()` at run end is unchanged; timer threads are daemon
   threads and are cancelled in `finally` (HT-5 checks no thread is left).
 * **Retries.** Each attempt has its own deadline; the retry decision is
   unchanged (O-32c, row "before headers"; LL2-1, HT-5).
 * **Rejected:** an abandoned worker thread for the HTTP call (6.11.8);
-  the `AsyncClient` with `anyio.fail_after` stays the alternative
-  (complete cancellation including body reads, but a second I/O model
-  in a synchronous code base and DNS still in a thread).
+  *since 2026-12-27* also the `AsyncClient` with `anyio.fail_after`. It
+  is no alternative for a hard deadline: DNS still runs in a thread that
+  cannot be stopped (measured, 6.11.9.10), and it adds a second I/O model
+  to a synchronous code base. *(Before: "stays the alternative".)*
 
 **Outcome mapping (D19/D34 kept: never `not_sent` after `sending`,
 `possibly_delivered` conservative, `interrupted` only by recovery):**
@@ -4978,6 +5082,8 @@ propagates first and is handled by the existing branch; a read error
 raised first while `expired` is set is a deadline, and a run that is no
 longer running is then found by the next `before_attempt` before any
 further HTTP.
+*Clarified 2026-12-27:* the complete order, including other heartbeat
+errors, is in decision (5) below ("Precedence of errors").
 
 **HT-3 and HT-4 (conditional redefinition, if WB-13 and WB-14 are
 approved):** HT-3 today asserts that the deadline stops at the headers
@@ -4990,7 +5096,447 @@ consecutive attempts each open a new connection (no reuse); expiry of
 the first never touches the second; the second succeeds. The present
 texts stay as history.
 
-##### 6.11.9.10 DNS [Approved — project owner decision, WB-15: Option A, Option B1 only as fallback (before: decision needed); HT-7]
+**Owner decisions for WP6b.3** [**Approved — project owner decision**,
+2026-12-27; no decision numbers]. They follow the read-only technical
+analysis of WP6b.3. They were not part of the approval of 2026-12-23.
+
+**(1) Socket registration through `socket.dup()`: approved deviation
+from WB-14.**
+
+*Reason* [FACT]. WB-14 registers the socket object that
+`connection.connect_tcp.complete` returns. When TLS starts,
+`ssl.SSLContext.wrap_socket` moves the file descriptor to a new
+`SSLSocket` and detaches the original object. In a loopback probe
+(2026-12-27; Python 3.12.3, httpx 0.28.1, httpcore 1.0.9) the shutdown
+of the registered object then failed with `EBADF` and the call ran on;
+with a duplicate the call ended at the deadline, during the handshake,
+the wait for headers and the body. LL2 uses HTTPS only. The inference
+"TLS works on the same file descriptor" holds for the descriptor, not
+for the registered Python object.
+
+*Decision:*
+- The watchdog registers a duplicate, made with `socket.dup()` from the
+  socket that `connect_tcp.complete` returns, and uses it to break the
+  underlying connection.
+- The HTTP client stays the owner of its own socket and TLS state. The
+  watchdog never manipulates the TLS state of the client's socket
+  object directly.
+- Both the original and the duplicated socket are guaranteed to be
+  cleaned up.
+- The solution must demonstrably work during the TCP connect, the TLS
+  handshake, the wait for the response headers and the download of the
+  response body.
+- The implementation contains tests that show this under HTTPS.
+
+*Unchanged from WB-14* (at this decision; the trace registration is
+replaced by decision (4)): the trace extension, the timer per attempt, the
+shutdown at once of a socket that registers after expiry, and
+keep-alive off.
+
+*Open for the owner: evidence for the TCP connect* (**resolved
+2026-12-27 by decision (4)**; the text is kept as history). The trace delivers
+the socket only after the connect has succeeded (6.11.9.10, FACT), so
+during the connect there is nothing to duplicate or shut down. That
+phase is bounded by the connect timeout `c` per connect attempt; a
+socket that arrives after expiry is shut down at once. Whether a test
+of this behaviour satisfies the condition "during the TCP connect" is
+not decided here.
+
+**(2) The deadline is also checked on a normal return.**
+
+*Reason* [FACT]. After the shutdown the HTTP library does not always
+raise: in the same probe a body without `Content-Length` and without
+chunked encoding ended as a normal, truncated return.
+
+*Decision:*
+- An attempt whose HTTP deadline has expired is never recorded as
+  successfully completed, also when the HTTP library raised no
+  exception. *(2026-12-27: "expired" is defined in decision (5): the body
+  was not read completely in time. The watchdog having fired is not
+  enough by itself.)*
+- The deadline status is determined, and the timer is stopped, before
+  the database finalisation begins.
+- The classification follows the WB-16 table above: a normal return has
+  received headers, so the row "deadline after headers, during the
+  body" applies (`completed`, `http_status`, `read_error`; `network`,
+  `http_deadline_exceeded`).
+- The retry rules, the semantics of `possibly_delivered` and the
+  precedence of WB-16 are unchanged.
+
+*Accepted consequence:* a response that arrives completely just around
+the deadline can be treated conservatively as a deadline expiry and be
+fetched again.
+
+**(3) TLS test certificate through OpenSSL.**
+
+- The certificate and the private key of the local HTTPS test server
+  are generated with OpenSSL during the test.
+- No private key and no generated certificate is added to Git.
+- No new Python dependency is needed.
+- The test environment must provide OpenSSL. When it is missing, this
+  is reported clearly as an environment problem; the TLS test is never
+  skipped silently.
+
+**Owner decisions on the hard deadline for WP6b.3** [**Approved — project
+owner decision**, 2026-12-27; no decision numbers]. They follow a
+read-only feasibility study and continue the numbering above; the
+owner's brief calls them decisions 1–4. Decisions (1)–(3) stay in force,
+with the moment of registration in (1) replaced by (4).
+
+**(4) Hard deadline: DNS helper process, own network backend, watchdog
+before the connect** (owner's decision 1; amends WB-14, replaces Option A
+of WB-15 by Option B2).
+
+*Decision:*
+- Every HTTP attempt has **one monotonic end time**, 190 s (`D_h`) after
+  its start. It covers the complete network operation: DNS, TCP connect,
+  TLS, sending, response headers and response body. It is not replaced
+  by separate timeouts per phase. Those stay, but inside the deadline.
+- The watchdog must be able to actually break off every phase.
+- **DNS** runs in a separate helper process that can be killed
+  (6.11.9.10).
+- **TCP** goes through an own `httpcore` network backend. It creates the
+  socket, registers a duplicate (`socket.dup()`) with the watchdog
+  **before** `connect()`, and only then connects. With several
+  addresses, every address gets at most the smaller of the connect
+  timeout (10 s) and the remaining deadline.
+- **TLS, sending, headers and body** are broken off by a shutdown of the
+  same duplicate. TLS keeps using the original host name for SNI and
+  the certificate check.
+- Ownership stays as in decision (1): the HTTP client owns its socket and
+  its TLS state, and the watchdog only touches its duplicate.
+- The HTTP trace may stay for logging. It no longer registers sockets.
+- Cleaning up sockets, descriptors, timer threads and child processes is
+  part of the acceptance.
+
+*Integration with httpx* [FACT, httpx 0.28.1, httpcore 1.0.9].
+`httpcore.ConnectionPool` accepts a network backend, but
+`httpx.HTTPTransport` has no public setting to pass one on. The
+implementation therefore uses a small transport class for this
+integration, which relies on an internal attribute of httpx. A test must
+detect an unexpected change of that internal integration (HT-17).
+
+*Meaning of "hard".* The network operation is broken off at the deadline
+plus a small processing time, as long as the operating system runs the
+process. No software solution can guarantee this on a suspended or frozen
+machine.
+
+*Evidence so far: a prototype, not production code* [FACT,
+2026-12-27]. It ran outside the repository on Linux (WSL2) with Python
+3.12.3, in an isolated network namespace, with deadlines of 0.4 s to 2 s
+instead of 190 s.
+
+| Phase or case | Behaviour without the new design | Prototype, deadline 2 s |
+| --- | --- | --- |
+| DNS hangs | 10.0 s with one name server; 56.1 s for a bare `getaddrinfo` with three name servers and a search domain | ended at 2.00 s |
+| TCP connect hangs | bounded per address only | ended at 2.00 s |
+| six unreachable addresses | 6.0 s with a connect timeout of 1 s | ended at 2.00 s in total |
+| TLS handshake hangs; sending stalls; headers absent or trickling; body trickling | not measured in this series | each ended at 2.00 s |
+| truncated body with a normal return | no exception | ended at 2.00 s, recognised as a deadline |
+| simulated heartbeat of 2 s, started just before the deadline | — | network broken off on time; function returned at 3.54 s |
+
+Other prototype results:
+- 40 responses around the deadline: 20 complete, 20 deadline, none
+  recorded as complete after the deadline. The prototype read the clock
+  when it stopped the timer, which is stricter than the rule of decision
+  (5). This result does not prove that rule.
+- 20 hanging DNS lookups and 30 absent responses with a deadline of
+  0.4 s: at most 3 ms late.
+- No descriptors, threads or child processes were left behind.
+- The helper process cost about 26 ms per attempt (median).
+
+*Still to be proven in the production code* (6.11.9.13):
+- the integration with the LL2 client, the register and the retries, with
+  the classification of WB-16;
+- real database heartbeats instead of a simulated delay;
+- the rule for an attempt that is on time (decision (5)), with the moment
+  of the last socket read;
+- the helper process ending itself when the parent process is gone;
+- an environment of the helper process without secrets;
+- a crash or a failed start of the helper process;
+- cleaning up over many repetitions in the real client.
+
+**(5) Heartbeats stay; what the deadline does and does not bound**
+(owner's decision 2; WB-13 unchanged).
+
+- The database heartbeats during the reading of the body stay.
+- The hard deadline applies to the **network operation**. It is **not** a
+  hard upper bound for the return of the whole function.
+- The function can take longer than 190 s when a database heartbeat or
+  the database finalisation is still running. That time is bounded by the
+  transaction budget (`W + ε` per transaction), not by `D_h`.
+- When the deadline passes during a heartbeat, the network connection is
+  broken off on time. The attempt is classified after the heartbeat has
+  returned, with the rule and the precedence below.
+- The margin formula of 6.11.9.11 is unchanged. It already counts the
+  full `D_h`, and the database transactions separately.
+
+*When an attempt is on time* [**Approved — project owner decision**,
+2026-12-27; no decision number; clarifies WB-13, WB-16 and decision (2)].
+
+- The deadline applies until the complete response body has been read
+  from the network, according to the HTTP framing.
+- An attempt is on time only if both conditions hold:
+  (a) the HTTP library has confirmed the end of the body according to its
+  framing;
+  (b) the last socket read needed for that returned before the deadline.
+- The moment of (b) counts, not the later moment at which the client
+  establishes (a).
+- In every other case in which the deadline has passed before the body
+  was complete, the attempt is expired (`http_deadline_exceeded`, WB-16).
+  How this relates to exceptions is in decision (8), V4: a non-transport
+  exception keeps its existing classification.
+- Data that had arrived at the operating system but had not been read by
+  the client does not count as read.
+- A database heartbeat never pauses, extends or disables the watchdog.
+  Its duration counts towards the deadline as long as the body is not
+  complete.
+- A heartbeat that ends after the deadline does not make an attempt that
+  was on time expired, even if the watchdog has fired in the meantime.
+- The status is determined, the timer stopped and the connection closed
+  before the database finalisation begins. The finalisation cannot
+  change the network status that has been determined.
+
+*Why the moment of the last read is needed* [FACT, `client.py`, httpcore
+1.0.9, h11 0.16.0]. A heartbeat runs between two blocks of the body. Only
+after it does the client ask for the next block and learn that there is
+none. The clock at that point therefore includes the heartbeat. The own
+network backend records the time after every socket read, also after the
+change to TLS.
+
+| Framing of the body | Can the end be confirmed without a new socket read? |
+| --- | --- |
+| `Content-Length` | yes, once the last byte has been read |
+| chunked | only if the final chunk has already been read as well |
+| end by closing the connection | no; a shutdown by the watchdog can look like a normal end, but that read returns after the deadline, so the attempt is expired |
+
+*Precedence of errors* [approved with the rule above; the categories,
+summaries and retry rules of WB-16 are unchanged]:
+
+1. A confirmed run-not-running error of a heartbeat comes first, as in
+   WB-16: `internal_error`, `import_run_not_running`, no retry.
+2. Any other heartbeat error, such as a lock timeout or a lost database
+   connection, keeps its existing classification, also when the deadline
+   has passed. It never leads to a network retry, so that a database
+   problem is not hidden.
+3. Without a heartbeat error, `http_deadline_exceeded` applies when the
+   deadline passed before the body was read completely. It comes before
+   any other transport error (WB-16), but not before a transport error
+   that occurred before the deadline, nor before a non-transport
+   exception (decision (8), V4).
+4. Without a heartbeat error, a body that was read completely in time is
+   a successful network attempt (`completed`, `complete`), also when a
+   heartbeat returned after the deadline.
+
+*Replaced text, kept as history (2026-12-27, earlier the same day):* "the
+attempt lasts until `_read_body` returns. If the last body heartbeat runs
+past the deadline, the attempt is treated as expired, even if the last
+byte had arrived in time."
+
+**(6) One deadline per HTTP attempt** (owner's decision 3).
+
+- Every HTTP attempt has its own deadline of 190 s; a retry starts with a
+  new one.
+- The retry rules are unchanged.
+- One common deadline over all retries together is not allowed.
+
+**(7) No proxy support** (owner's decision 4).
+
+- The own transport does not support proxies from environment variables
+  (such as `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY`). FACT: httpx
+  ignores these variables when a transport is passed to the client; the
+  present client does follow them.
+- *Operational consequence:* LL2 must be directly reachable from the
+  machine that runs the import, with working DNS and outgoing HTTPS. In
+  an environment that only allows traffic through a proxy the import does
+  not work. Proxy support would need a new decision.
+
+*Unchanged by (4)–(7):* WB-7 (all timeout values), WB-13, WB-16 with its
+table, precedence and `possibly_delivered`, the retry rules, the OpenSSL
+test certificate, and the database and transaction bounds. An expired
+deadline during DNS therefore also stays `possibly_delivered = true`,
+although no request was sent. Changing that needs a separate decision.
+
+**(8) Completion after the final design review** [**Approved — project
+owner decision**, 2026-12-27; no decision numbers]. V1 … V4 are the
+labels of the review.
+
+*V1. Bounded clean-up of the DNS helper process.*
+
+- The helper is first asked to end normally (`SIGTERM`), with a bounded
+  wait. If it is still there, it is ended by force (`SIGKILL`), again with
+  a bounded wait.
+- No wait and no join in the clean-up is unlimited. This also holds for
+  the timer thread.
+- A helper that is left behind never blocks the network deadline or the
+  return of the attempt. The clean-up adds at most 0.20 s to the return.
+- The same clean-up runs on every way out: an answer, an error, an expired
+  deadline and an interruption (Ctrl-C).
+- A clean-up that fails or is late is logged, without secrets.
+- What is left behind is cleaned up as well as possible afterwards.
+- The result of the attempt does not depend on the clean-up. An expired
+  deadline stays `http_deadline_exceeded`, and a usable answer stays
+  usable.
+
+*Time limits and later clean-up* [approved by the owner; not measured
+yet, shown by HT-7]. The limits are upper bounds: every step ends as soon
+as the process or thread has ended.
+
+| Step | At most |
+| --- | ---: |
+| wait after `SIGTERM` | 0.05 s |
+| wait after `SIGKILL` | 0.10 s |
+| join of the timer thread after its cancellation | 0.05 s |
+| **all steps together** | **0.20 s** |
+
+- Together they stay below the approved test tolerance of 0.25 s
+  (6.11.9.13). The helper installs no handler for `SIGTERM`, so it normally ends
+  at once and the waits are almost zero.
+- The steps start when the lookup ends, or at the deadline. The network
+  operation itself is not extended by them.
+- They are fixed constants in the code, not settings.
+- The parent closes its end of the pipe at once, whatever the helper does.
+- A helper that is still there after `SIGKILL` is kept in a list. The
+  client checks that list without waiting before the next DNS lookup and
+  in `client.close()`. If the import process ends first, the operating
+  system takes over.
+- `B_bounded` is unchanged: at most 0.20 s per attempt falls within the
+  existing allowance of the margin rule (6.11.8 (10)).
+
+*V2. Configuration and runtime indicator.*
+
+- WP6b.3 implements `LL2_HTTP_DEADLINE_SECONDS` (default 190, a positive
+  integer, parsed like the existing LL2 settings) and
+  `client.watchdog_active`, which tells whether the client works with an
+  active watchdog.
+- WP6b.5 stays responsible for the checks between settings (such as
+  `c ≤ D_h`, `r ≤ D_h` and the margin rule), the start-up checks, and the
+  refusal to start under invalid operational conditions. SU-1 stays
+  active until then.
+
+*V3. Run-level message.* After the last attempt the run-level message
+shows `http_deadline_exceeded`, in the place where it shows the exception
+type today, in both of these cases:
+
+- a normal return that the deadline check finds to be expired, also when
+  there was no exception at all;
+- an `httpx.TransportError` that V4 classifies as an expired deadline:
+  it was demonstrably caused by the watchdog, or it occurred after the
+  deadline had passed.
+
+*Demonstrably* means that the attempt recorded the intervention before the
+network operation failed: the watchdog shut the socket down or ended the
+DNS helper, or a time limit derived from the remaining deadline expired.
+A recorded intervention is sufficient for `http_deadline_exceeded`, but
+not necessary (V4). The request row and the run-level message use the same
+determination, so they do not contradict each other. The underlying
+exception may be kept in the technical log. The run category stays
+`network`. A transport error that occurred before the deadline, without an
+intervention as its cause, keeps its exception type in the message.
+Decoding errors, Ctrl-C and heartbeat errors keep their classification and
+precedence (V4, decision (5)).
+
+*V4. Deadline check and existing exceptions.* The WB-16 table above stays
+leading for exceptions. The deadline check does not override the existing
+classification of a non-transport exception or of a heartbeat error. For
+the network operation the deadline itself decides, not the question
+whether the watchdog has recorded an intervention [clarified by the
+project owner, 2026-12-27]:
+
+- A network operation that was completed in time (decision (5)) keeps its
+  existing outcome, also when the watchdog fires afterwards.
+- A network operation that was not completed before the deadline is
+  `http_deadline_exceeded`, also when the watchdog has not been able to
+  record an intervention yet.
+- A transport error that occurred before the deadline keeps the existing
+  network classification, also when the client handles it after the
+  deadline.
+- A transport error demonstrably caused by the watchdog (V3) is
+  `http_deadline_exceeded` as well.
+
+*The moment of a transport error* is the moment at which the network
+operation failed, on the real monotonic clock (note 4). The own backend
+and the DNS step record it for an operation that fails there. If no failed
+operation was recorded, for example with an injected test transport or an
+error that the HTTP library raises itself, the moment at which the client
+receives the exception counts. At or after the deadline is "not before the
+deadline".
+
+| What the client sees | Classification |
+| --- | --- |
+| normal return, body not read completely in time | `http_deadline_exceeded` (`completed`, `read_error`, `network`) |
+| normal return, body read completely in time | successful |
+| `httpx.TransportError` that occurred after the deadline had passed, with or without a recorded intervention | the deadline rows of the WB-16 table: `http_deadline_exceeded` |
+| `httpx.TransportError` demonstrably caused by the watchdog (V3) | the deadline rows of the WB-16 table: `http_deadline_exceeded` |
+| `httpx.TransportError` that occurred before the deadline, not caused by the watchdog | the existing WB-16 row: `network`, exception type |
+| other exception that does not come from a heartbeat, such as a decoding error or Ctrl-C | the existing row "non-transport exception", also after the deadline |
+| heartbeat error | the precedence of decision (5) |
+
+*Implementation notes* [required for WP6b.3; they change no decision]:
+
+1. **Check the deadline again directly after `connect()`.** If the timer
+   fires between the registration and `connect()`, the shutdown fails,
+   because the socket is not connected yet. The backend therefore checks
+   the deadline again as soon as `connect()` returns. If it has passed,
+   the backend records the intervention, closes the socket and does not
+   start TLS.
+2. **Start the DNS helper as a fresh program**, not as a copy (`fork`) of
+   the import process. A copy would inherit its memory, including the API
+   key. The environment is a fixed allowlist with only what the
+   interpreter and the resolver of the operating system need, for example
+   `PATH`, `LANG`, `RES_OPTIONS` and `LOCALDOMAIN`. Every other variable
+   is left out.
+3. **Switch keep-alive off on the transport itself**
+   (`max_keepalive_connections=0`). FACT (httpx 0.28.1): `httpx.Client`
+   ignores its own `limits` when a transport is passed to it.
+4. **Use the real monotonic clock for the deadline** (`time.monotonic`),
+   for the start, the timer and the moment of every socket read, never
+   the injectable clock of the client. That clock stays for the pace of
+   the heartbeats; existing tests let it jump. *Explicit fallback:* an
+   injected test transport such as `MockTransport` records no socket
+   read. Only there the moment at which the end of the body is confirmed
+   counts, on the real monotonic clock. With the own transport a missing
+   read moment means "not on time". The fallback is no evidence for
+   HT-12 … HT-14.
+
+##### 6.11.9.10 DNS [Approved — project owner decision, WB-15: Option B2 since 2026-12-27 (2026-12-23 until then: Option A, Option B1 only as fallback); HT-7, HT-8, HT-16]
+
+**Current design (owner decision, 2026-12-27): Option B2, DNS in a helper
+process.** It replaces Option A, which gives no bound and so does not
+meet the hard deadline of 6.11.9.9 (4).
+
+*Why a process and not a thread* [FACT, measurements of 2026-12-27]:
+- With DNS in a thread (Option B1) the caller returned after 2 s, but the
+  thread ran on until 10 s. A thread cannot be stopped from outside.
+- `AsyncClient` with `anyio.fail_after` has the same limit: the error came
+  after 2 s, but `asyncio.run` finished only after 10.1 s.
+- A Python signal handler in the main process ran only after
+  `getaddrinfo` had returned.
+
+*Requirements:*
+- The helper process resolves one name for one attempt, with the resolver
+  of the operating system, and returns only the addresses.
+- The parent ends it at the deadline, first normally and then by force,
+  with bounded waits (6.11.9.9 (8), V1). In normal operation no process is
+  left behind; a failed clean-up is logged and tried again later.
+  *(Replaced 2026-12-27: "always waits for its end", which had no limit.)*
+- It has its own end at the remaining deadline, enforced by the operating
+  system. When the parent is gone it therefore ends itself, at the latest
+  at the deadline of the attempt.
+- It receives **no API key and no database password**, neither in its
+  environment nor in its arguments or input. It is started as a fresh
+  program with an allowlist of environment variables (6.11.9.9 (8),
+  note 2).
+- A failed start, a crash, an unusable answer and a DNS error are
+  handled as an ordinary network error: `transport_error`,
+  `possibly_delivered = true`, `network`, with the existing retry rules.
+  This holds for a failure before the deadline; an expired deadline gives
+  `http_deadline_exceeded` (6.11.9.9 (8), V4).
+- It needs a POSIX system on which the importer may start a process.
+
+The text below is the comparison of 2026-12-23, kept as history. Its
+recommendation (Option A) no longer applies.
+
 
 FACT: `socket.create_connection` resolves the name inside the connect
 call; the watchdog's socket exists only after it. INFERENCE: neither the
@@ -5024,7 +5570,10 @@ Timeline of a run (sequential unless marked as overlapping):
    `plan` (`≤ W + ε`) → gate (`≤ W + ε`) → HTTP call (`≤ D_h`; connect
    `c`, per-operation `r`, TLS and body **inside** `D_h`, not added) →
    finalisation (`≤ W + ε`) → parsing `b`. Body-progress heartbeats run
-   inside `D_h` and refresh the stale clock.
+   inside `D_h` and refresh the stale clock. *2026-12-27:* `D_h` bounds
+   the network operation; a heartbeat that is running at the deadline can
+   delay the return of the function by at most its own transaction
+   (6.11.9.9 (5)).
 3. **Retries** (`MAX_ATTEMPTS` = 3, two for 500, five consecutive 429
    waits): each attempt starts with its own heartbeat, so they are
    separate segments, not a sum.
@@ -5058,6 +5607,10 @@ from constants; an unsafe combination is refused.
 | first database connection of a run (before `_lock_source`) | `server_version_num ≥ 130000`; `SHOW idle_in_transaction_session_timeout`, `statement_timeout`, `lock_timeout` equal the configured values | `ConfigurationError`, before run creation |
 | per run | the margin rule again with the settings in force (no cached values) | as above |
 
+*2026-12-27 (6.11.9.9 (8), V2):* WP6b.3 provides
+`LL2_HTTP_DEADLINE_SECONDS` and `client.watchdog_active`; the checks of
+this table that use them belong to WP6b.5.
+
 `run_start_refusal()` becomes the composition of these checks; SU-1
 keeps refusing until WP6b.5 is accepted (decision 139 unchanged); SU-2
 tests every check negatively.
@@ -5084,8 +5637,9 @@ be unused in both documents and in `backend/tests`.
 | HT-1, HT-2 | existing | deadline against slow headers / no answer | 6b.3 |
 | HT-3, HT-4 | redefined (WB-13, WB-14) | 6.11.9.9 | 6b.3 |
 | HT-5 | existing | retry rules unchanged; no timer thread left | 6b.3 |
-| HT-6 | new | keep-alive off: every attempt opens a new connection, `connect_tcp` fires, the watchdog registers the socket; TLS server (local test certificate): shutdown ends a blocked TLS read | 6b.3 |
-| HT-7 | new | resolver stub blocking `getaddrinfo` beyond `D_h`: Option A documents the overshoot, the flag and the classification `http_deadline_exceeded`; Option B asserts the bound | 6b.3 |
+| HT-6 | new | keep-alive off: every attempt opens a new connection, `connect_tcp` fires, the watchdog registers the socket; TLS server (local test certificate): shutdown ends a blocked TLS read. *Extended 2026-12-27:* the backend registers the socket before the connect; a hanging TLS handshake is broken off (matrix below) | 6b.3 |
+| HT-7 | redefined 2026-12-27 (WB-15, Option B2) | a hanging DNS lookup ends at the deadline; the helper process is gone (matrix below). *Before:* resolver stub blocking `getaddrinfo` beyond `D_h`: Option A documents the overshoot, the flag and the classification `http_deadline_exceeded`; Option B asserts the bound | 6b.3 |
+| HT-8 … HT-17 | new 2026-12-27 | the hard deadline (matrix below) | 6b.3 |
 | LL2-1, LL2-13 | existing | 17 client scenarios with the new defaults (`r` = 30); transport exception types before headers stay possibly delivered | 6b.3 |
 | U-G1 | existing | start-up rule with the margin computed from the actual settings | 6b.5 |
 | PG-G1c, PG-G4c, PG-G11 | existing | transport and run outcome with the register lock timeout; measured heartbeat gap below the computed `B_bounded` | 6b.4 |
@@ -5123,6 +5677,85 @@ test ID):*
 - BG-9: the opt-in measurement `test_wp6b2_bg9_measurement.py`, which
   shares its steps with `test_bg9_measure_epsilon` (6.11.9.17 (9)).
 
+*Additions 2026-12-27 (owner decisions for WP6b.3, 6.11.9.9; no new test
+ID; nothing written or run):*
+- the tests of WP6b.3 show under HTTPS that the watchdog works with the
+  duplicated socket in the phases named in decision (1);
+- the local test certificate of HT-6 is generated with OpenSSL during
+  the test; a missing OpenSSL is reported as an environment problem and
+  never skipped silently (decision (3)).
+
+**Test matrix of the hard deadline (WP6b.3)** [required by the owner's
+decisions of 2026-12-27, 6.11.9.9 (4)–(7); none written or run]. The
+existing IDs HT-1 … HT-7 are kept where they fit. HT-8 … HT-17 are new and
+were checked to be unused in `docs` and `backend`.
+
+Every test of an expired deadline checks three things:
+- the operation ends within the deadline plus a tolerance of 0.25 s
+  (approved by the owner, 2026-12-27), with small test deadlines;
+- the classification is that of WB-16;
+- no extra descriptors, threads or child processes are left.
+
+| # | Situation | Must show in addition | ID |
+| --- | --- | --- | --- |
+| 1 | DNS hangs | the helper process no longer exists. Variants: a helper that ignores `SIGTERM` is ended by `SIGKILL`; a simulated helper that does not end at all does not block the return, is logged and is checked again, without waiting, before the next DNS lookup and in `client.close()`. In every variant the clean-up takes at most 0.20 s and the attempt returns within the deadline plus 0.25 s (6.11.9.9 (8), V1) | HT-7 (redefined) |
+| 2 | the parent process disappears during DNS; what the helper receives | the helper ends itself, at the latest at the deadline; no API key or database password in its environment, arguments or input; its environment holds only variables of the allowlist | HT-8 |
+| 3 | the TCP connect hangs (full accept queue) | the running connect is broken off; no socket of the attempt left in `SYN_SENT`. Variant: the socket timeout of the connect is longer than the deadline, so that only the watchdog can break it off. Variant: the deadline passes between the registration and the end of `connect()`; the check after `connect()` stops the attempt before TLS | HT-9 |
+| 4 | several unreachable addresses | one total deadline, not one per address; the connect timeout per address is limited by the remaining time. The addresses come from a substitute list, for example `127.0.0.1` … `127.0.0.6` on one port with a full accept queue; connect timeout × number of addresses is larger than the deadline | HT-10 |
+| 5 | the TLS handshake hangs | the server sees the end of the connection; the connect timeout in the test is longer than the test deadline, so that the watchdog ends the handshake | HT-6 (extended) |
+| 6 | sending stalls | the client stops while the server reads nothing. Tested at transport level with a large artificial request: a real LL2 request is a small `GET` that fits in the socket buffer | HT-11 |
+| 7 | headers absent or trickling | the server sees the end; row `transport_error`. HT-2 also with a request for `/api-throttle/`: same row, "throttle status unavailable" and the existing default wait. After the last attempt of a data request the run-level message shows `http_deadline_exceeded`, although an exception was raised | HT-1, HT-2 |
+| 8 | body hangs or trickles | the server sees the end; row `completed`/`read_error`; the heartbeat interval is made smaller in the test, so that a heartbeat falls within the test deadline | HT-3 |
+| 9 | truncated body with a normal return | never recorded as `complete`; `http_deadline_exceeded`; also when a heartbeat runs past the deadline; after the last attempt the run-level message shows `http_deadline_exceeded`. The outcome does not depend on a recorded intervention of the watchdog | HT-12 |
+| 10 | response around the deadline, repeated | never `complete` when the body was not read in time; correct classification on both sides. The outcome is compared with the recorded moment of the last needed socket read, or of the failed operation, not with the clock of the test. This includes transport errors just before the deadline (existing network classification) and after it (`http_deadline_exceeded`) | HT-13 |
+| 11 | a database heartbeat is running at the deadline | the network stops on time, although the function returns later; the four variants below | HT-14 |
+| 12 | three attempts in a row | every attempt has its own deadline and connection; retry decision, backoff, `retry_reason` and `MAX_ATTEMPTS` unchanged | HT-4, HT-5 |
+| 13 | tens of repetitions, with and without expiry | the numbers of descriptors, threads and processes stay constant. Also with an interruption (Ctrl-C) during DNS, before the headers and during the body: everything is cleaned up and the existing classification of the interruption stays | HT-15 |
+| 14 | DNS error; the helper process crashes, gives an unusable answer or does not start | when it happens before the deadline: an ordinary network error, not a deadline and not `unknown`; existing retry rules; the run-level message keeps the exception type | HT-16 |
+| 15 | integration with httpx | fails when the internal httpx integration changes unexpectedly or the own backend is not used; proxy variables in the environment are ignored. A real request to a local HTTPS server must demonstrably go through the own backend, also with proxy variables that point to an unreachable address | HT-17 |
+
+*Variants of HT-14* (6.11.9.9 (5); in each one a database heartbeat runs
+past the deadline):
+
+| Variant | Situation | Expected |
+| --- | --- | --- |
+| 1 | the body was read completely in time | successful: `completed`, `complete`; no retry because of the deadline. For `Content-Length`, and for chunked with the final chunk already read |
+| 2 | the body was not read completely in time | expired: `completed`, `read_error`, `network`, `http_deadline_exceeded`; existing retry rules. Case (a): the rest has not been sent yet; case (b): the rest is only in the buffer of the operating system, including a chunked body of which only the final chunk is missing. The same result when the next read raises a transport error instead of returning normally |
+| 3 | the heartbeat finds that the run is no longer active | the existing error comes first: `completed`, `read_error`, `internal_error`, `import_run_not_running`; no retry |
+| 4 | the heartbeat fails with another database error | the existing classification of that error stays; no `http_deadline_exceeded`, no network retry |
+
+Rows 1–14 are the matrix of the feasibility study; the criteria of
+HT-12, HT-13 and HT-14 were aligned with 6.11.9.9 (5) on 2026-12-27. The check of the
+secrets in row 2 and row 15 follow from the requirements of 6.11.9.9 (4),
+(7) and 6.11.9.10.
+
+Test method:
+- Rows 5–11 run over HTTPS with the OpenSSL certificate of decision (3).
+  HT-12 … HT-14 need a real socket, because `MockTransport` has no socket
+  read whose moment can be recorded.
+- HT-14 uses real heartbeats (`commit_heartbeat`) on PostgreSQL 16. For
+  example, a second session holds the run row until after the deadline;
+  for variant 4 it holds the row until the lock timeout.
+- Where a test must prove the watchdog, the timeouts per operation are
+  longer than the test deadline. Otherwise they could end the phase first.
+- The existing test fixtures refuse a client without an injected
+  transport. That protection stays. The HTTPS tests inject the own
+  transport with the generated test certificate as trusted certificate.
+- For DNS a substitute helper process that hangs on purpose is
+  recommended, because it works everywhere. A test with the real resolver
+  in an isolated network is an optional extra.
+- HT-3 and HT-4 keep their definitions of 6.11.9.9. HT-5 stays a unit
+  test with an injected expiry. It also shows that a decoding error after
+  the deadline keeps its classification (6.11.9.9 (8), V4), and it covers
+  both sides for a transport error: one that occurred after the deadline
+  without a recorded intervention is `http_deadline_exceeded`; one that
+  occurred before the deadline but is handled after it keeps its exception
+  type. In every case the request row and the run-level message agree, and
+  the retry decision is the same.
+- Tests with an injected transport use the fallback of 6.11.9.9 (8),
+  note 4.
+- The Space-Track parts of HT-1 and HT-5 (6.11.7) are not part of WP6b.3.
+
 ##### 6.11.9.14 WP6b phasing [PROPOSAL]
 
 The five phases are kept; no dependency forces a change. WP6b.3 depends
@@ -5132,9 +5765,9 @@ on none of WP6b.1/6b.2 and may run in parallel; the order stays.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | **6b.1** engine, marker, CLI | `app/ingestion/engine.py`, settings parsing of the DB options, CLI wiring, `ingestion_pg`, importer tests moved to it, importer marker check | WB-8, WB-9 | settings → engine with marker (listeners added in 6b.2; SU-1 keeps refusing until 6b.5 in any case) → CLI → fixtures | EN-1, BG-4, full regression | regression unchanged; EN-1 green | test migration size; `options` composition with `search_path` | listeners, watchdog |
 | **6b.2** budget, XID, `L_imp`, classification | listeners, INERROR rule, commit phases, `L_imp` option, `RequestRegisterBudgetExceeded`, `_commit` helper, matrix summaries, run-creation mapping | WB-1, WB-2 (method), WB-3, WB-4, WB-5, WB-6, WB-10, WB-11, WB-12 | listeners → BG-7/BG-13/BG-14 → classification → importer | BG-*, I-1, BG-15, PG-G9, PG-G3c, PG-G10, PG-G10r | all green on PostgreSQL 16 (*before 2026-12-23: on PG13 and PG16*); `ε` measured and reported | savepoint path; executemany (*PG13 container: dropped 2026-12-23, PostgreSQL 16 policy, 6.10*) | HTTP |
-| **6b.3** watchdog, HTTP timeouts | deadline object, trace registration, keep-alive off, timeouts 30/30/30/10, mapping, precedence | WB-7, WB-13, WB-14, WB-15, WB-16 | unit seam → local HTTP/TLS server tests → mapping | HT-1 … HT-7, LL2-1, LL2-13 | all green; no leaked thread or socket | TLS shutdown behaviour; DNS residual | Space-Track client |
+| **6b.3** watchdog, HTTP timeouts | deadline object, DNS helper process, own network backend with registration before the connect, small transport class, no proxy support (*2026-12-27, 6.11.9.9 (4)–(7); before: trace registration*), keep-alive off, timeouts 30/30/30/10, `LL2_HTTP_DEADLINE_SECONDS`, `client.watchdog_active`, mapping, precedence | WB-7, WB-13, WB-14, WB-15, WB-16, WB-17 (setting name) | unit seam → local HTTP/TLS server tests → mapping | HT-1 … HT-17, LL2-1, LL2-13 | all green; tolerance of the deadline tests 0.25 s; no leaked thread, socket, descriptor or child process | internal httpx integration; process start per attempt (*before 2026-12-27: TLS shutdown behaviour; DNS residual*) | Space-Track client |
 | **6b.4** integration, bounded call | importer and guard under the budget; measured heartbeat gaps | — (uses 6b.2/6b.3) | integration → gap measurement | PG-G1c, PG-G4c, PG-G11, full regression, concurrency | measured gaps below `B_bounded` with `ε_max` | measured `ε` above the proposal | start-up |
-| **6b.5** start-up, regression | real checks replacing the tuple, margin function, version and `SHOW` checks; SU-1 release only after acceptance | WB-2 (value), WB-17, WB-18 | settings checks → engine/importer checks → first-connection checks | U-G1, SU-1, SU-2, full regression on PostgreSQL 16 (*before 2026-12-23: PG13 and PG16*) | everything green; owner's acceptance; operational release still separate (6.12.10, 6.11.9.15) | configuration drift between environments | operational release |
+| **6b.5** start-up, regression | real checks replacing the tuple, including the checks on `LL2_HTTP_DEADLINE_SECONDS` and `client.watchdog_active`, margin function, version and `SHOW` checks; SU-1 release only after acceptance | WB-2 (value), WB-17, WB-18 | settings checks → engine/importer checks → first-connection checks | U-G1, SU-1, SU-2, full regression on PostgreSQL 16 (*before 2026-12-23: PG13 and PG16*) | everything green; owner's acceptance; operational release still separate (6.12.10, 6.11.9.15) | configuration drift between environments | operational release |
 
 ##### 6.11.9.15 External verification points
 
@@ -5229,17 +5862,62 @@ labels are kept as history.*
 * **WB-13 Watchdog scope (O-32i).** Decisions 102, 106. PROPOSAL: whole
   call for LL2; HT-3 redefined. Alt.: headers only (6.11.1). Residual:
   DNS (WB-15). **Approved — project owner decision** (2026-12-23; before: decision needed).
+  *2026-12-27:* unchanged and confirmed, including the body heartbeats:
+  the deadline bounds the network operation, not the return of the
+  function (6.11.9.9 (5)). The DNS residual is removed by WB-15,
+  Option B2.
+  *2026-12-27, clarification:* unchanged in substance; the scope ends
+  with the last socket read needed for the complete body, not with the
+  return of `_read_body` (6.11.9.9 (5)). Test: HT-12 … HT-14.
 * **WB-14 Watchdog technique (O-32a).** PROPOSAL: trace + socket
   shutdown + keep-alive off; HT-4 redefined. Alt.: `AsyncClient` +
   `anyio.fail_after`. Test: HT-1, HT-2, HT-6. **Approved — project owner decision** (2026-12-23; before: decision needed).
+  *2026-12-27 (owner decision, no decision number):* approved deviation
+  from the original text: the watchdog registers and shuts down a
+  duplicate of the socket (`socket.dup()`), because the registered
+  socket object is detached when TLS starts (6.11.9.9, decision (1)).
+  The rest of WB-14 is unchanged.
+  *2026-12-27, second amendment (owner decision, no decision number):*
+  an own `httpcore` network backend registers the duplicate before
+  `connect()`; the trace is for logging only. `socket.dup()`, the timer
+  per attempt, the ownership and keep-alive off stay (6.11.9.9 (4)).
+  Tests: also HT-9 … HT-15 and HT-17.
 * **WB-15 DNS.** PROPOSAL: Option A with HT-7 and monitoring; B1 as
   fallback. **Approved — project owner decision** (2026-12-23; before: decision needed).
+  *2026-12-27 (owner decision, no decision number):* **Option A is
+  replaced by Option B2**, DNS in a helper process that can be killed,
+  because Option A gives no bound and a thread (B1) cannot be stopped
+  (6.11.9.10). Tests: HT-7 (redefined), HT-8, HT-16. The clean-up of the
+  helper is bounded (6.11.9.9 (8), V1).
 * **WB-16 Deadline classification (O-32c) and precedence.** Decisions 58,
   72, 82. PROPOSAL: 6.11.9.9 table; confirmed run-not-running first.
   Test: HT-1, HT-3, HT-5, LL2-15. **Approved — project owner decision** (2026-12-23; before: decision needed).
+  *2026-12-27 (owner decision, no decision number):* addition: the
+  deadline is also checked on a normal return, before the database
+  finalisation, and is then classified by the same table (6.11.9.9,
+  decision (2)). The table and the precedence are unchanged.
+  *2026-12-27, clarification (owner decision, no decision number):* the
+  moment of the last needed socket read decides whether an attempt is on
+  time, and a heartbeat error other than run-not-running also comes
+  before the deadline, without a network retry (6.11.9.9 (5)).
+  Categories, summaries and retry rules are unchanged. Test: HT-14.
+  *2026-12-27, final review (owner decision, no decision number):* the
+  table stays leading for exceptions. The run-level message shows
+  `http_deadline_exceeded` for an expired normal return and for a
+  transport error demonstrably caused by the watchdog (6.11.9.9 (8), V3
+  and V4). Test: HT-1, HT-2, HT-5, HT-12, HT-16.
+  *2026-12-27, clarification of V4 (owner decision, no decision number):*
+  "deadline not expired" in the table refers to the moment at which the
+  transport error occurred. A network operation not completed before the
+  deadline is `http_deadline_exceeded`, also without a recorded
+  intervention of the watchdog. The table, the precedence and the retry
+  rules are unchanged. Test: HT-5, HT-12, HT-13, HT-14.
 * **WB-17 Start-up checks and the runtime margin rule.** Decisions 93,
   139. PROPOSAL: 6.11.9.11–6.11.9.12, setting names of 6.11.9.5. Test:
   U-G1, SU-2. **Approved — project owner decision** (2026-12-23; before: decision needed).
+  *2026-12-27:* `LL2_HTTP_DEADLINE_SECONDS` and `client.watchdog_active`
+  are implemented in WP6b.3, the checks on them in WP6b.5 (6.11.9.9 (8),
+  V2).
 * **WB-18 Phasing.** PROPOSAL: 6.11.9.14. **Approved — project owner decision** (2026-12-23; before: decision needed).
 * **WB-19 Committing the accepted WP6a before WP6b starts** (process,
   no design change). FACT: WP6a uncommitted. PROPOSAL: the owner commits
@@ -6660,13 +7338,15 @@ that reached `sending`:
 | headers received, another exception while reading the body | `completed` with `http_status` | `read_error` | — | `unknown_error` |
 | response finalised, later processing fails (invalid JSON, schema errors, `LL2ParseError`) | stays `completed` (already final) | `complete` | — | unchanged; the failure is recorded on the run as today |
 | transport failure (an `httpx.TransportError` subclass) **before** headers | `transport_error` | — | `true`, unless the exception type is proven (by test evidence) to occur only before any byte was sent | `network` |
-| header deadline expired before headers (6.11.1, Proposal O-32c) | `transport_error`, summary `header_deadline_exceeded` | — | `true` (no stage assumed) | `network`; LL2 retries it as a network error, unchanged |
+| header deadline expired before headers (O-32c, Approved as WB-16, 6.11.9.9; after the headers the row "reading the body fails" applies, with the same summary) | `transport_error`, summary `http_deadline_exceeded` | — | `true` (no stage assumed) | `network`; LL2 retries it as a network error, unchanged |
 | any other exception before headers that the client cannot classify (another `httpx.HTTPError` subclass, an unexpected exception, `KeyboardInterrupt`) | `unknown` | — | — | `unknown_error` |
 | the process dies | stays `sending` → recovery → `unknown` | — | — | `interrupted` |
 
 The body failure is recorded **separately** from the status (decision
 82): `response_body_status` says whether the body was read, and the
-error category and redacted summary (exception type) say why not.
+error category and redacted summary say why not. The summary is the
+exception type, or `http_deadline_exceeded` when the HTTP deadline has
+expired (WB-16, 6.11.9.9).
 `records_received` is only set with a complete body.
 
 `not_sent` never results from an exception after the gate commit
@@ -6690,7 +7370,8 @@ it cannot tell whether headers had arrived. The client sends with
 `self._http.send(request, stream=True)`, notes that headers were
 received, then reads the body in chunks (`response.iter_bytes()`),
 calling `on_body_progress` (section 6.8) between chunks, and closes the
-response in `finally`. The LL2 behaviour stays identical: the same
+response before the database finalisation (6.11.9.9 (5); *before
+2026-12-27: in `finally`, after it*). The LL2 behaviour stays identical: the same
 timeouts, the same retry decisions (a `TransportError` during the body
 is still retried as a network error), the same exceptions propagated;
 verified by the unchanged client tests (LL2-1).
@@ -6708,16 +7389,19 @@ while True:
         response = self._http.send(request, stream=True)    # headers received when this returns
         body = read_body(response, on_progress=self.on_body_progress)
     except httpx.TransportError as exc:
+        <determine the deadline status, stop the watchdog, close the response>
+        reason_text = "http_deadline_exceeded" if expired else type(exc).__name__
         if response is None:                   # before headers
             register.finish_transport_error(handle, possibly_delivered=not proven_not_sent(exc),
-                                            category="network", summary=type(exc).__name__)
+                                            category="network", summary=reason_text)
         else:                                  # during the body (decision 82)
             register.finish_completed(handle, http_status=response.status_code,
                                       body_status="read_error", category="network",
-                                      summary=type(exc).__name__)
+                                      summary=reason_text)
         ... unchanged logging, MAX_ATTEMPTS check, backoff ...
         previous, reason = handle, "network_error"; continue
     except BaseException as exc:
+        <stop the watchdog, close the response>
         if response is None:
             register.finish_unknown(handle, summary=type(exc).__name__)
         elif isinstance(exc, httpx.DecodingError):
@@ -6729,8 +7413,13 @@ while True:
                                       body_status="read_error", category="unknown_error",
                                       summary=type(exc).__name__)
         raise                                  # unchanged propagation (importer: internal_error)
-    finally:
-        <close response if opened>
+    <determine the deadline status, stop the watchdog, close the response>   # 6.11.9.9 (5)
+    if expired:                                # normal return, body not complete in time
+        register.finish_completed(handle, http_status=response.status_code,
+                                  body_status="read_error", category="network",
+                                  summary="http_deadline_exceeded")
+        ... as for a transport error during the body ...
+        previous, reason = handle, "network_error"; continue
     register.finish_completed(handle, http_status=response.status_code, body_status="complete",
                               category=<rate_limit for 429, source_error for 5xx, ...>)
     ... unchanged status handling ...
@@ -6738,6 +7427,11 @@ while True:
     on 5xx retry:  previous, reason = handle, "http_5xx"
 ```
 
+* *2026-12-27:* the sketch above shows the order of WP6b.3: the
+  connection is closed before every finalisation. Until WP6b.3 the code
+  has no deadline and closes the response in `finally`. `expired` is the
+  determination of 6.11.9.9 (8), V4, not merely "the watchdog has fired";
+  the run-level message after the last attempt uses it as well (V3).
 * Every send is preceded by exactly one `plan` + `gate` and followed by
   exactly one finalisation: one row per HTTP attempt.
 * A `TransportError` raised while reading the body after the headers
@@ -9364,26 +10058,26 @@ the decision does not replace it.
 | O-29 | `completed` once headers are received | **Decided**; body failure recorded in `response_body_status` plus category; streamed reading is the mechanism (9.4) | D22, decision 82 | PG-R15 (client tests LL2-1, LL2-10, LL2-10c) | column and mechanism with this design |
 | O-30 | Minimum PostgreSQL version | **Decided**: PostgreSQL 13 or later for this feature, start-up check `server_version_num >= 130000`, no compatibility implementation; repository documents only PostgreSQL 16 (development and tests) and declares no project-wide minimum (6.10) **Replaced 2026-12-23 by the PostgreSQL 16 policy** (Approved — project owner decision): PostgreSQL 16 is the only supported version of the first release; all WP6b acceptance tests on PostgreSQL 16; start-up check threshold unchanged, raising it is an open owner point (6.10). | D24, decision 90 | PG-H8, PG-H14 | no |
 | O-31 | Start-up check of the heartbeat margin | **Decided**: refuse unless threshold ≥ 2 · B, B from the configured timeouts and constants (193 s with the defaults); assumptions logged; runtime gap warning (6.10) | D24, decision 91 | PG-H15, PG-H1 | no |
-| O-32 | A reliable upper bound for the heartbeat gap | **Direction decided**: header deadline + bounded scope-lock wait + bounded database phases with heartbeats at safe boundaries; gap recomputed; start-up accepts only a demonstrable fit (6.11); the parts below are open | D25, decisions 92–94 | PG-G1 … PG-G12, HT-1 … HT-5, U-G1 | via O-32a … O-32h |
-| O-32a | Mechanism of the header deadline | **Decided in part** (D28, decision 102): the deadline includes a watchdog; the technique (socket shutdown via the httpcore `trace` extension; alternative `AsyncClient` with `anyio.fail_after`) stays a proposal to be proven (6.11.1). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104; no decision renumbered) *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-14 (trace + socket shutdown, keep-alive off; HT-4 redefined, HT-6); decision needed.* **Approved — project owner decision** (2026-12-23, WB-14; 6.11.9). | D25; D28 | HT-1, HT-2, HT-4 | technique only if HT-1/2/4 fail |
-| O-32b | Value of the HTTP deadline `D_h` | **Decided**: 190 s including the watchdog (D28, decision 102); configuration name not decided; scope see O-32i | D25; D28 | U-G1 | no |
-| O-32c | Classification of an expired deadline | **Proposal, to confirm** (not decided by D28): `transport_error`, possibly delivered, `network`; LL2 retried as a network error, Space-Track not; no retry rule changed (6.11.1). The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105; no decision renumbered) *Status 2026-12-23:* still to confirm; proposal unchanged, summary `http_deadline_exceeded` (6.11.8 (9)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-16 (`http_deadline_exceeded`, possibly delivered, `network`; confirmed run-not-running takes precedence); decision needed.* **Approved — project owner decision** (2026-12-23, WB-16; 6.11.9). | decisions 58, 72, 82; D6; D28 | HT-1, HT-5 | **yes** (confirmation), before WP6b |
+| O-32 | A reliable upper bound for the heartbeat gap | **Direction decided**: header deadline + bounded scope-lock wait + bounded database phases with heartbeats at safe boundaries; gap recomputed; start-up accepts only a demonstrable fit (6.11); status of the parts in the rows below (still open: O-32f (b) and O-32g) | D25, decisions 92–94 | PG-G1 … PG-G12, HT-1 … HT-17, U-G1 | via O-32a … O-32h |
+| O-32a | Mechanism of the header deadline | **Decided** (WB-14, 2026-12-23; amended 2026-12-27: DNS helper process, own network backend, duplicate registered before the connect; 6.11.9.9). *Before: decided in part* (D28, decision 102): the deadline includes a watchdog; the technique (socket shutdown via the httpcore `trace` extension; alternative `AsyncClient` with `anyio.fail_after`) stays a proposal to be proven (6.11.1). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104; no decision renumbered) *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-14 (trace + socket shutdown, keep-alive off; HT-4 redefined, HT-6); decision needed.* **Approved — project owner decision** (2026-12-23, WB-14; 6.11.9). | D25; D28 | HT-1 … HT-4, HT-6 … HT-17 | only if these tests fail |
+| O-32b | Value of the HTTP deadline `D_h` | **Decided**: 190 s including the watchdog (D28, decision 102); configuration name `LL2_HTTP_DEADLINE_SECONDS` (WB-17, 2026-12-23; before: not decided); per HTTP attempt; scope see O-32i | D25; D28 | U-G1 | no |
+| O-32c | Classification of an expired deadline | **Decided** (WB-16, 2026-12-23). *Before: proposal, to confirm* (not decided by D28): `transport_error`, possibly delivered, `network`; LL2 retried as a network error, Space-Track not; no retry rule changed (6.11.1). The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105; no decision renumbered) *Status 2026-12-23:* still to confirm; proposal unchanged, summary `http_deadline_exceeded` (6.11.8 (9)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-16 (`http_deadline_exceeded`, possibly delivered, `network`; confirmed run-not-running takes precedence); decision needed.* **Approved — project owner decision** (2026-12-23, WB-16; 6.11.9). | decisions 58, 72, 82; D6; D28 | HT-1 … HT-5, HT-12 … HT-14, HT-16 | no |
 | O-32d | Lock timeout `L` and where it applies | **Decided**: `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default 10 s, configurable, per lock acquisition (not a transaction deadline), in register and gate (WP4), recovery and backstop (WP5), unblock (WP7) (D28, decision 97). The importer's transactions get a separate setting (decision 101; O-40) | D25, decision 94; D28 | PG-G1, PG-G2, PG-G12 (WP4); PG-G10 (WP6, after O-40) | no |
 | O-32e | Effect of a lock timeout | **Decided in part** (D28, decision 97): fail closed, no HTTP when registration or gate is not confirmed, no automatic gate retry (the alternative is rejected), dedicated `RequestRegisterLockTimeout`; the run outcome when the importer handles it is decided in WP6 (proposal: `database_error`, `account_scope_lock_timeout`, 6.11.2) | D25, decision 94; D28 | PG-G1, PG-G3, PG-G4 | the run outcome, with WP6 |
-| O-32f | Time bound of database phases | **(a) Decided**: transaction budget with initial operational value `W` = 150 s (D28, decision 103; within `4W + D_h + r ≤ T/2`, 6.11.4); not empirically proven; WP6 may propose a change, never silently; mechanism and PG-G9 in WP6 (decision 107); technique O-41. **(b) Open**: definitive value after the measurements | D25; D28 | PG-G9, PG-G11 (WP6) | (b) **yes**; O-41 |
+| O-32f | Time bound of database phases | **(a) Decided**: transaction budget with initial operational value `W` = 150 s (D28, decision 103; within `4W + D_h + r ≤ T/2`, 6.11.4); not empirically proven; WP6 may propose a change, never silently; mechanism and PG-G9 in WP6 (decision 107); technique O-41 (decided: WB-1 … WB-4). **(b) Open**: definitive value after the measurements | D25; D28 | PG-G9, PG-G11 (WP6) | (b) **yes**; O-41 |
 | O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations in 10.8.12; ordered as B1 in 13.1 (one question with O-19); stays open until the results of 10.8.10 exist and the owner has assessed them | D25 | PG-G5, PG-G6 (independent of the value); measurements of 10.8 | **yes** |
 | O-32h | Python work that cannot be interrupted (JSON decoding, per-row validation) | **Decided**: heartbeat gaps are accepted as a monitored operational risk; a missing heartbeat is stale; the watchdog bounds the HTTP call at 190 s; a crash or long database blockage can leave an unresolved `sending` row, recovered by the WP5 backstop; no guarantee that gaps cannot occur (D28, decision 106; 6.11.4, 6.11.5) | D25, decision 93; D28 | U-G1, PG-G11 | no |
-| O-32i | Scope of the 190 s watchdog | **Open** (new, D28): decisions 102 and 106 speak of the total runtime of the HTTP call; 6.11.1 and HT-3 bound the time until the response headers and leave the body to the read timeout and progress heartbeats *Proposal 2026-12-23 (not approved):* for LL2 the watchdog covers the whole call until the body is read; Space-Track outside WP6 (6.11.8 (8)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-13 (whole LL2 call; HT-3 redefined) and WB-15 (DNS, Option A recommended, HT-7); decision needed.* **Approved — project owner decision** (2026-12-23, WB-13, WB-15; 6.11.9). | D28; 6.11.1 | HT-1, HT-3 | **yes**, before WP6b |
+| O-32i | Scope of the 190 s watchdog | **Decided** for LL2 (2026-12-23, WB-13): the whole call including the body; Space-Track outside WP6. *Before (new, D28; open until 2026-12-23):* decisions 102 and 106 speak of the total runtime of the HTTP call; 6.11.1 and HT-3 bound the time until the response headers and leave the body to the read timeout and progress heartbeats *Proposal 2026-12-23 (not approved):* for LL2 the watchdog covers the whole call until the body is read; Space-Track outside WP6 (6.11.8 (8)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-13 (whole LL2 call; HT-3 redefined) and WB-15 (DNS, Option A recommended, HT-7); decision needed.* **Approved — project owner decision** (2026-12-23, WB-13, WB-15; 6.11.9). *2026-12-27:* the scope is unchanged; WB-15 now is Option B2, so that DNS is bounded too; the deadline bounds the network operation, not the return of the function (6.11.9.9 (5)). | D28; 6.11.1 | HT-1 … HT-17 | no |
 | O-32j | Connect timeout | **Decided**: 10 s, bounds only the establishment of the connection (D28, decision 104; recorded by the owner under the label O-32a; code introduced 2026-12-22) | D28 | LL2-1, U-G1 | no |
-| O-32k | Read timeout | **Decided**: 30 s; the total HTTP deadline of 190 s including the watchdog stays leading (D28, decision 105; recorded by the owner under the label O-32c; code introduced 2026-12-22). Applicability to LL2 and Space-Track, and to pool and write: O-39 | D28 | LL2-1, U-G1 | applicability only (O-39) |
+| O-32k | Read timeout | **Decided**: 30 s; the total HTTP deadline of 190 s including the watchdog stays leading (D28, decision 105; recorded by the owner under the label O-32c; code introduced 2026-12-22). Applicability to LL2 and Space-Track, and to pool and write: O-39 (decided for LL2, WB-7) | D28 | LL2-1, U-G1 | no |
 | O-33 | Throttle request when the own run has ended | **Decided**: always `LL2ImportRunNotRunningError`, never D14 (9.5) | D24, decision 87 | — (LL2-15, LL2-15b) | no |
 | O-34 | Race between the active-administrator check and the unblock event | **Decided**: one transaction, scope lock then `FOR SHARE` on the user row (8.3) | D24, decision 88 | **PG-A13 … PG-A17** | no |
 | O-35 | Semantics of the XID sentinel | **Decided**: conservative fail-closed guard, not an exact detector (6.8) | D24, decision 89 | **PG-H7, PG-H8, PG-H13** | no |
 | O-36 | Mutual order of the hard refusals in gate check 4 and the hook contract | **Decided** (D29, decision 112): `extra_refusal` → `schedule_allows` → `class_slot` → account-wide windows; first applicable refusal decides; structured hook result (`outcome`, `reason`, `error_category`); hooks run by the register, read-only; `decide()` pure; categories `authentication`, `rate_limit`, `configuration` (5.1.1, 5.3) | D28, decision 111; D29 | D-1 … D-12, RG-13 | no |
 | O-37 | Zero-row gate update and zero-row finalisation | **Decided** (D29, decision 113): variant A — re-read in the same transaction; a proven recovery (`not_sent`/`unknown` with `interrupted`) is an expected interruption; any impossible state is `RequestRegisterInvariantError` (subclass of `RequestRegisterUnavailable`); an uncertain commit stays `RequestRegisterUnavailable`; a finish overtaken by recovery logs a warning and returns normally, no second attempt (5.2.1, rule 7) | D28, decisions 100, 110; D29 | RG-8 … RG-11 | no (run category of the invariant error decided by D30, decision 117: `internal_error`) |
 | O-38 | Exception classes for parameter, allowlist and sensitive-value failures | **Decided** (D29, decision 114): `RequestParameterError` with `RequestParameterNotAllowed`, `RequestParameterInvalid`, `SensitiveRequestParameter`, not subclasses of `ServiceValidationError`; run `internal_error`, never a record failure; only safe paths in messages and logs; `RequestRegisterConfigurationError` (`configuration`) for a missing policy or unknown scope (5.1.2, 5.5). Base class `Exception`, not `ValueError` (D30, decision 118); the configuration error outside the `RequestRegisterUnavailable` hierarchy, distinct from a hook's `configuration` refusal (D30, decision 119); redaction failure → fixed `error_summary_redaction_failed` (D30, decision 120) | D28, decision 110; D29; D30 | RG-7, RG-12, RG-14, RG-15; IC-3, IC-4 (WP6) | no |
-| O-39 | Applicability of the read timeout of 30 s | **Open** (new, D28): whether decision 105 changes the existing LL2 default (`read_timeout_seconds = 60.0`), applies to the Space-Track client, and also changes the pool and write timeouts that today equal the read timeout *Proposal 2026-12-23 (not approved):* LL2 read timeout 30 s, write and pool follow it; Space-Track outside WP6 (6.11.8 (7)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-7 (LL2 30/30/30/10) and WB-8 (database connect, pool and TCP settings); decision needed.* **Approved — project owner decision** (2026-12-23, WB-7, WB-8; 6.11.9). | D28, decision 105 | LL2-1, U-G1 (WP6) | **yes**, before WP6b |
-| O-40 | Importer lock timeout: setting name and value | **Open** (new, D28): a separate, independently configurable setting (decision 101); not derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`; no default assumed *Proposal 2026-12-23 (not approved):* `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` = 30 s, `L < L_imp ≤ W_stmt`, including run creation (Q9); the completion guard uses `L` instead (D33, decision 134) (6.11.8 (6)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-5 (30 s as session option of the ingestion engine; `after_begin` as alternative) and WB-6 (`55P03` during run creation, PG-G10r); decision needed.* **Approved — project owner decision** (2026-12-23, WB-5, WB-6; 6.11.9). *2026-12-24: the uncertain `COMMIT` of the run creation is approved as design behaviour, a recorded deviation from WB-6 "others unchanged" (6.11.9.4).* | D28, decision 101 | PG-G10 (WP6) | **yes**, before WP6b |
+| O-39 | Applicability of the read timeout of 30 s | **Decided** for LL2 (2026-12-23, WB-7): read, write and pool 30 s; Space-Track outside WP6. *Before (new, D28; open until 2026-12-23):* whether decision 105 changes the existing LL2 default (`read_timeout_seconds = 60.0`), applies to the Space-Track client, and also changes the pool and write timeouts that today equal the read timeout *Proposal 2026-12-23 (not approved):* LL2 read timeout 30 s, write and pool follow it; Space-Track outside WP6 (6.11.8 (7)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-7 (LL2 30/30/30/10) and WB-8 (database connect, pool and TCP settings); decision needed.* **Approved — project owner decision** (2026-12-23, WB-7, WB-8; 6.11.9). | D28, decision 105 | LL2-1, U-G1 (WP6) | no |
+| O-40 | Importer lock timeout: setting name and value | **Decided** (WB-5, WB-6, 2026-12-23) and built in WP6b.2. *Before: open* (new, D28): a separate, independently configurable setting (decision 101); not derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`; no default assumed *Proposal 2026-12-23 (not approved):* `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` = 30 s, `L < L_imp ≤ W_stmt`, including run creation (Q9); the completion guard uses `L` instead (D33, decision 134) (6.11.8 (6)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-5 (30 s as session option of the ingestion engine; `after_begin` as alternative) and WB-6 (`55P03` during run creation, PG-G10r); decision needed.* **Approved — project owner decision** (2026-12-23, WB-5, WB-6; 6.11.9). *2026-12-24: the uncertain `COMMIT` of the run creation is approved as design behaviour, a recorded deviation from WB-6 "others unchanged" (6.11.9.4).* | D28, decision 101 | PG-G10 (WP6) | no |
 | O-42 | WP8 and the generic parts of WP6 | **Open** (new, 2026-12-22): budget mechanism, deadline/watchdog, start-up checks and `commit_heartbeat` call sites are placed in WP6; with that placement WP8 depends on WP6 (section 1). Whether these generic parts move to a separate work package is not decided; no split is made in this document | D28, decision 108 | — | before WP8 |
 | O-45 | Final LL2 parameter allowlist mapping (9.3: request types, call sites, stored keys per type, value rules) | **Open** (new, 2026-12-22; WP6): the mapping of 9.3 is marked [Proposal] and is **not** a definitively approved decision; decision 57 is not changed by this entry. WP4 implements the proposed mapping provisionally in `LL2RequestPolicy`, unused by the importer. WP6 must review and record the mapping explicitly before the LL2 importer integration relies on it *Proposal 2026-12-23 (not approved):* required and optional keys per type, `limit` ≤ 100, `offset` ≤ 20,000, canonical lowercase UUIDs, non-canonical ids refused before `plan`, one parameter builder (9.3.1). **Decided** (D34, decisions 147–150, 2026-12-23): closed allowlist of the seven types with required, optional and forbidden keys; one central builder; the `LaunchCore` UUID normalisation kept (the refusal proposal withdrawn); `limit` ≤ 100, `offset` 0–20,000 with the paging start-up check; a deviating next-page `limit` fail-closed, the LL2 `limit` contract an external verification requirement (9.3.1). | 9.3; WP4 implementation report 2026-12-22 | — (WP6 specifies the tests) | no (decided; implementation WP6a) |
 | O-44 | Retry validation in `plan`: error class and protection of R6 against concurrent retries | **Decided** (D31, decisions 121, 121a, 121b): R1–R6 before the insert, `RequestParameterInvalid`, no new class; L-prev `FOR NO KEY UPDATE` after the unlocked first read, R6 check after the lock, one transaction; 23505 on `uq_external_api_requests_retry_of` → `RequestRegisterInvariantError`; other database errors fail closed; no new constraint, no migration (5.4.1) | D31 | **RT-1 … RT-12, PG-L16 … PG-L19** | no; implemented with the owner's explicit permission and tested (2026-12-22, not committed; formal acceptance of WP4 pending) |
@@ -9392,7 +10086,7 @@ the decision does not replace it.
 | O-46 | Run-only failure path versus a foreign gate | **Open** (new, 2026-12-23, D33): the existing failure path (6.11.3 L7) fails a run with L-run only; by the reasoning of decision 135 a gate of another actor that has read `running` under L-scope could still commit `sending` afterwards. For the importer's own requests invariant B excludes it. Whether the failure path should also take L-scope first, or the window is accepted, is not decided (6.12.6) **Decided** (D34, decision 141, 2026-12-23): the failure of a `running` run goes through the terminal transition guard (scope → run, `L`, no run-only fallback); architecture test; limited `pending → failed` exception (6.12.3, 6.12.5, 6.12.6). | D33, decisions 131, 135 | — | no (decided; implementation WP6a) |
 | D34 | Remaining WP6a decisions (O-45, O-46, N3) | **Decided by the owner and formally approved** (D34, decisions 141–150, 2026-12-23; the formal approval was pending when recorded): terminal transition guard for completion and failure including L7, architecture test, limited `pending → failed` exception (141); failure-transition lock timeout `L`, `55P03` without run-only fallback, original error primary (142); precise invariant A (143); `FinishOutcome` (144); `HookResult` refuses `interrupted` (145); controls A and B, `transport_error`/`possibly_delivered = false` after a failed control B, heartbeat before every attempt (146); LL2 request policy and builder (147), UUID normalisation kept (148), `limit`/`offset` bounds and paging start-up check (149), next-page `limit` fail-closed with an external verification requirement (150) (6.12, 9.3.1) | D34; design doc 17.29 | CG-*, TT-1 … TT-9, N3-1 … N3-6, HK-1, HY-1 … HY-8, N4-1, SU-1, AL-1 … AL-13 (6.12.12) | no; WP6a implemented and tested under separate permission (WP6a status update in the introduction); formal final acceptance pending; not operational before WP6b (decision 139). *2026-12-23: WP6a formally accepted by the owner; still not operational (decision 139); WP6b design consolidated in 6.11.9, not approved.* |
 | O-43 | Run category of `RequestRegisterInvariantError` | **Decided** (D30, decision 117): `internal_error`, summary `register_invariant_violation`; the class stays a subclass of `RequestRegisterUnavailable` (fail-closed safe stop); WP6 classifies it before the general `RequestRegisterUnavailable` mapping; run classification and register safety are separate aspects (5.1.2, 9.6) | D29, decision 113; D30 | RG-9 (WP4, hierarchy); IC-1 (WP6, run category) | no (mapping code in WP6) |
-| O-41 | Technique of the transaction budget | **Open** (new, D28): `W` is decided (decision 103); whether the mechanism is option 1 of 6.11.3 (client-side `before_cursor_execute` hook setting `statement_timeout` to the remaining budget) is not separately decided *Conditional proposal 2026-12-23 (not approved):* S2b + S2c on a separate lazy ingestion engine, `W_stmt` = 140 s, `I_idle` = 10 s within `W` = 150 s; ε not bounded; conditions BG-6, BG-7, I-1, BG-9 (6.11.8 (1)–(4)). Precondition approved: decision 138. *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-1 (S2b + S2c, session backstops), WB-2 (`ε` method and `ε_max`), WB-3 (INERROR and savepoint rule, BG-13, BG-14), WB-4; decision needed.* **Approved — project owner decision** (2026-12-23, WB-1 … WB-4; 6.11.9). *2026-12-23: implemented and tested in WP6b.2 (formal acceptance pending); BG-9 measured, record and owner decisions A–D in 6.11.9.17; the value of `ε_max` (WB-2) stays open for WP6b.5.* | D28, decisions 103, 107 | PG-G9 (WP6) | **yes**, before WP6b |
+| O-41 | Technique of the transaction budget | **Decided** (WB-1 … WB-4, 2026-12-23) and built in WP6b.2; only the value of `ε_max` is open (WP6b.5). *Before: open* (new, D28): `W` is decided (decision 103); whether the mechanism is option 1 of 6.11.3 (client-side `before_cursor_execute` hook setting `statement_timeout` to the remaining budget) is not separately decided *Conditional proposal 2026-12-23 (not approved):* S2b + S2c on a separate lazy ingestion engine, `W_stmt` = 140 s, `I_idle` = 10 s within `W` = 150 s; ε not bounded; conditions BG-6, BG-7, I-1, BG-9 (6.11.8 (1)–(4)). Precondition approved: decision 138. *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-1 (S2b + S2c, session backstops), WB-2 (`ε` method and `ε_max`), WB-3 (INERROR and savepoint rule, BG-13, BG-14), WB-4; decision needed.* **Approved — project owner decision** (2026-12-23, WB-1 … WB-4; 6.11.9). *2026-12-23: implemented and tested in WP6b.2 (formal acceptance pending; *formally accepted 2026-12-24*); BG-9 measured, record and owner decisions A–D in 6.11.9.17; the value of `ε_max` (WB-2) stays open for WP6b.5.* | D28, decisions 103, 107 | PG-G9 (WP6) | only the value of `ε_max` (WB-2), in WP6b.5 |
 
 **PostgreSQL proofs that must pass before the register and the LL2
 integration are accepted** (none of them has been run): PG-L1 with
@@ -9400,7 +10094,8 @@ negative control PG-L1n, PG-L2, PG-L3, PG-L4 (O-10); PG-L10, PG-L11,
 PG-L12 (O-4); PG-L15 with negative control PG-L15n (W1, O-10); PG-I4
 (O-9); PG-K1, PG-K2, PG-K4, PG-K5, PG-K6 and PG-K7 (O-3, O-26); PG-H1 … PG-H12 (O-27, in particular PG-H7, PG-H8 and PG-H13 for
 the sentinel); PG-H14, PG-H15 (O-30, O-31); PG-A13 … PG-A17 (O-34);
-PG-G1 … PG-G12 and the HTTP tests HT-1 … HT-5 (O-32); PG-R7b, PG-R7c,
+PG-G1 … PG-G12 and the HTTP tests HT-1 … HT-17 (O-32; HT-6 … HT-17 added
+since, 6.11.9.13); PG-R7b, PG-R7c,
 PG-R7d (O-11a); MIG-6d, MIG-6e (O-8a); PG-T2 and PG-T7 (deferred
 trigger at commit and under `SET CONSTRAINTS`). **They are not all part
 of WP1.** Section 1.1 assigns each to the work package that introduces
@@ -9454,6 +10149,10 @@ open); B2 (a) (`W` = 150 s, initial operational value; technique
 O-41); B3 (O-32h: gaps accepted as a monitored risk). B2 (b), B1, B6,
 B7, B8, B9 and group C are unchanged. The rows below keep their
 original wording; this note and section 13 give the current status.
+*(2026-12-23: the scope of the watchdog, O-32i, is decided by WB-13.)*
+*(2026-12-27: also decided since 2026-12-23 are O-40 (WB-5, WB-6), the
+watchdog technique O-32a (WB-14, amended 2026-12-27), the classification
+O-32c (WB-16) and O-41 (WB-1 … WB-4).)*
 
 **Update 2026-12-22 (D29, decisions 112–116; design document 17.24).**
 O-36, O-37 and O-38 are decided; WP4 still needs separate, explicit
@@ -9465,7 +10164,9 @@ before D30. New open points: O-42 (generic WP6 parts and WP8) and O-43
 (run category of an invariant error). Still open before WP6: O-32i,
 the classification of an expired deadline (O-32c), O-39, O-40, O-41,
 O-43 and the reading of `r` (6.11.4). The connect and read timeouts are
-coded O-32j and O-32k.
+coded O-32j and O-32k. *(2026-12-23: O-32i is decided by WB-13, O-39
+by WB-7, O-32c by WB-16, O-40 by WB-5 and WB-6, and O-41 by WB-1 …
+WB-4.)*
 
 **Terms used here** [Proposal; updated by 10.8.14]: the **pilot** is the technical
 measurement of phases 1 and 2 of 10.8.12.4 (originally WSL2 and the
@@ -9643,7 +10344,7 @@ pilot data does not close them.
   *Resolved (D28, decision 97):* `L` = 10 s, independent of the
   contention variants; B5 no longer blocks WP4. Still open from B5:
   the importer lock timeout (decision 101, O-40) and Q9 (run creation),
-  both before WP6.
+  both before WP6 (*decided since, 2026-12-23: WB-5, WB-6*).
 * *B3 (O-32h).* The start-up acceptance of 6.11.5 (decision 93) has to
   know, before WP6, whether an unbounded `P` is accepted with a declared
   and monitored allowance or refused until bounded. B3 is ordered after
@@ -9655,7 +10356,9 @@ pilot data does not close them.
   failures). *Resolved (D29, decisions 112–114).* *Before WP6:* O-32i,
   O-39, O-40, O-41, the confirmation of O-32c, the reading of `r`
   (6.11.4) and Q9; *added 2026-12-22:* O-45 (final LL2 allowlist
-  mapping, before the WP6 importer integration). *Before WP8:* O-42.
+  mapping, before the WP6 importer integration). *Resolved (2026-12-23):*
+  O-32i (WB-13), O-39 (WB-7), O-40 (WB-5, WB-6), O-41 (WB-1 … WB-4) and
+  O-32c (WB-16). *Before WP8:* O-42.
 
 *Historical:* the earlier order started with **A1 → A2** for the
 separate pilot environment of 10.8.13. That pilot is parked (10.8.14).
@@ -9674,7 +10377,9 @@ separate pilot environment of 10.8.13. That pilot is parked (10.8.14).
 | V4 for `satcat` | confirmed by the sample (16.11) |
 | "1,000 rows per commit" (O-19), "100 rows per batch" (O-32g) | withdrawn as values (10.7); neither is a proposal or a decision |
 
-Kept deliberately open: O-19 = O-32g; O-32a … O-32f (O-32f in two
+Kept deliberately open (state of 2026-12-22; *of the O-32 points only
+O-32f (b) and O-32g are still open, see the table of section 13*):
+O-19 = O-32g; O-32a … O-32f (O-32f in two
 parts, 6.11.5) and O-32h; Q5–Q11; the PostgreSQL proofs; group C. No point of this subsection is
 a decision of the owner.
 
@@ -9685,13 +10390,14 @@ a decision of the owner.
 | File | Change | Kind |
 | --- | --- | --- |
 | `backend/app/services/ingestion_service.py` | WP1: `_lock_import_run`: `with_for_update(key_share=True)`; `_db_now`; `started_at`, `heartbeat_at` and `completed_at` from `clock_timestamp()` with monotone rules (decision 78), including `_mark_failed`; stale cutoff and the re-check after the run locks in SQL on the database clock, `coalesce(heartbeat_at, started_at)` kept until WP5; removal of the `retrieved_at < run.started_at` validation in `register_payload` (D27, decision 96, 6.7), no other validation changed; `commit_heartbeat(db, run_id, registry=None)` with the XID sentinel and `HeartbeatBoundaryError` (6.8, decisions 79, 89; not called by an importer in WP1). WP3: `create_data_source(..., account_scope_key)`. WP5: per-run `fail_stale_import_run` with scope lock, `FOR NO KEY UPDATE SKIP LOCKED`, the shared stale predicate (decision 68) and request recovery; per D32 (decisions 122, 126): one shared stale query builder used by the candidate query and by `find_stale_import_runs` (kept, read-only, no `coalesce`), the re-check in SQL with `stale_run_predicate` after both locks, `_mark_failed` with an optional `current` (the same `now`), the summaries of decision 126; module docstring updated | WP1, WP3, WP5 |
-| `backend/app/config.py` | WP1: `ingestion_stale_after_minutes` (`INGESTION_STALE_AFTER_MINUTES`, default 30). WP4: the request-governance lock timeout `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default 10, seconds, strictly positive integer parsed with the existing `_parse_positive_int` (D28, decision 97; 6.11.2). WP6: the importer lock-timeout setting (decision 101; name and value open, O-40) and `W` = 150 s (decision 103; configuration name not decided) | WP1, WP4, WP6 |
+| `backend/app/config.py` | WP1: `ingestion_stale_after_minutes` (`INGESTION_STALE_AFTER_MINUTES`, default 30). WP4: the request-governance lock timeout `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default 10, seconds, strictly positive integer parsed with the existing `_parse_positive_int` (D28, decision 97; 6.11.2). WP6: the importer lock-timeout setting (decision 101; O-40, decided by WB-5: `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS`, 30 s) and `W` = 150 s (decision 103; `INGESTION_TRANSACTION_BUDGET_SECONDS`), both built in WP6b.2 | WP1, WP4, WP6 |
 | `backend/app/models/external_api.py` (new) | six models, DDL events, ORM immutability events | WP2 |
 | `backend/app/models/__init__.py` | import the new module | WP2 |
 | `backend/app/models/ingestion.py` | add the new functions to `DROP_FUNCTIONS_SQL` (or a separate drop list in the new module) | WP2 |
 | `backend/alembic/versions/<new>_add_external_api_register.py` (new) | migration of section 11 | WP2 |
 | `backend/app/ingestion/requests/*` (new) | WP4: register, gate, pure decision function, the generic `RequestPolicy` contract with structured hook results and the hook order (5.1.1) and `LL2RequestPolicy`, the `ScopeRequestPolicy` in-code registry with the LL2 entries, `liveness.stale_run_predicate` (gate only), the transaction-local lock timeout via `set_config('lock_timeout', …, true)` from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS` in every register transaction, the error classes of 5.1.2 (`RequestRegisterLockTimeout`, `RequestRegisterInvariantError`, `RequestRegisterConfigurationError`, `RequestParameterError` and its subclasses), zero-row handling (rule 7 of 5.2.1), the safe stop and the redaction fallback `error_summary_redaction_failed` (D28, decisions 97, 108–111; D29, decisions 112–116; D30, decisions 117–120). Follow-up (D31, decisions 121, 121a, 121b; implemented with the owner's explicit permission): retry validation R1–R6 in `plan` with L-prev and the R6 check after the lock, `RequestParameterInvalid`, and 23505 on `uq_external_api_requests_retry_of` → `RequestRegisterInvariantError` (5.4.1); no schema change. WP5: recovery and backstop with the same lock timeout. Not in WP4: the transaction-budget hook (WP6, decision 107) (6.11.2, 6.11.3) | WP4, WP5 |
-| `backend/app/ingestion/sources/launch_library_2/client.py` | register hooks, request types, new error classes (`LL2ImportRunNotRunningError`), streamed body reads with `response_body_status`, heartbeat hooks `before_attempt` / `on_body_progress`; HTTP deadline of 190 s including the watchdog (decision 102; scope O-32i), connect timeout 10 s (decision 104, O-32j); the read timeout of 30 s (decision 105, O-32k) only **if and as far as O-39 decides that it applies to LL2**: until then the LL2 default stays 60 s (`LL2_READ_TIMEOUT_SECONDS`), and pool and write follow it as today; `header_deadline_exceeded` classification (6.11.1, O-32c to confirm) | WP6 |
+| `backend/app/ingestion/sources/launch_library_2/client.py` | register hooks, request types, new error classes (`LL2ImportRunNotRunningError`), streamed body reads with `response_body_status`, heartbeat hooks `before_attempt` / `on_body_progress`; HTTP deadline of 190 s including the watchdog (decision 102; scope: the whole LL2 call, WB-13, O-32i), connect timeout 10 s (decision 104, O-32j); the read timeout of 30 s (decision 105, O-32k), which applies to LL2 (O-39, decided by WB-7): the LL2 default `LL2_READ_TIMEOUT_SECONDS` becomes 30 s in WP6b.3 (60 s until then), and pool and write follow it as today; `http_deadline_exceeded` classification (WB-16, 6.11.9.9); own transport without proxy support (6.11.9.9 (7)) | WP6 |
+| new module in `backend/app/ingestion/sources/launch_library_2/` (name chosen at implementation) | deadline object per HTTP attempt, DNS helper process, own `httpcore` network backend, which also records the time after every socket read, and the small transport class (6.11.9.9 (4) and (5), 6.11.9.10) | WP6b.3 |
 | `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; calls of `commit_heartbeat` (the function itself is WP1) at `before_attempt`, `on_body_progress` and `on_wait`; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); start-up checks for the PostgreSQL version and the heartbeat margin, runtime gap warning (6.10, decisions 90, 91); `throttle_status` decision logic (9.5, decision 87); new heartbeat points at safe boundaries (before data transactions, reconciliation reads and completion) and the refined start-up acceptance (6.11.3, 6.11.5, decision 93); the transaction-budget mechanism with `W` = 150 s and PG-G9 (decisions 103, 107); the importer lock timeout (decision 101) | WP6 |
 | `backend/app/ingestion/sources/launch_library_2/config.py` | `ACCOUNT_SCOPE_KEYS` | WP3 |
 | `backend/app/ingestion/sources/launch_library_2/commands.py` | WP1: `fail_stale_command` takes the threshold from `get_settings()` (decision 67) instead of an argument; WP3: pass the scope key; WP5: `fail_stale_command` loop and backstop; per D32 (decisions 123, 125, 127, 128): per-transaction commit, the three states committed / outcome uncertain / not executed, stop on any non-`55P03` error, reporting in two sections, integrity findings, exit codes `0`/`4`/`1` (new constant for `4`, for example `EXIT_INCOMPLETE` [Proposal: name]) | WP1, WP3, WP5 |
@@ -9702,7 +10408,7 @@ a decision of the owner.
 | `backend/tests/ingestion_support.py` | WP1: a helper that prepares runs with database-relative timestamps (6.7); WP3: seed scopes in `pg` | WP1, WP3 |
 | `backend/tests/ll2_fake.py`, LL2 and ingestion tests | WP1: rewritten heartbeat and stale assertions that relied on an injected application clock, `test_retrieved_at_is_set_by_the_service` rewritten as PG-K7 (section 6.7), and the WP1 tests of section 1.1, including PG-L15/PG-L15n; later: setup (register fake, scope key) and the new tests of section 12, each with the work package that introduces the functionality (section 1.1); WP9: completion of the matrix | WP1, WP3–WP9 |
 | `backend/tests/` (WP5 tests, D32) | the WP5 tests of 1.1 (6.6, 6.11.7, 12.2.2, 12.3, 12.6), for example in new files for recovery concurrency and the `fail-stale` command, with the support helpers they need (stale runs relative to the database clock, a run without a link in the disposable test schema for CLI-7); rewrites of `test_fail_stale`, `test_stale_running_runs_are_detected_and_failed` and `test_stale_handling_skips_a_run_that_is_registering` [Proposal: file names] | WP5 |
-| WP6a and WP6b (D33, 2026-12-23; WP6a since implemented, WP6b not started) | WP6a [Approved design, D33]: a completion-guard module in `backend/app/ingestion/requests/` (for example `completion.py`) with the flow of 6.12.3; sealing of `LL2Client` and `RequestRegister`; the before-attempt `commit_heartbeat` and the session check of 6.12.9 in the client; N3/N4 handling in `importer.py` (6.12.7, 6.12.8; the return value of the finish methods only if the owner approves the proposal of 6.12.7); the completion-lock-timeout report and exit code 1 in `commands.py`; the fail-closed start-up refusal of 6.12.10 in the `ll2-import` start path; the allowlist, builder and UUID rule of 9.3.1 only once O-45 is approved. WP6b [Proposal, 6.11.8, not approved]: `create_ingestion_engine` and the budget listeners (new module, used by `cli.py` for `ll2-import` run commands only), `RequestRegisterBudgetExceeded` in `requests/errors.py`, `vocabulary.py` and `register._transaction`, the SQLSTATE classification in `importer._classify_failure`, `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` in `config.py`, LL2 timeouts in `launch_library_2/config.py`, the watchdog in `client.py`, the start-up check additions; tests 6.11.8 (11) and 6.12.12 (6.12.11 before D34) with a fixture `ingestion_pg` | WP6a, WP6b |
+| WP6a and WP6b (D33, 2026-12-23; WP6a since implemented, WP6b not started) | WP6a [Approved design, D33]: a completion-guard module in `backend/app/ingestion/requests/` (for example `completion.py`) with the flow of 6.12.3; sealing of `LL2Client` and `RequestRegister`; the before-attempt `commit_heartbeat` and the session check of 6.12.9 in the client; N3/N4 handling in `importer.py` (6.12.7, 6.12.8; the return value of the finish methods only if the owner approves the proposal of 6.12.7); the completion-lock-timeout report and exit code 1 in `commands.py`; the fail-closed start-up refusal of 6.12.10 in the `ll2-import` start path; the allowlist, builder and UUID rule of 9.3.1 only once O-45 is approved. WP6b [*approved since as WB-1 … WB-19, 6.11.9, which applies where it differs; WP6b.1 and WP6b.2 built, WP6b.3–WP6b.5 not started; the list below is the proposal of 6.11.8*]: `create_ingestion_engine` and the budget listeners (new module, used by `cli.py` for `ll2-import` run commands only), `RequestRegisterBudgetExceeded` in `requests/errors.py`, `vocabulary.py` and `register._transaction`, the SQLSTATE classification in `importer._classify_failure`, `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` in `config.py`, LL2 timeouts in `launch_library_2/config.py`, the watchdog in `client.py`, the start-up check additions; tests 6.11.8 (11) and 6.12.12 (6.12.11 before D34) with a fixture `ingestion_pg` | WP6a, WP6b |
 | WP6a additions (D34, 2026-12-23; since implemented in WP6a) | the terminal transition guard module (for example `requests/run_termination.py`) for completion **and** failure, used by `importer._complete` and the failure path of `importer._execute`; an architecture test (TT-9); `FinishOutcome` in `requests/register.py` and the package exports (decision 144, a WP4 change); the `interrupted` refusal in `HookResult` (`requests/policy.py`, decision 145, a WP4 change); controls A and B in the LL2 client with `finish_transport_error(possibly_delivered=False, internal_error, transport_not_started)` (decision 146); the LL2 policy, builder and paging start-up check of 9.3.1 (`requests/policy.py`, LL2 client, a builder module, LL2 configuration or start-up check; decisions 147–150); tests of 6.12.12 | WP6a |
 | `docs/data-model.md`, `docs/ll2-ingestion-design.md` | describe the new tables and the LL2 registration | WP9 |
 
@@ -9789,3 +10495,9 @@ SQLAlchemy and Alembic are present).
 | 2026-12-23 | **BG-9 measurement record, owner decisions A–D on BG-9 and the WP6b.2 status** (documentation only; no code, test, configuration, database, migration or Git action; HEAD `e3de075`, WP6b.1 and WP6b.2 uncommitted in the working tree, kept). New 6.11.9.17: the common setup, the two BG-9 runs of N = 100 on PostgreSQL 16 recorded separately (run 1 with lock-wait outliers −95.4 … +38.2 ms, kept; run 2, the controlled re-measurement, all lock-wait values −1.5 … +0.6 ms), their conditions and differences, the interpretation, the earlier preliminary measurements P1, P2 and C as history, owner decisions A–D (no decision numbers) and the open points. A new status line (the earlier one kept as history) and a status update on WP6b.2: implementation, the full PostgreSQL 16 regression (3225 passed), the read-only acceptance audit (acceptance under conditions; open: owner confirmation of the WB-6 phase-(b) mapping, the marker version) and formal acceptance pending. Pointer notes in the 6.11.9 approval note, 6.11.9.2 point 7, the test matrix 6.11.9.13, the WB-2 entry, the WP6 row of section 1, the WP6b test rows of 1.1 and the O-41 row of section 13. The method of 6.11.9.2 point 7, `ε_max` (open), every budget and timeout, the WB-4 tolerance, WB-1 … WB-19 and D1–D34 are unchanged |
 | 2026-12-24 | **Processing of the owner's WP6b.2 acceptance decisions** (owner decisions without decision numbers; code, tests and documentation, uncommitted; no migration, no database or configuration change, no new BG-9 measurement, no measured value changed). (1) WB-6: the uncertain run-creation `COMMIT` approved as design behaviour, recorded as a deviation from "others unchanged" with its reason (6.11.9.4, WB-6 entry of 6.11.9.16). The message now names the run id (text only). New tests for `retry` and for the refused follow-up attempts. (2) Marker version 2 approved as an in-process contract (6.11.9.6), with a test that refuses another version. (3) BG-9: shared helpers and steps in `backend/tests/transaction_budget_support.py`; the opt-in measurement `test_wp6b2_bg9_measurement.py` (`CM_BG9_REPETITIONS`, `CM_BG9_OUTPUT`); the archive `docs/measurements/bg9/` (harness, P2 and C byte-identical; the raw files of runs 1 and 2 and the file of P1 lost before the takeover, not reconstructed) (6.11.9.17 (1), (8), (9)). Status update of 2026-12-24 in the introduction and additions to 6.11.9.13. WP6b.2 stays implemented and tested with formal acceptance pending. `ε_max`, every budget and timeout, the WB-4 tolerance, A–D and D1–D34 are unchanged |
 | 2026-12-24 | **Formal acceptance of WP6b.2** (project owner decision without a decision number; documentation only; no code, test, measurement file, manifest, hash, configuration, database, migration or Git action). New status line (the previous one kept as history), a status update on the formal acceptance in the introduction (basis: targeted WB-6, marker and BG-9 tests, the PostgreSQL 16 tests and the full suite of 3232 passed, 0 failed, 0 errors, 1 skipped; six accepted residual risks; what the acceptance does not mean), dated notes in the status updates of 2026-12-23 and 2026-12-24 and in the WP6 row of section 1. `ε_max` stays open (WP6b.5); no operational release; no next work package started; no new BG-9 measurement made mandatory; A–D stay unnumbered |
+| 2026-12-27 | **WP6b.3 design decisions and status corrections** (project owner decisions without decision numbers, after the read-only technical analysis of WP6b.3; documentation only; no code, test, configuration, dependency, database or Git action; HEAD `a0ba294`). 6.11.9.9: (1) the watchdog shuts down a duplicate of the socket (`socket.dup()`), an approved deviation from the original text of WB-14, which is kept as history; (2) the deadline is also checked on a normal return, with the deadline status determined and the timer stopped before the database finalisation, classified by the unchanged WB-16 table; (3) the TLS test certificate is generated with OpenSSL during the test. Notes in the 6.11.9 approval note, 6.11.9.13 and the WB-14 and WB-16 entries of 6.11.9.16; the evidence for the TCP connect phase is recorded as open. Corrections: `header_deadline_exceeded` replaced by the approved `http_deadline_exceeded` (WB-16) in 6.11.1, HT-1 (6.11.7), 9.4 and 14; O-32i and O-39 shown as decided for LL2 since 2026-12-23 (WB-13, WB-7) in 6.11, 6.11.1, 6.11.4, 6.11.6, 13, 13.1 and 14; WP6b.1 and WP6b.2 shown as committed together in `a0ba294` (status line, status update, WP6 row of section 1). WP6b.3–WP6b.5 not started; SU-1, `ε_max` (open), every value, retry rule and acceptance criterion and D1–D34 unchanged |
+| 2026-12-27 | **Hard HTTP deadline for WP6b.3** (four project owner decisions without decision numbers, after a read-only feasibility study; documentation only; no code, test, configuration, dependency, database or Git action; HEAD `a0ba294`). 6.11.9.9, decisions (4)–(7): one monotonic deadline of 190 s per HTTP attempt over DNS, TCP, TLS, sending, headers and body, with a DNS helper process, an own `httpcore` network backend and registration before the connect; body heartbeats kept, the deadline bounds the network operation and not the return of the function; no common deadline over retries; no proxy support. WB-15 changes from Option A to Option B2 (6.11.9.10); WB-14 is amended for the moment of registration; the open point on the TCP connect is resolved. 6.11.9.13: test matrix of the hard deadline, HT-6 extended, HT-7 redefined, HT-8 … HT-17 new. Notes in 1.1, 6.11.1, 6.11.4, 6.11.9.5, 6.11.9.11, 6.11.9.14, 6.11.9.16 and 14. Status corrections: O-32a (WB-14), O-32b with the name `LL2_HTTP_DEADLINE_SECONDS` (WB-17), O-32c (WB-16), O-40 (WB-5, WB-6) and O-41 (WB-1 … WB-4) shown as decided in 6.11, 6.11.1–6.11.3, 6.11.5–6.11.7, 9.4, 13, 13.1 and 14; the summary of an expired deadline is `http_deadline_exceeded` without the exception type (WB-16). WB-7, WB-13, WB-16, `possibly_delivered`, the retry rules, every value, SU-1, `ε_max` (open) and D1–D34 unchanged; WP6b.3–WP6b.5 not started |
+| 2026-12-27 | **Heartbeats and the hard HTTP deadline: clarification** (project owner decision without a decision number, after a read-only study of the code and the installed libraries; documentation only; no code, test, configuration, dependency, database or Git action; HEAD `a0ba294`). 6.11.9.9 (5): an attempt is on time only if the HTTP library has confirmed the end of the body and the last socket read needed for it returned before the deadline; a heartbeat that ends later does not change this, and the status is determined before the database finalisation. This replaces the sentence, added earlier the same day, that a heartbeat running past the deadline makes the attempt expired (kept there as history). Precedence of errors: run-not-running, other heartbeat errors (no network retry), `http_deadline_exceeded`. Aligned: the scope, heartbeat and precedence texts, decision (2) and the prototype evidence in 6.11.9.9; HT-12, HT-13 and HT-14 (four variants) in 6.11.9.13, no new test ID; notes at WB-13 and WB-16 (6.11.9.16) and in 14. WB-13 and WB-16 unchanged in substance; `possibly_delivered`, the retry rules, `B_bounded`, every value and D1–D34 unchanged; WP6b.3 not started |
+| 2026-12-27 | **WP6b.3: completion after the final design review** (project owner decisions without decision numbers; documentation only; no code, test, configuration, dependency, database or Git action; HEAD `a0ba294`). New 6.11.9.9 (8): V1, bounded clean-up of the DNS helper process (normal end, then by force, no unlimited wait; the time limits of 0.05, 0.10 and 0.05 s and the later clean-up are a proposal to confirm); V2, `LL2_HTTP_DEADLINE_SECONDS` and `client.watchdog_active` in WP6b.3, the checks on them in WP6b.5; V3, run-level message `http_deadline_exceeded` for an expired normal return; V4, the WB-16 table stays leading for exceptions. Corrections: 9.4 (connection closed before the finalisation; summary of an expired deadline), the introduction (changed acceptance criteria), HT-3 and HT-4 in 6.11.7, `AsyncClient` no longer an alternative (6.11.1, 6.11.9.9), HT-1 … HT-17 in 13. More precise test descriptions of HT-1 … HT-3, HT-5 … HT-7, HT-9 … HT-15 and HT-17 in 6.11.9.13; no new or changed test ID. Notes in 6.11.9.5, 6.11.9.10, 6.11.9.12, 6.11.9.14 and 6.11.9.16. Decided values, categories, retry rules, `possibly_delivered`, `B_bounded` and D1–D34 unchanged; WP6b.3 not started |
+| 2026-12-27 | **WP6b.3: final additions** (project owner decisions without decision numbers; documentation only; no code, test, configuration, dependency, database or Git action; HEAD `a0ba294`). 6.11.9.9 (8): V1, the time limits of the clean-up (at most 0.05 s after `SIGTERM`, 0.10 s after `SIGKILL`, 0.05 s for the timer thread, 0.20 s in total) and the later clean-up without waiting are approved and no longer a proposal; V3, the run-level message `http_deadline_exceeded` also for a transport error demonstrably caused by the watchdog; four implementation notes (check after `connect()`, fresh helper program with an allowlist, keep-alive off on the transport, real monotonic clock with a fallback for injected test transports). 6.11.9.13: test tolerance of 0.25 s approved; HT-1, HT-2, HT-7, HT-8, HT-9 and HT-16 more precise; no new or changed test ID. Aligned: the introduction, 6.11.9.5, 6.11.9.10, 6.11.9.14, 6.11.9.16 and 9.4. The WB-16 table, the retry rules, `possibly_delivered`, `B_bounded` and D1–D34 unchanged; WP6b.3 not started |
+| 2026-12-27 | **WP6b.3: clarification of V4, deadline classification** (project owner decision without a decision number; documentation only; no code, test, configuration, dependency, database or Git action; HEAD `a0ba294`). 6.11.9.9 (8), V4: the deadline itself decides for the network operation. Not completed before the deadline is `http_deadline_exceeded`, also without a recorded intervention of the watchdog; a transport error that occurred before the deadline keeps the existing network classification; the moment of a transport error is defined. *Before:* a transport error without a recorded intervention always kept its exception type. Aligned: V3 (the run-level message and the request row follow the same determination; an intervention counts as the cause only if it was recorded before the operation failed), precedence item 3 of 6.11.9.9 (5), 6.11.9.10, HT-5, HT-12, HT-13, HT-14 and HT-16 in 6.11.9.13, WB-16 in 6.11.9.16, and 9.4. V1, V2, the four implementation notes, the WB-16 table, the retry rules, `possibly_delivered` and the test IDs unchanged; WP6b.3 not started |
