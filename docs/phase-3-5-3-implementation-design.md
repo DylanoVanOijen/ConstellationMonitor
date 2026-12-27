@@ -1,16 +1,74 @@
 # Phase 3.5.3: implementation design and technical build plan
 
-Status: **implementation design. WP1–WP5 implemented, tested and
-formally accepted by the owner (WP4 including D31; WP5 per D32,
-decisions 122–129; status update D33 below). D33 (decisions 130–140;
-design document 17.28) and D34 (decisions 141–150; design document
-17.29) are decided and formally approved. WP6a is implemented and
-tested (WP6a.3 accepted); its formal final acceptance is pending (the
-completion round after the final code audit awaits the owner's
-acceptance); WP6a is not operational before WP6b (decision 139). WP6b,
-WP7 and WP8 are not started. O-41 (transaction-budget technique) and
-the other WP6b points stay conditional proposals. See the WP6a status
-update below.**
+Status: **implementation design. WP1–WP5 and WP6a implemented, tested
+and formally accepted by the owner (WP4 including D31; WP5 per D32;
+WP6a including its completion round, 2026-12-23; WP6a committed as
+`e3de075`). D29–D34 are decided and formally approved. The WP6b design
+of 6.11.9 (WB-1 … WB-19) is **Approved — project owner decision**
+(2026-12-23) and is the binding baseline for WP6b; a deviation needs
+the owner's explicit permission. WP6b.1 is implemented and accepted
+(not committed). WP6b.2 is implemented, tested on PostgreSQL 16 and
+**formally accepted by the owner** (2026-12-24; full suite 3232
+passed, 0 failed, 0 errors, 1 skipped; BG-9 measured, 6.11.9.17); no Git
+commit made yet (status update of 2026-12-24 on the formal acceptance
+below). The acceptance sets no `ε_max` (open, WP6b.5) and gives no
+operational release. WP6b.3–WP6b.5 are not started. WP6a is not
+operational before WP6b (decision 139; SU-1 active). WP7 and WP8 are
+not started. PostgreSQL 16 is the only supported database version of
+the first release (project owner decision, 2026-12-23; 6.10, O-30);
+all WP6b acceptance tests run on PostgreSQL 16.**
+*Earlier status line (WP6b.2 implemented and tested, formal acceptance
+pending; kept as history):* implementation design. WP1–WP5 and WP6a implemented, tested
+and formally accepted by the owner (WP4 including D31; WP5 per D32;
+WP6a including its completion round, 2026-12-23; WP6a committed as
+`e3de075`). D29–D34 are decided and formally approved. The WP6b design
+of 6.11.9 (WB-1 … WB-19) is **Approved — project owner decision**
+(2026-12-23) and is the binding baseline for WP6b; a deviation needs
+the owner's explicit permission. WP6b.1 is implemented and accepted
+(not committed). WP6b.2 is implemented and tested on PostgreSQL 16
+(full suite 3225 passed, 0 failed; BG-9 measured, 6.11.9.17); its
+formal acceptance by the owner is pending, and it is not committed
+(status update of 2026-12-23 on WP6b.2 below; the owner's acceptance
+decisions of 2026-12-24 on WB-6, the marker version and the BG-9
+harness are processed, status update of 2026-12-24 below). WP6b.3–WP6b.5 are not
+started. WP6a is not operational before WP6b (decision 139; SU-1
+active). WP7 and WP8 are not started. PostgreSQL 16 is the only
+supported database version of the first release (project owner
+decision, 2026-12-23; 6.10, O-30); all WP6b acceptance tests run on
+PostgreSQL 16.
+*Earlier status line (formal approval of WB-1 … WB-19, kept as
+history):* implementation design. WP1–WP5 and WP6a implemented, tested
+and formally accepted by the owner (WP4 including D31; WP5 per D32;
+WP6a including its completion round, 2026-12-23; WP6a committed as
+`e3de075`). D29–D34 are decided and formally approved. The WP6b design
+of 6.11.9 (WB-1 … WB-19) is Approved — project owner decision
+(2026-12-23) and is the binding baseline for WP6b; a deviation needs
+the owner's explicit permission. WP6b.1 is implemented and accepted
+(not committed); WP6b.2–WP6b.5 are not started. WP6a is not operational
+before WP6b (decision 139; SU-1 active). WP7 and WP8 are not started.
+PostgreSQL 16 is the only supported database version of the first
+release (project owner decision, 2026-12-23; 6.10, O-30); all WP6b
+acceptance tests run on PostgreSQL 16.
+*Earlier status line (WP6b decision round, kept as history):*
+implementation design. WP1–WP5 and WP6a implemented, tested and formally
+accepted by the owner (WP4 including D31; WP5 per D32; WP6a including
+its completion round, 2026-12-23). D29–D34 are decided and formally
+approved. WP6a is not operational before WP6b (decision 139; SU-1
+active). WP6b is not started: its design is consolidated as a proposal
+in 6.11.9 (WP6b decision round, decision points WB-1 … WB-19), none of
+it approved. WP7 and WP8 are not started. WP6a is accepted but not yet
+committed (working tree on HEAD `b6f4bb7`).
+*Earlier status line (WP6a completion round, kept as history):*
+implementation design. WP1–WP5 implemented, tested and formally
+accepted by the owner (WP4 including D31; WP5 per D32, decisions
+122–129; status update D33 below). D33 (decisions 130–140; design
+document 17.28) and D34 (decisions 141–150; design document 17.29) are
+decided and formally approved. WP6a is implemented and tested (WP6a.3
+accepted); its formal final acceptance is pending (the completion round
+after the final code audit awaits the owner's acceptance); WP6a is not
+operational before WP6b (decision 139). WP6b, WP7 and WP8 are not
+started. O-41 (transaction-budget technique) and the other WP6b points
+stay conditional proposals. See the WP6a status update below.
 *Earlier status line (D34, kept as history):* D34 decided by the owner,
 its formal approval as recorded pending; WP6a and WP6b not started; WP7
 and WP8 not started.
@@ -259,6 +317,187 @@ stored id would stop a reconciliation fail-closed with `internal_error`
 before any HTTP; a read-only check by the operator is advised). This
 update changes no decision; D1–D34 stand as recorded.
 
+*Status update (2026-12-23, WP6b decision round; no decision).* The
+owner has **formally accepted** WP6a including its completion round
+(full suite 3067 passed, 0 failed); item 3 above ("formal final
+acceptance: pending") is kept as history. WP1–WP5 and WP6a are accepted;
+D29–D34 are unchanged. WP6a is still **not operational** (decision 139;
+SU-1 active) and is **not committed** (HEAD `b6f4bb7`, WP6a in the
+working tree). A read-only WP6b feasibility audit concluded *go with
+points of attention*; its findings and the remaining WP6b choices are
+consolidated in **6.11.9** as decision points WB-1 … WB-19, all
+**Proposal — not approved**. **WP6b is not started.** The three external
+verification points (a)–(c) stay open; 6.11.9.15 places them before the
+operational release, not before the WP6b implementation or acceptance.
+
+*Status update (2026-12-23, formal approval of WB-1 … WB-19).* The
+project owner has **formally approved** the decision points WB-1 …
+WB-19 of 6.11.9 (**Approved — project owner decision**). They are the
+binding design baseline for WP6b; a deviation from them may be made only
+with the owner's explicit permission. Their content and technical
+meaning are unchanged; the labels "Proposal — not approved" and
+"decision needed" in 6.11.9 and in the update above are kept as history
+(see the approval note at the start of 6.11.9). The approval is not an
+implementation permission: each WP6b phase needs its own. State at the
+approval: WP6a committed (`e3de075`); WP6b.1 implemented and accepted,
+not committed; WP6b.2–WP6b.5 not started; SU-1 active; decisions D1–D34
+unchanged.
+
+*Status update (2026-12-23, PostgreSQL 16 policy).* The project owner
+has decided that **PostgreSQL 16 is the only officially supported
+database version for the first release** (6.10, O-30). It replaces
+PostgreSQL 13 as the minimum supported version (decision 90) and as a
+test requirement: PostgreSQL 13 is not supported and no PostgreSQL 13
+test environment is set up; every WP6b acceptance test, including BG-7,
+BG-9, BG-13 and BG-14, runs on PostgreSQL 16. All other technical
+requirements, acceptance criteria, test scenarios and decisions,
+including WB-1 … WB-19, are unchanged.
+
+*Status update (2026-12-23, WP6b.2 implementation, regression, acceptance
+audit and BG-9 measurement; owner decisions A–D on BG-9 without a
+decision number).* WP6b.2 was implemented under the owner's separate
+permission. The stages are kept apart as for WP6a:
+
+1. **Implementation complete** (uncommitted; working tree on HEAD
+   `e3de075`). The listeners of `app/ingestion/budget.py` (statement,
+   commit, executemany refusal, transaction boundaries, error marking;
+   WB-1, WB-3, WB-4, WB-11), the budget settings in `app/config.py` and
+   the session backstops (WB-1, WB-5), marker version 2 of the
+   ingestion engine recording the budgets (`app/ingestion/engine.py`),
+   `RequestRegisterBudgetExceeded` (WB-12), and in the importer the
+   `_commit` and heartbeat classification, the run-creation mapping and
+   the summaries (WB-6, WB-10, WB-11). Owner decisions and permissions
+   taken during the implementation: the BG-6 fix, the WB-3 fallback
+   (executemany refused) and the WB-4 tolerance of 50 ms (section 16).
+2. **Tests passed.** The full backend suite on the isolated PostgreSQL
+   16.4 test database passed on 2026-12-23, after the clock of the test
+   environment was stabilised (6.11.9.17 (1)): 3225 passed, 0 failed,
+   0 errors, 0 skipped. All 724 warnings are known deprecation warnings
+   from libraries (SQLAlchemy `datetime.utcnow`, Starlette test client).
+   BG-12 and PG-G10, which had failed intermittently before the clock
+   stabilisation, each passed 40 of 40 repetitions afterwards. BG-9
+   (`ε`) was measured in two runs of N = 100 (6.11.9.17). This meets
+   both acceptance criteria of phase 6b.2 in 6.11.9.14: all green on
+   PostgreSQL 16, and `ε` measured and reported.
+3. **Read-only acceptance audit** (2026-12-23). Result: *acceptance
+   under conditions*. 27 decisions and criteria were checked: 24
+   conform, 2 partly conform, 0 not conform, 1 not verifiable. The open
+   points it found:
+   (a) **WB-6, commit phase (b) during run creation.** An uncertain
+   DBAPI `COMMIT` of the run creation is reported as an `LL2ImportError`
+   that states the uncertainty (`importer.py`, `_run_creation`). WB-6
+   names only `55P03`, `57014` and a lost connection, and says "others
+   unchanged". This mapping is therefore an interpretation that is not
+   recorded as a decision. **Open: owner confirmation.**
+   (b) **The BG-9 evidence.** Closed by the measurement record of
+   6.11.9.17 and decisions A–D.
+   (c) **This status line**, which still said "WP6b.2 not started".
+   Updated by this entry.
+   (d) **The marker version.** `2` is a fact of the code (6.11.9.6
+   names no version number), not an approved decision. **Open.**
+4. **Formal acceptance: pending.** WP6b.2 is not accepted until the
+   owner accepts it. Open point (a) stays with the owner.
+   *(2026-12-24: points (a) and (d) decided by the owner; see the
+   status update of 2026-12-24 below. Acceptance is still pending.)*
+   *(Later on 2026-12-24: WP6b.2 formally accepted by the owner; see
+   the status update of 2026-12-24 on the formal acceptance below.)*
+5. **Operational release: not given.** SU-1 and decision 139 are
+   unchanged.
+
+*Status update (2026-12-24, processing of the owner's acceptance
+decisions on WP6b.2; owner decisions without a decision number, as for
+A–D).* After the final read-only technical acceptance audit, the owner
+took three decisions. They are processed as follows; WP6b.2 stays
+**implemented and tested, formal acceptance pending**. *(Later on
+2026-12-24: formally accepted; see the next status update. This
+sentence is kept as history.)*
+
+1. **WB-6, uncertain `COMMIT` during run creation: approved as design
+   behaviour.** Open point (a) of the audit is closed. The deviation
+   from the literal WB-6 text ("others unchanged") and its reason are
+   recorded in 6.11.9.4 and in the WB-6 entry of 6.11.9.16.
+   - The error message now names the id of the flushed run row. This
+     changes only the text: no extra statement, no change of exception
+     type, run status or exit code.
+   - New tests: `retry` with an uncertain commit, and the refused
+     follow-up attempts after a committed uncertain creation (6.11.9.13).
+2. **Marker version 2: approved as an in-process contract.** Open point
+   (d) of the audit is closed. The decision is recorded in 6.11.9.6. A
+   new test shows that a marker with another version is refused
+   fail-closed.
+3. **The BG-9 harness is durable in the repository.**
+   - The shared helpers and the measurement steps are in
+     `backend/tests/transaction_budget_support.py`. The regular test
+     keeps its small measurement.
+   - The opt-in measurement `backend/tests/test_wp6b2_bg9_measurement.py`
+     runs only with `CM_BG9_REPETITIONS` set.
+   - The measurement files of 2026-12-23 are archived in
+     `docs/measurements/bg9/` as far as they survived (6.11.9.17 (9)).
+     The raw values of runs 1 and 2 and the file of P1 were lost before
+     they could be taken over; they are not reconstructed.
+   - No new BG-9 measurement was made, and no measured value changed.
+
+Unchanged: `ε_max` is open (WB-2, WP6b.5). WP6b.4 and WP6b.5 remain
+separate dependencies. Every budget, every timeout and the WB-4
+tolerance are unchanged. No operational release is given (SU-1,
+decision 139).
+
+*Status update (2026-12-24, formal acceptance of WP6b.2; project owner
+decision without a decision number, as for A–D).* **WP6b.2 is
+formally accepted — project owner decision (2026-12-24).** Its status
+changes from *implemented and tested, formal acceptance pending* to
+**formally accepted**. WP6b.2: no Git commit made yet.
+
+*Basis of the acceptance:*
+- the targeted tests for WB-6, the marker and BG-9, passed;
+- the PostgreSQL 16 tests of WP6b.1, WP6b.2, the LL2 importer and CLI
+  and WP6a, passed;
+- the full regression suite on PostgreSQL 16.4: 3232 passed, 0 failed,
+  0 errors, 1 skipped (the opt-in BG-9 measurement, which is skipped
+  unless `CM_BG9_REPETITIONS` is set);
+- the recorded implementation and test documentation (the status
+  updates above, 6.11.9.4, 6.11.9.6, 6.11.9.13 and 6.11.9.17).
+
+*Accepted residual risks.* They are kept, not removed or weakened,
+and they are not open acceptance blockers of WP6b.2:
+1. Real network loss during the `COMMIT` is not tested; it is
+   simulated by an injection into `dialect.do_commit` (6.11.9.4).
+2. A concurrent second attempt while a `COMMIT` is still running is
+   not tested. By code inspection it waits on the source lock for at
+   most `L_imp` and then sees the real state.
+3. No database constraint enforces at most one active run per source.
+   The protection is the source lock plus the active-run check, as
+   before WP6b.
+4. After an uncertain `COMMIT` that did go through, the source can stay
+   blocked for new runs until `ingestion fail-stale` handles the run
+   (6.11.9.4).
+5. The original raw BG-9 data of run 1, run 2 and P1 is lost and not
+   reconstructed (6.11.9.17 (9)).
+6. The surviving historical summaries do not replace the lost raw
+   measurement data (6.11.9.17 (2), (3), (9)).
+
+*What the acceptance does not mean:*
+- `ε_max` is **not** set; it stays part of WP6b.5 (WB-2);
+- **no operational release** is given (SU-1 and decision 139
+  unchanged);
+- **no next work package** is started or approved; WP6b.3, WP6b.4 and
+  WP6b.5 each need the owner's separate permission, and WP6b.4 and
+  WP6b.5 remain separate dependencies;
+- **no new BG-9 measurement of N = 100 is made mandatory**.
+
+Decisions A–D stay without decision numbers, following the existing
+convention. Every budget, every timeout, the WB-4 tolerance and
+D1–D34 are unchanged.
+
+*Dependencies on later phases* (not part of the 6b.2 acceptance):
+- the value of `ε_max` (WB-2) and the start-up checks (WB-17,
+  including the threshold `160000`) belong to WP6b.5;
+- the measured heartbeat gaps against `B_bounded` with `ε_max` (PG-G11)
+  belong to WP6b.4;
+- the measurement of `ε` with production values (network, storage,
+  replication) is required before the operational release
+  (6.11.9.2 (7), 6.12.10).
+
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
 (below "the design document"; section numbers such as "§7.1" and
 decision numbers such as "D16" or "decision 59" refer to it). Where
@@ -293,7 +532,7 @@ SATCAT import. In build order:
 | WP3 | Source registration | `create_data_source(..., account_scope_key=...)`, LL2 scope assignment, test fixtures with scopes (section 4.6) | WP2 |
 | WP4 | Request register | planning, gate, finalisation, pure decision function, the generic `RequestPolicy` contract with `LL2RequestPolicy`, the scope-wide `ScopeRequestPolicy`, the shared stale-run predicate used by the gate only, the request-governance lock timeout (D28, decisions 97, 107–111; section 5), the policy hook contract and the order of the hard refusals, zero-row handling, the error classes and the safe stop, the `ScopeRequestPolicy` registry (D29, decisions 112–116; sections 5.1.1, 5.1.2, 5.2.1), the error hierarchy and the redaction fallback (D30, decisions 117–120; 5.1.2) | WP2 (with the scope fixtures of WP3) |
 | WP5 | Recovery | `fail-stale` with scope → run order and request recovery, backstop (section 7); per D32 (decisions 122–129, 2026-12-22): one shared stale query builder for the candidate query and `find_stale_import_runs` (no `coalesce`), the stale re-check in SQL with `stale_run_predicate`, error handling and exit codes 0/4/1, the lock timeout per account scope (also for the backstop), reporting, fixed recovery summaries, the missing-link integrity finding, and the limited register hardening that reserves `interrupted` for recovery (decision 129; part of WP5, no separate work package). One work package with three internal parts: record the design (D32), implement, validate (1.1, 12.3, 12.6); no production caller of the gate (decision 108) | WP4 |
-| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9). Per D33 (decisions 130–140, 2026-12-23) one implementation track in two parts: **WP6a** (register and gate around every attempt, the terminal transition guard for completion and failure, transaction controls A and B, `FinishOutcome`, the `HookResult` refusal of `interrupted`, N3/N4, the LL2 request policy with one builder and the paging start-up check; D33, D34; 6.12, 9.3.1) and **WP6b** (transaction budget, importer lock timeout, HTTP watchdog and timeouts, start-up checks; 6.11.8). WP6a is not used operationally before WP6b is implemented and validated (decision 139). Both not started | WP4, WP5 (accepted, decision 130) |
+| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9). Per D33 (decisions 130–140, 2026-12-23) one implementation track in two parts: **WP6a** (register and gate around every attempt, the terminal transition guard for completion and failure, transaction controls A and B, `FinishOutcome`, the `HookResult` refusal of `interrupted`, N3/N4, the LL2 request policy with one builder and the paging start-up check; D33, D34; 6.12, 9.3.1) and **WP6b** (transaction budget, importer lock timeout, HTTP watchdog and timeouts, start-up checks; 6.11.8). WP6a is not used operationally before WP6b is implemented and validated (decision 139). Both not started *(state of D33, kept as history; status 2026-12-23: WP6a accepted and committed (`e3de075`); WP6b.1 accepted, not committed; WP6b.2 implemented and tested, formal acceptance pending, not committed; WP6b.3–WP6b.5 not started; see the status updates in the introduction; 2026-12-24: WP6b.2 formally accepted by the owner, no Git commit made yet, no operational release)* | WP4, WP5 (accepted, decision 130) |
 | WP7 | Authentication | `external_api_auth_events`, block derivation, the content of the `extra_refusal` hook for Space-Track (authentication block, one login per run), `spacetrack-auth-unblock` with the request-governance lock timeout (decision 97) (section 8) | WP4 |
 | WP8 | Space-Track client and SATCAT | client, the concrete `SpaceTrackRequestPolicy` (classes, schedule, class slots) and the `ScopeRequestPolicy` of the `spacetrack` scope (account windows), parser, validation, full/control/delta import, outcomes and rejected rows (section 10) | WP4, **WP5** (decision 108: no production caller of the gate before WP5 is accepted), WP6, WP7 — see the note below the table |
 | WP9 | Tests and documentation | matrix of section 12; update of `docs/data-model.md` and the LL2 design | all |
@@ -424,7 +663,8 @@ package that introduces what they need):
 | PG-H1 … PG-H6, PG-H9 … PG-H11, LL2-I3 | the LL2 hooks, the restructured lookup batch, the gate and request recovery | WP6 |
 | PG-H14, PG-H15, U-G1 | the start-up checks | WP6 |
 | CG-1 … CG-9, TT-1 … TT-9, N3-1 … N3-6, HK-1, HY-1 … HY-8, N4-1, SU-1, AL-1 … AL-13 | the terminal transition guard (completion and failure, architecture test), sealing, `FinishOutcome`, the hook refusal of `interrupted`, transaction controls A and B, N4, the start-up refusal and the LL2 request policy (D33, decisions 131–139; D34, decisions 141–150; 6.12.12, 9.3.1) | WP6a |
-| BG-1 … BG-12, I-1 | the transaction budget, if the conditional proposal of 6.11.8 is approved | WP6b |
+| BG-1 … BG-12, I-1 | the transaction budget, if the conditional proposal of 6.11.8 is approved (*2026-12-23: written and passed on PostgreSQL 16 in WP6b.2; BG-9 measurement record 6.11.9.17*) | WP6b |
+| EN-1, BG-13, BG-14, BG-15, PG-G10r, HT-6, HT-7, SU-2 (new); BG-11, HT-3, HT-4 (redefined, conditional) | the consolidated WP6b design, if the decision points WB-1 … WB-19 are approved (6.11.9.13; *Proposal 2026-12-23, not approved; none written or run*; *approved 2026-12-23 by the project owner (WB-1 … WB-19), the redefinitions in force; EN-1 written and run in WP6b.1*; *BG-11 (redefined), BG-13, BG-14, BG-15 and PG-G10r written and passed in WP6b.2, 2026-12-23; HT-3, HT-4, HT-6, HT-7 and SU-2 (WP6b.3, WP6b.5) not written*) | WP6b |
 | PG-G1a, PG-G2, PG-G3a, PG-G4a, PG-G12 | the request-governance lock timeout in the register: register behaviour, exceptions, request status, error mapping (D28, decision 97; split 2026-12-22, 6.11.7) | WP4 |
 | PG-G1b, PG-G4b | backstop and recovery of the rows left by a lock timeout | WP5 |
 | IC-1 … IC-4 | the importer's run classification of the register errors (D30, decisions 117–119; 12.2.2) | WP6 |
@@ -3018,7 +3258,8 @@ The behaviour (id assignment by writes and row locks, persistence after
 a savepoint rollback, `NULL` after plain reads and after a new
 transaction) is a PostgreSQL property that is **to be proven** by
 PG-H7, PG-H8 and PG-H13 in this code base. The function requires
-PostgreSQL 13 or later (O-30, section 6.10). The heartbeat itself
+PostgreSQL 13 or later (O-30, section 6.10; it is available on the
+supported PostgreSQL 16, see the PostgreSQL 16 policy there). The heartbeat itself
 takes the run lock in the importer's own session and releases it at
 the commit, so it never competes with a lock the importer holds.
 
@@ -3131,6 +3372,29 @@ version. **Start-up check** [Proposal: code]: before an importer
 check runs once per process, in its own read-only transaction. If a
 deployment older than 13 must be supported later, that is a new
 decision (compatibility implementation or upgrade).
+
+**PostgreSQL 16 policy** [**Approved — project owner decision**,
+2026-12-23; replaces decision 90 as the supported-version statement;
+design document 17.31]. PostgreSQL 16 is the **only officially supported
+database version for the first release** of Constellation Monitor.
+(1) PostgreSQL 16 stays the primary development and test environment.
+(2) No compatibility with several PostgreSQL major versions is
+guaranteed. (3) PostgreSQL 13 is not a supported version and is not set
+up as a test environment; "PostgreSQL 13 or later" above and the
+PostgreSQL 13 references elsewhere in this document are history as a
+support or test requirement. (4) Every WP6b acceptance test runs on
+PostgreSQL 16, including BG-7, BG-9, BG-13 and BG-14. (5) A future move
+to a newer PostgreSQL version gets a separate compatibility check at
+that time. (6) The code keeps to standard SQL and common PostgreSQL
+functionality where reasonably possible, so later upgrades are not made
+harder than necessary. *Availability is not support:* that
+`pg_current_xact_id_if_assigned()` exists from PostgreSQL 13 on is a
+fact about the function (it is available on PostgreSQL 16 and is still
+used, unchanged); it is not a requirement to support PostgreSQL 13. The
+start-up check described above (threshold `130000`, PG-H14, 6.11.9.12)
+is unchanged by this policy: it guards the availability of the
+function; whether its threshold should also enforce the PostgreSQL 16
+policy is an open point for the owner, not decided here.
 
 **O-31, heartbeat margin** [Decided structure, decision 91; values
 below are from the repository; the bound is conditional, O-32].
@@ -3335,7 +3599,8 @@ being delivered after the row was finalised).
 watchdog**. Whether the watchdog stops at the response headers (this
 subsection, HT-3) or bounds the total runtime of the HTTP call (the
 wording of decisions 102 and 106) is open (O-32i; *proposal 2026-12-23,
-not approved:* for LL2 the whole call including the body, 6.11.8 (8)).
+not approved:* for LL2 the whole call including the body, 6.11.8 (8);
+*approved 2026-12-23 as WB-13, 6.11.9.9*).
 The configuration
 name (`LL2_HEADER_DEADLINE_SECONDS` below) and a separate value for
 Space-Track are not decided. *Historical proposal (superseded as to the
@@ -3540,7 +3805,8 @@ must reload what it uses (the run is re-read in `_execute` already).
 does not bound time: a page can hold any number of payload flights, and
 a statement can be slow. PostgreSQL 13–16 has no per-transaction
 timeout (`transaction_timeout` exists only from PostgreSQL 17, above
-the decided minimum, decision 90). Options:
+the decided minimum, decision 90; *2026-12-23:* above the supported
+PostgreSQL 16, see the PostgreSQL 16 policy in 6.10). Options:
 
 1. **Client-side transaction budget** (recommended): every importer
    data, heartbeat and completion transaction and every register
@@ -3586,7 +3852,9 @@ proposal (S2b: statement and commit listener with a server-side rest;
 S2c: `idle_in_transaction_session_timeout`; a separate lazy ingestion
 engine; `W_stmt` = 140 s and `I_idle` = 10 s within `W` = 150 s) is
 worked out in 6.11.8; it is not approved and depends on the checks
-listed there. Its precondition, the transaction hygiene before every
+listed there. *(2026-12-23: superseded by 6.11.9, approved by the
+project owner as WB-1 … WB-3; the checks are BG-6, BG-7, I-1 and BG-9
+there.)* Its precondition, the transaction hygiene before every
 HTTP attempt, is approved (D33, decision 138; 6.12.9).
 
 **SATCAT batch size** [To decide, O-32g = O-19; no value approved or
@@ -3651,7 +3919,9 @@ above; no new decision]. `D_h` = 190 s, `W` = 150 s, `I` = 60 s,
 G1 = 793 s, G2 = 670 s, G3 = 240 s, G5 = G7 = 300 s, G6 = G8 (with
 `P = 0`) = 210 s. *Proposal 2026-12-23 (not approved):* with O-39 (`r` = 30 s) and O-32i
 (LL2 watchdog over the whole call) `B_bounded` becomes 793 s (G1);
-computation and the effect of ε in 6.11.8 (10).
+computation and the effect of ε in 6.11.8 (10). *(Approved 2026-12-23
+with WB-7, WB-13 and WB-17; computed from the actual settings,
+6.11.9.11.)*
 Which reading the start-up check uses follows from
 its rule 3 ("the client's actual timeout object"), that is the read
 timeout actually configured (O-39); this table does not decide that.
@@ -3798,6 +4068,10 @@ valued (O-40). The "chosen defaults" of U-G1 are now `L` = 10 s,
 recovery and backstop, decisions 123, 124); planned, not written or run.
 
 #### 6.11.8 WP6b: conditional design of the transaction budget and the remaining WP6b points [Proposal, 2026-12-23; **not approved**; O-41, O-40, O-39, O-32i, O-32c]
+
+*Note (2026-12-23):* the approved WP6b design is 6.11.9 (WB-1 … WB-19,
+**Approved — project owner decision**); where it differs from this
+subsection, 6.11.9 applies and this subsection is history.
 
 **Status.** Everything in this subsection is a proposal for the owner,
 except where a decision is named. Approved and unchanged: `W` = 150 s
@@ -3946,7 +4220,9 @@ database_error`. Either way only safe text is stored (decision 120).
 
 **(5) PostgreSQL 17** [Approved, D33, decision 140]: `transaction_timeout`
 is not part of the WP6 design; the minimum of PostgreSQL 13 (decision
-90) is unchanged.
+90) is unchanged. *(2026-12-23: the supported version is now PostgreSQL
+16 only, PostgreSQL 16 policy in 6.10; `transaction_timeout` stays
+outside the WP6 design, because PostgreSQL 16 does not provide it.)*
 
 **(6) O-40, importer lock timeout** [Proposal; decision 101 Approved].
 Name `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS`, seconds, a strictly
@@ -4052,6 +4328,1212 @@ ORM flush with `insertmanyvalues`, savepoints, lazy loads), BG-12
 measurement). The existing PG-G9 and PG-G11 are realised by BG-1,
 BG-2, BG-6 and BG-9.
 
+#### 6.11.9 WP6b decision round: consolidated design and owner decisions [**Approved — project owner decision**, 2026-12-23 (recorded first as Proposal, not approved); O-41, O-40, O-39, O-32i, O-32a, O-32c; decision points WB-1 … WB-19]
+
+**Approval (2026-12-23).** The project owner has formally approved
+WB-1 … WB-19 (6.11.9.16) and with them the design of this subsection
+(6.11.9.1 … 6.11.9.15) to which they refer. It is the binding design
+baseline for WP6b; a deviation may be made only with the owner's
+explicit permission. Content, values and technical meaning are
+unchanged. The labels PROPOSAL, "not approved" and DECISION NEEDED below
+record the state before the approval and are kept as history; where
+6.11.9 differs from 6.11.8, 6.11.9 is the approved design and 6.11.8 is
+history. What the approved decisions themselves leave conditional stays
+conditional, exactly as written: the value of `ε_max` is set by the
+owner after BG-9 (WB-2; *BG-9 measured 2026-12-23, record in
+6.11.9.17; the value is still open*); the executemany fallback of 6.11.9.2.1 is
+chosen by the owner if BG-14 shows it is needed (WB-3; *chosen
+2026-12-23: refusal on the ingestion engine, 6.11.9.2.1*); Option B1 is
+only the fallback of Option A (WB-15). The conditional redefinitions of
+BG-11, HT-3 and HT-4 (WB-3, WB-13, WB-14) are now in force; their
+earlier texts stay as history. WB-19 has been carried out (WP6a
+committed as `e3de075`). The decision points keep their identifiers
+WB-1 … WB-19. The approval is not an implementation permission; every
+WP6b phase needs the owner's separate permission.
+
+
+**Status and boundaries.** Documentation only. This subsection
+consolidates 6.11.8 and the read-only WP6b feasibility audit (result:
+*go with points of attention*) into one design and lists the decisions
+the owner still has to take (WB-1 … WB-19, 6.11.9.16). **Nothing in it
+is approved.** Every choice is a **Proposal — not approved** until the
+owner approves it explicitly; where it differs from 6.11.8, this
+subsection is the newer proposal and 6.11.8 stays as history. No
+existing decision changes: D29–D34, R1–R6 (5.4.1), recovery (§7,
+decisions 122–129), the terminal transition guard (6.12), the heartbeat
+(decisions 79, 89, 146), transaction hygiene (decision 138), SU-1 and
+decision 139 (6.12.10) stand as recorded. **WP6b is not started**; SU-1
+stays active until every WP6b condition is implemented and tested.
+Git state when written: branch `feature/ingestion-foundation`, HEAD
+`b6f4bb7`; WP6a (accepted by the owner) is in the working tree, **not
+committed** (18 modified files, including the two design documents,
+and 9 untracked files); nothing in the working tree was changed except these two
+documents.
+
+Labels: **FACT** (checked in the repository or the installed
+libraries: SQLAlchemy 2.1.10, psycopg 3.3.10 with libpq 5.18,
+httpx 0.28.1, httpcore 1.0.9), **INFERENCE** (reasoning or PostgreSQL
+behaviour still to be proven by the named test), **PROPOSAL** (not
+approved), **DECISION NEEDED**.
+
+Symbols (values as proposed): `W` = 150 s (decision 103, Approved),
+`W_stmt` = 140 s, `I_idle` = 10 s, `L` = 10 s
+(`INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, decision 97), `L_imp` =
+30 s, `D_h` = 190 s (decision 102), `c` = 10 s (decision 104), `r` =
+30 s (decision 105, O-39), `I` = 60 s (heartbeat and body-progress
+interval, code constant), `T` = `INGESTION_STALE_AFTER_MINUTES · 60`
+(default 1,800 s, configurable), `ε` = the part of a budgeted
+transaction that the server-side timeouts cannot bound, `ε_max` = the
+owner-approved bound for `ε`.
+
+##### 6.11.9.1 Current code (FACT, the basis of every proposal)
+
+| Point | Where | State |
+| --- | --- | --- |
+| general engine | `backend/app/database.py` | created at import; `RuntimeError` without `DB_PASSWORD`; only `hide_parameters`; no pool, connect, keepalive or server options |
+| CLI | `backend/app/cli.py`, `main`, `run_ingestion_command` | every command uses `SessionLocal` (or the injected `session_factory`); for `ll2-import` other than `status`: LL2 settings, then `run_start_refusal()` (SU-1), then `import_command` |
+| SU-1 | `launch_library_2/commands.py`, `WP6B_START_CONDITIONS`, `run_start_refusal` | static tuple of four conditions; always refuses |
+| importer sessions | `launch_library_2/importer.py` | one long session `db`; the register gets the same `session_factory` (separate session B); `_stored_status` and count reads use further sessions |
+| importer lock waits | `importer.py` `_lock_source` (`FOR UPDATE` on the source), `commit_heartbeat`, data and lookup transactions | **no `lock_timeout` and no `statement_timeout`**: lock waits are unbounded today; only the guard (`TerminalTransitionGuard`, `L`) and the register (`_transaction`, `L`) set `lock_timeout` |
+| run creation error path | `LL2Importer.run` / `retry`; `commands.import_command` | an `OperationalError` before `_execute` is caught by neither; the session context rolls back; the exception leaves `main` as a traceback |
+| importer classification | `importer.py` `_classify_failure` | `LL2ClientError` → its category; `RequestRegisterConfigurationError` → `configuration`; `SQLAlchemyError` → `database_error`, summary `Database error (<type>)`; anything else → `internal_error` and re-raised |
+| register mapping | `register.py` `_transaction`; `client.py` `_governed` | statement path: `55P03` → `RequestRegisterLockTimeout`, other `DBAPIError`/`SQLAlchemyError` → `RequestRegisterUnavailable`; commit failure → `Unavailable` "commit outcome uncertain"; register unreliable in all three; the client maps `Unavailable` to `LL2RequestRegisterError` (`database_error`), the invariant error to `internal_error` |
+| SQLAlchemy events | `sqlalchemy/engine/base.py` | `before_cursor_execute` runs inside the `try` of `_exec_single_context` and of the insertmanyvalues loop (once **per batch**), so an exception raised in it is wrapped by `_handle_dbapi_exception`; the `commit` event runs in `_commit_impl` **before** the `try` around `do_commit`, so an exception raised in it reaches the caller unwrapped; `do_rollback_to_savepoint` and `do_savepoint` execute statements through `connection.execute` (`default.py`), so the cursor listener sees them |
+| disconnects | `sqlalchemy/dialects/postgresql/psycopg.py` `is_disconnect` | true when the psycopg connection is `closed` or `broken`; SQLAlchemy then sets `DBAPIError.connection_invalidated` and invalidates the pooled connection |
+| savepoints after errors | `backend/app/services/ingestion_service.py` (record and payload registration) | `begin_nested()` with `IntegrityError` handling: the transaction is aborted (`INERROR`) until `ROLLBACK TO SAVEPOINT` |
+| deferred trigger | account-scope link (`tests/ingestion_support.py`, `pg` fixture) | refused at `COMMIT`: a real deferred trigger exists for BG-6 |
+| HTTP client | `client.py` `LL2Client.__init__`, `_transport` | `httpx.Timeout(read, connect=connect)`: write and pool equal read (default 60 s, `LL2_READ_TIMEOUT_SECONDS`), connect 10 s (`LL2_CONNECT_TIMEOUT_SECONDS`); keep-alive on (httpx default); no total deadline; before headers a `TransportError` → `transport_error`, possibly delivered (`PROVEN_NOT_SENT` empty); during the body → `completed`, `read_error`, `network`; any other exception before headers → `finish_unknown` |
+| httpcore | `httpcore/_sync/connection.py`, `_backends/sync.py` | a new connection emits the trace event `connection.connect_tcp` with the network stream as return value; `socket.create_connection(address, timeout)` resolves the host name inside the connect call |
+| test isolation | `tests/postgres_test_database.py` `temporary_postgres_schema` | builds an engine with `connect_args={"options": "-csearch_path=<schema>"}` |
+
+##### 6.11.9.2 O-41: transaction budget (S2b + S2c) [PROPOSAL]
+
+1. **Clock and start.** The budget is measured with the PostgreSQL
+   clock only: `now()` (= `transaction_timestamp()`, fixed at the start
+   of the transaction) and `clock_timestamp()` (the current time).
+   psycopg sends `BEGIN` immediately before the first statement of a
+   transaction (INFERENCE, BG-8), so the transaction start is the start
+   of its first statement, which is the listener's own statement. No
+   client clock and no clock skew are involved.
+2. **Remaining statement time.** Before every budgeted statement the
+   listener runs, on the raw DBAPI cursor, one statement:
+   `SELECT set_config('statement_timeout', greatest(1, :w_stmt_ms -
+   floor(extract(epoch FROM clock_timestamp() - now()) * 1000))::bigint::text,
+   true)`. The setting is transaction-local (`is_local = true`) and is
+   read by PostgreSQL when the next statement starts, so it applies to
+   the user statement that follows. The listener statement also returns
+   the computed remainder. When the remainder is already used up
+   (`≤ 0`), a value of `1` ms alone is not deterministic (a trivial
+   statement can finish within 1 ms); the listener therefore keeps the
+   rule of 6.11.8 (1): it then runs `SELECT pg_sleep(0.005)` under the
+   1 ms timeout, which ends with `57014` before the user statement is
+   sent (BG-1).
+3. **Idle time** counts automatically: the remainder is computed from
+   `now()`, so Python pauses between statements consume it.
+   `idle_in_transaction_session_timeout = I_idle` is set per connection
+   through the libpq `options` parameter
+   (`-c idle_in_transaction_session_timeout=10000`) by the ingestion
+   engine (6.11.9.6) and verified at the first connection
+   (6.11.9.12). A pause longer than `I_idle` inside a transaction ends
+   the session (FATAL `25P03`; BG-2b).
+4. **Session backstops.** The same `options` also set
+   `statement_timeout = W_stmt` and `lock_timeout = L_imp` at session
+   level (6.11.9.4), so a statement that bypasses the listener (a skip
+   case of 6.11.9.2.1, a path not yet known) is still bounded per
+   statement.
+5. **COMMIT.** A `commit` engine event runs the same `set_config`
+   statement immediately before the DBAPI `COMMIT`, so `COMMIT` gets
+   the remainder (BG-6b). Under the timeout (cancellable, INFERENCE,
+   BG-6): deferred constraints and deferred triggers, other
+   pre-commit work. **Not** under the timeout: once PostgreSQL writes
+   the commit record (WAL insert and flush with
+   `synchronous_commit`, a synchronous-replication wait) interrupts
+   are held; a cancel during a synchronous-replication wait only
+   produces a WARNING ("already committed locally"), not an error.
+   *Corrected 2026-12-23 after BG-6 (FACT, PostgreSQL 16; project
+   owner permission for the fix, 2026-12-23): `statement_timeout` does
+   **not** bound deferred work that runs inside `COMMIT` itself (the
+   server stops the statement timer before the commit processing; a
+   deferred trigger of 10 s ran 3–4 s past the remainder and committed).
+   The inference above is therefore withdrawn. The commit listener
+   runs, after its `set_config` and on the same raw cursor, the
+   statement `SET CONSTRAINTS ALL IMMEDIATE`. PostgreSQL then runs all
+   pending deferred constraint work (deferred constraint triggers,
+   deferred foreign keys, deferrable unique and exclusion constraints,
+   chained deferred actions) inside that statement, under the
+   remainder; `COMMIT` itself only writes the commit record. The
+   setting applies to the running transaction only, assigns no XID and
+   costs about 0.3 ms. The BG-6 requirement is unchanged: `57014`, and
+   nothing is committed.*
+6. **Outside `W` (part of `ε`).** WAL flush and fsync of the commit
+   record; synchronous-replication waits; the latency between a
+   timeout and the next interrupt check (`CHECK_FOR_INTERRUPTS`);
+   network round trips of the last statement and of `COMMIT`; a dead
+   network while the client waits (bounded only by the client-side TCP
+   settings of 6.11.9.5); the client's own Python time after the last
+   statement up to `I_idle`. **There is no exact 150 s guarantee.**
+   The bound the design claims is: a budgeted transaction stays open
+   at most `W_stmt + I_idle + ε = W + ε`, with `ε ≤ ε_max` only as
+   far as BG-9 has measured it and the TCP settings bound the network
+   part.
+7. **Measuring ε (BG-9).** On the isolated test database (PostgreSQL 16;
+   *before the PostgreSQL 16 policy of 2026-12-23: PostgreSQL 13 and 16*): (a) `COMMIT` round trip with `synchronous_commit = on`,
+   with and without a deferred trigger, many repetitions; (b) the
+   overshoot of a `57014` beyond the set remainder (statement, lock
+   wait, `COMMIT` with a slow deferred trigger); (c) the overshoot of
+   `25P03` beyond `I_idle`; (d) the listener overhead per statement.
+   The report gives maximum and high percentiles per case. Production
+   values (network, storage, replication) must be measured again before
+   the operational release (6.12.10).
+   *2026-12-23: measured on PostgreSQL 16 in two runs of N = 100 per
+   case. The method above is unchanged. The repetition count, the
+   recording of individual values and the measurement conditions of
+   those runs are in the measurement record 6.11.9.17 (decision D).*
+   *2026-12-24: the steps of this method are shared by the regular test
+   and the opt-in measurement with N repetitions (6.11.9.17 (9)); the
+   method is unchanged.*
+8. **Accepting ε.** `ε_max` is approved by the **owner** (WB-2), based
+   on BG-9. Hard ceiling from the margin rule with the default values:
+   `2 · (4(W + ε) + D_h + b) ≤ T` gives `ε ≤ 26 s` for `T` = 1,800 s
+   (6.11.8 (10)). Proposal: `ε_max` = 5 s unless BG-9 shows more; never
+   above the ceiling computed for the actual settings (6.11.9.11).
+9. **Budget exceeded.** Statement path: `57014`, wrapped by SQLAlchemy
+   as `OperationalError`; the transaction is rolled back (known); in the
+   register `RequestRegisterBudgetExceeded` (6.11.9.8); in the importer
+   run `failed`, `database_error`, summary `transaction_budget_exceeded`
+   through the terminal transition guard (in a new transaction with a
+   fresh budget); no further HTTP; exit code 1. `COMMIT` path: outcome
+   uncertain (6.11.9.7). A guard transition that itself fails keeps the
+   D34 outcomes (`not_executed`, `uncertain`, run stays `running`,
+   fail-stale resolves it later).
+10. **Attribution of `57014`** (WB-4). `57014` is also the code of an
+    operator's `pg_cancel_backend`. Proposal: the summary is
+    `transaction_budget_exceeded` when the listener's last remainder
+    was at most the elapsed time (the listener keeps it per connection);
+    otherwise `statement_cancelled`. Category `database_error` in both.
+    *Tolerance approved 2026-12-23 (project owner): the comparison is
+    `remainder ≤ elapsed + 50 ms` (`WB4_CLOCK_TOLERANCE_MS` = 50, one
+    central constant in `app/ingestion/budget.py`). Reason: the
+    remainder is computed with the server clock, the elapsed time with
+    the client's monotonic clock; on PostgreSQL 16 in the test
+    environment they differ by about ±1 ms per statement, so a real
+    budget cancel was attributed to `statement_cancelled` about once in
+    15. The tolerance is used **only for the attribution** of a `57014`;
+    `W`, `W_stmt`, `I_idle`, `L`, `L_imp` and every timeout the server
+    applies are unchanged, and it is not execution time. Bounds of the
+    rule: all signals are required (SQLSTATE `57014`; a remainder and a
+    start mark that the listener set for the cancelled statement and
+    that every transaction boundary clears); a cancel that arrives more
+    than 50 ms before the remainder (an operator's `pg_cancel_backend`,
+    any other cancel) stays `statement_cancelled`; an operator cancel
+    within the last 50 ms of the remainder is attributed to the budget,
+    an inherent limit of a time-based rule. Other SQLSTATEs and the
+    commit phases (a)/(b) are classified as before; a commit-listener
+    `57014` uses the same rule.*
+
+###### 6.11.9.2.1 Listener rule: INERROR, savepoints, commit [PROPOSAL; BG-13, BG-14]
+
+* **Transaction status.** The listener reads
+  `connection.connection.dbapi_connection.info.transaction_status`
+  (psycopg `pq.TransactionStatus`: `IDLE`, `ACTIVE`, `INTRANS`,
+  `INERROR`, `UNKNOWN`).
+* **Apply** in `IDLE` (the first statement; its `set_config` starts the
+  transaction) and `INTRANS`.
+* **Skip** in `INERROR`: every statement except `ROLLBACK` and
+  `ROLLBACK TO SAVEPOINT` fails there with `25P02`, so a `set_config`
+  would fail *before* the savepoint rollback and break the idempotent
+  insert path of `IngestionService` (FACT, 6.11.9.1). After
+  `ROLLBACK TO SAVEPOINT` the status is `INTRANS` again and the next
+  statement gets a fresh remainder. The skipped statement runs under the
+  last remainder set (bounded) and the session backstop.
+* **Skip** in `UNKNOWN` (a broken connection): the statement fails with
+  a connection error and is classified as such (6.11.9.7).
+* **Statement types.** Identified by the compiled construct, not by
+  text: `RollbackToSavepointClause` is always skipped (it is the
+  recovery step); `SavepointClause` and `ReleaseSavepointClause` are
+  budgeted like any statement in `INTRANS`.
+* **insertmanyvalues.** The listener fires once per batch (FACT); every
+  batch gets the then-current remainder (BG-14). **executemany**
+  (`ExecuteStyle.EXECUTEMANY`, e.g. ORM updates of several rows) fires
+  the listener once for the whole call: whether PostgreSQL applies the
+  timeout per pipelined statement or to the whole call is not proven
+  (INFERENCE); BG-14 measures it. If the total can exceed the
+  remainder, the fallback is DECISION NEEDED (WB-3): refuse
+  `EXECUTEMANY` on the ingestion engine (`do_executemany` event raising
+  a defect error) or accept the per-statement backstop. *(Still open
+  after the approval of WB-3, as the approved rule says: the owner
+  chooses the fallback when BG-14 shows it is needed.)*
+  *Decided 2026-12-23 (project owner, after BG-14 on PostgreSQL 16):
+  the fallback is needed and is **refusal**. BG-14 measured 8 pipelined
+  statements of 600 ms each completing in 4.8 s under a remainder of
+  3 s: `statement_timeout` bounds each statement of an executemany, not
+  the call, so the total can exceed the remainder. The ingestion engine
+  therefore refuses every DBAPI executemany in a `do_executemany`
+  listener, before the dialect sends any statement of the batch; no
+  partial batch can arise and SQLAlchemy does not fall back to another
+  route. The error is `IngestionExecutemanyRefused`, deliberately not a
+  `SQLAlchemyError` (a defect of the calling code; the database executed
+  nothing): the importer classifies it as `internal_error`
+  ("Unexpected error (IngestionExecutemanyRefused)"), the request
+  register rolls back and propagates it unchanged (6.11.9.7); never
+  `57014` or `transaction_budget_exceeded`. Ordinary `execute` and
+  insertmanyvalues stay allowed (one `do_execute` per batch, each with a
+  fresh remainder). FACT (SQLAlchemy 2.1, psycopg dialect):
+  insertmanyvalues is used for INSERT … RETURNING only
+  (`use_insertmanyvalues_wo_returning` is false); a multi-row INSERT
+  without RETURNING is an executemany and is refused like any other;
+  so is an ORM flush of several new objects with explicit primary keys
+  and nothing to fetch (the ORM then omits RETURNING). No current
+  ingestion path uses executemany (BG-11 importer run: 0
+  calls; the PostgreSQL 16 regression). The restriction applies to the
+  ingestion engine only: the listener is an event of that engine's own
+  dialect, and the general engine and all non-ingestion database paths
+  are unchanged.*
+* **Listener failure.** Inside `before_cursor_execute`, an error is
+  wrapped by SQLAlchemy (FACT) and is a statement-path error.
+* **Commit listener.** Skips in `INERROR` and `UNKNOWN` (PostgreSQL turns
+  `COMMIT` of an aborted transaction into a rollback; the outcome is
+  classified as commit phase (b), 6.11.9.7). Otherwise it marks the
+  connection's commit phase `preparing`, runs `set_config`, then marks
+  `dbapi_commit`. An error of its own statement is caught and re-raised
+  as `IngestionCommitPreparationError` (a `SQLAlchemyError` subclass
+  carrying the original error), because the `commit` event is outside
+  SQLAlchemy's wrapping (FACT); the phase marker proves that the DBAPI
+  `COMMIT` was not sent.
+  *Extended 2026-12-23 (BG-6 fix, owner permission): in `INTRANS` the
+  listener runs, on one raw cursor and in this order, (1) `set_config`
+  with the remainder (with `SELECT pg_sleep(0.005)` when it is used up,
+  as in 6.11.9.2 point 2) and (2) `SET CONSTRAINTS ALL IMMEDIATE`, and
+  marks `dbapi_commit` only after (2) succeeded. An error of (1) or (2)
+  (the budget `57014`, a refused deferred constraint such as
+  `23503`/`23505`/`23514`, a lost connection) is phase (a): the listener
+  first rolls the server transaction back itself (the DBAPI connection's
+  `rollback()`; if that fails, the connection is invalidated), then
+  raises `IngestionCommitPreparationError`. FACT (SQLAlchemy 2.1): when
+  the `commit` event raises, SQLAlchemy deactivates the transaction
+  without a rollback and the pool skips its reset, so without this
+  step an aborted connection would reach the next checkout; BG-13 and
+  the phase (a) tests check that the next checkout is `IDLE`. In
+  `INERROR`, `UNKNOWN` and `IDLE` nothing is run (unchanged).*
+* **BG-11 refined (conditional on WB-3):** "every statement in `IDLE` or
+  `INTRANS` except `ROLLBACK TO SAVEPOINT` is preceded by `set_config`"
+  (6.11.8 (11) stays as history).
+
+##### 6.11.9.3 XID and heartbeat [INFERENCE; BG-7]
+
+| Operation | Assigns an XID? |
+| --- | --- |
+| `set_config(…, true)`, `now()`, `clock_timestamp()` | no (configuration and clock functions) |
+| `pg_current_xact_id_if_assigned()` | no (unlike `pg_current_xact_id()`); available from PostgreSQL 13, so on the supported PostgreSQL 16 (availability, not a support requirement; 6.10) |
+| `SELECT` without lock | no |
+| row locks `FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, `FOR KEY SHARE` | yes (the lock is recorded in the row) |
+| `INSERT`, `UPDATE`, `DELETE` | yes |
+| `SAVEPOINT`, `RELEASE`, `ROLLBACK TO SAVEPOINT` | not by themselves; a write inside a savepoint assigns a sub-XID and the top-level XID, which stays assigned after `ROLLBACK TO SAVEPOINT` |
+| `COMMIT`, `ROLLBACK` | end the transaction; the next one starts without an XID |
+
+The sentinel of `commit_heartbeat` (the importer transaction holds no
+XID when the heartbeat starts, D34 decision 146) therefore stays
+correct with the listener: the only statements the listener adds before
+it are `set_config` reads of the clock. The sentinel query itself is
+preceded by `set_config` (BG-11). Transaction controls A and B (FACT,
+WP6a) keep the importer session outside a transaction during HTTP, so
+`I_idle` does not end it while a request is in flight; `on_body_progress`
+and `on_wait` heartbeats open and commit their own short transactions.
+BG-7 must show on PostgreSQL 16 that a transaction with only listener
+statements has `pg_current_xact_id_if_assigned() IS NULL` (*before the
+PostgreSQL 16 policy of 2026-12-23: on PostgreSQL 13 and 16*).
+Heartbeat frequency and stale semantics are unchanged; no separate
+decision is needed.
+
+##### 6.11.9.4 O-40: importer lock timeout [PROPOSAL; WB-5, WB-6]
+
+* Setting `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS`, default 30 s,
+  positive integer, independent of `L` (decision 101); start-up rule
+  `L < L_imp ≤ W_stmt` (10 < 30 ≤ 140).
+* **Mechanism, recommended: connection option.** The ingestion engine
+  sets `-c lock_timeout=<L_imp ms>` at session level. Every transaction
+  on that engine starts with `L_imp`: run creation (`_lock_source`,
+  `FOR UPDATE` on the source row), `commit_heartbeat` (run row), data,
+  lookups, count reads. The register's `_transaction` and the guard
+  already set `L` transaction-locally as their first statement (FACT),
+  which overrides `L_imp` for that transaction only and reverts at its
+  end: request governance and the guard keep `L` (decisions 97, 134,
+  142) without any change.
+* **Alternative: `after_begin` session event** on the importer's
+  sessions only (`set_config('lock_timeout', L_imp, true)` at the start
+  of every importer transaction). Advantage: no session-level default
+  on register connections. Disadvantages: one more statement per
+  transaction; a session created by another path (count read,
+  `_stored_status`) is not covered unless it is registered too; a
+  forgotten session is unbounded. Both are bounded by `W_stmt` anyway.
+* **`L_imp` is per lock acquisition**; a transaction with several lock
+  waits is bounded in total by `W_stmt` (lock waits count towards
+  `statement_timeout`).
+* **55P03 during run creation, before `_execute`** (FACT today: an
+  unhandled `OperationalError`, traceback). Proposal: `run` and `retry`
+  catch `DBAPIError` with SQLSTATE `55P03` around the creation
+  transaction, roll back (the session's whole transaction: no run row is
+  created, no `retry` attempt row exists, nothing was planned or sent),
+  and raise `LL2ImportError("Source lock not obtained within <L_imp> s;
+  no import run was created and nothing was sent. Try again later.")`;
+  `import_command` reports `Error: …` with exit code 1. No second
+  attempt, no partial fallback. The D33/D34 rules (full rollback, no
+  run-only fallback, no second attempt, original error primary, a
+  `running` run left to fail-stale) apply unchanged to the guard paths
+  after `_execute`; before `_execute` no run exists yet, so there is no
+  `running` row to leave behind. The same mapping is proposed for
+  `57014` and a lost connection during creation (summaries of
+  6.11.9.7); other database errors keep today's behaviour (WB-6).
+* **Uncertain `COMMIT` of the run creation (commit phase (b), WB-11)
+  [Approved — project owner decision, 2026-12-24, no decision number].**
+  *Behaviour.* `run` and `retry` map `ImporterCommitUncertain` from the
+  creation commit to `LL2ImportError`. The message says that the
+  outcome is uncertain, that an import run (with the id of the flushed
+  run row) may have been created and started, and that nothing was
+  sent. It points to `ll2-import status` and to `ingestion fail-stale`.
+  `import_command` reports `Error: …` with exit code 1.
+
+  *Invariants, kept and tested:*
+  - no `_execute` after an uncertain commit, so no register, no client
+    and no HTTP request;
+  - no duplicate run: a committed run is `running`, and every follow-up
+    attempt is refused by the source lock and the active-run check
+    until fail-stale handles it;
+  - no wrong failure status: the importer writes nothing to that run;
+  - the message never claims that no run was created.
+
+  *Deviation from WB-6.* This deviates from the literal WB-6 text, which
+  names only `55P03`, `57014` and a lost connection and says "others
+  unchanged" (that is, the error would propagate unchanged).
+  *Reason:* the specific handling is more conservative. An unchanged
+  propagation would leave a traceback that does not say whether a run
+  exists. The mapping states the uncertainty and the way to resolve it,
+  and it adds no second attempt and no automatic correction.
+  Every other database error during run creation keeps today's
+  behaviour, as WB-6 says.
+
+  *The run id in the message.* It is known before the commit, because
+  the row is flushed, so naming it needs no extra statement. A row
+  with that id exists only if the commit went through. The id was
+  added on 2026-12-24 after a check that it changes only the text.
+
+  *Tests:*
+  - `test_run_creation_commit_phase_b_is_uncertain_and_says_so`
+    (`run`);
+  - `test_retry_creation_commit_phase_b_is_uncertain_and_says_so`
+    (`retry`);
+  - `test_follow_up_after_a_committed_uncertain_run_creation_is_refused`.
+* **55P03 inside `_execute`:** heartbeat → `database_error`,
+  `import_run_lock_timeout` (PG-G10, unchanged); data or lookup
+  transaction → `database_error`, `importer_lock_timeout`; register →
+  `RequestRegisterLockTimeout` (unchanged).
+
+##### 6.11.9.5 O-39: timeouts per layer [PROPOSAL; WB-7, WB-8]
+
+| Phase | Controlled by | Setting (proposal) | Notes |
+| --- | --- | --- | --- |
+| DB pool checkout | SQLAlchemy `QueuePool` | `pool_timeout` = 30 s, `pool_size` = 3, `max_overflow` = 2 | the importer uses at most three connections at once (`db`, register session B, one diagnostic session); a leak becomes a pool timeout, not a hang |
+| DB DNS and TCP connect | libpq | `connect_timeout` = 10 s | libpq applies it per host address attempt; without it libpq waits indefinitely (INFERENCE) |
+| DB TLS | libpq, `sslmode` from `DB_SSLMODE` | inside `connect_timeout` | unchanged |
+| DB dead peer during a statement or `COMMIT` | libpq socket options, Linux kernel | `keepalives=1`, `keepalives_idle=10`, `keepalives_interval=5`, `keepalives_count=3`, `tcp_user_timeout=20000` (ms) | a client waiting for a result of a live but busy server gets no false error (the kernel answers keepalives); a dead peer is detected after about 25 s of silence, or 20 s with unacknowledged data; `tcp_user_timeout` exists on Linux only (libpq ignores it elsewhere), `keepalives_*` are partly platform-dependent; the installed libpq (5.18) supports all of them (FACT) |
+| SQL statement | PostgreSQL | remainder of `W_stmt` (listener) and backstop `W_stmt` | 6.11.9.2 |
+| lock wait | PostgreSQL | `L_imp` (importer), `L` (register, guard) | inside `statement_timeout` |
+| `COMMIT` | PostgreSQL + network | remainder; the commit record and the network are outside | part of `ε` |
+| idle in transaction | PostgreSQL | `I_idle` = 10 s | FATAL `25P03` |
+| HTTP DNS | the OS resolver via `socket.create_connection` | none provable | 6.11.9.10 |
+| HTTP TCP connect | httpx/httpcore | `connect` = 10 s (decision 104) | per connect attempt |
+| HTTP TLS | httpcore | under `connect`/`read` per operation | inside `D_h` |
+| HTTP write / read / pool | httpx | 30 s each (decision 105; O-39) | per socket operation; httpx pool wait irrelevant with keep-alive off and one request at a time |
+| HTTP total | the watchdog | `D_h` = 190 s | whole call including the body (6.11.9.9) |
+| HTTP keep-alive | httpx `Limits` | `max_keepalive_connections=0` | every attempt opens a new connection (WB-14) |
+
+Space-Track stays outside WP6 (6.11.8 (7)). Proposed setting names
+(all positive integers, parsed like the existing settings):
+`INGESTION_TRANSACTION_BUDGET_SECONDS` (`W`, 150),
+`INGESTION_STATEMENT_BUDGET_SECONDS` (`W_stmt`, 140),
+`INGESTION_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS` (`I_idle`, 10),
+`INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` (`L_imp`, 30),
+`INGESTION_COMMIT_EPSILON_SECONDS` (`ε_max`, set after WB-2),
+`INGESTION_DB_CONNECT_TIMEOUT_SECONDS` (10),
+`INGESTION_DB_POOL_TIMEOUT_SECONDS` (30),
+`INGESTION_DB_TCP_USER_TIMEOUT_MS` (20,000), the keepalive values as
+fixed constants, `LL2_HTTP_DEADLINE_SECONDS` (`D_h`, 190); the default of
+`LL2_READ_TIMEOUT_SECONDS` becomes 30.
+
+##### 6.11.9.6 Separate ingestion engine [PROPOSAL; WB-9; EN-1]
+
+* **Module** `backend/app/ingestion/engine.py`:
+  `create_ingestion_engine(settings, *, url=None, extra_options=())`
+  builds the URL with `app.database.build_database_url` (the password
+  from `DB_PASSWORD`, as today), `hide_parameters=settings.is_production`,
+  the pool settings and `connect_args` of 6.11.9.5, and `options`
+  composed of `-c statement_timeout=…`, `-c lock_timeout=…`,
+  `-c idle_in_transaction_session_timeout=…` plus `extra_options` (the
+  test schema's `search_path`). It then calls
+  `install_transaction_budget(engine, budgets)` (the listeners of
+  6.11.9.2) and, **as the very last step**, sets the marker
+  `engine.info["cm.wp6b.ingestion_engine"]` to an immutable record of the
+  budgets it was built with. Any exception before that leaves no marker
+  and the engine is disposed.
+* **The installer refuses** the general engine (`app.database.engine`)
+  and an engine already carrying the marker (BG-4).
+* **CLI.** `run_ingestion_command` builds the engine lazily, only for
+  `ll2-import initial|incremental|reconcile|retry`, after the settings
+  and start-up checks (6.11.9.12) and before `import_command`; a
+  `sessionmaker(bind=engine, autoflush=False)` is passed as the
+  importer's `session_factory`; `engine.dispose()` runs in `finally`
+  (also after `LL2ImportError`, a configuration error or an unexpected
+  exception, which keeps its present propagation). `status`,
+  `ll2-register-source`, `ingestion fail-stale` and the API keep the
+  general engine. Test seam: `main(…, ingestion_engine_factory=…)`
+  receiving a function that must itself call `create_ingestion_engine`
+  (no way to mark an arbitrary engine).
+* **Importer check.** `import_command` and `LL2Importer.run`/`retry`
+  verify, before `_lock_source`, that `session_factory.kw["bind"]`
+  carries the marker and that its budgets equal the current settings;
+  otherwise `ConfigurationError` (exit 1, "Configuration error: …"),
+  before any run row or HTTP.
+* **The marker as a contract [Approved — project owner decision,
+  2026-12-24, no decision number].**
+  - `cm.wp6b.ingestion_engine` is an in-process contract between the
+    engine configuration (`create_ingestion_engine`) and the importer
+    boundary (`check_ingestion_session_factory`). It is never stored or
+    sent anywhere.
+  - **Version 2** (`MARKER_VERSION`) records the engine options (WB-8)
+    and the budgets (WB-1, WB-5). It is set as the very last step,
+    after the configuration is complete.
+  - The boundary accepts only the current version with matching
+    options, matching budgets and installed listeners; anything else is
+    refused fail-closed with `ConfigurationError`.
+  - There is no backward compatibility with version 1, the WP6b.1
+    marker without budgets. Version 1 was never committed or stored.
+  - Any change to the content or the meaning of the marker requires a
+    version increase and an entry in this section.
+  - Tests:
+    `test_marker_version_2_records_the_budgets_and_listeners_come_first`
+    and `test_importer_boundary_compares_the_budgets`; since 2026-12-24
+    also `test_a_marker_with_another_version_is_refused_fail_closed`
+    (versions 1 and 3; the boundary, `run` and `retry`).
+* **Tests.** A fixture `ingestion_pg` (next to `pg` in
+  `tests/ingestion_support.py`) builds the engine with
+  `create_ingestion_engine` on the temporary schema; every test that
+  runs the importer moves to it (part of WP6b.1). Unit tests without a
+  database keep their fakes where they never construct `LL2Importer`.
+* **INFERENCE:** importing `app.database` creates the general engine as
+  a side effect (no connection is opened); acceptable for the CLI. An
+  alternative is to move `build_database_url` to a side-effect-free
+  module (small refactor, WB-9).
+
+##### 6.11.9.7 SQLSTATE classification and COMMIT semantics [PROPOSAL; WB-10, WB-11]
+
+**Principle:** existing categories are kept. No class that is
+`database_error` today becomes `internal_error` (the broad
+`22`/`23`/`42` → `internal_error` mapping of 6.11.8 (4) is withdrawn
+as a proposal). New are only more precise **summaries** and the
+handling of the commit phase and of run creation. There is no rule
+"every `psycopg.Error` is `database_error`": an unwrapped non-SQLAlchemy
+exception keeps today's `internal_error` with re-raise, except the
+commit-listener error, which is wrapped deliberately (6.11.9.2.1).
+
+**Commit phases.** (a) *Before the DBAPI `COMMIT`*: flush statements
+(statement path) and the commit listener's `set_config`
+(`IngestionCommitPreparationError`, phase marker `preparing`). The
+`COMMIT` was provably not sent; with an intact connection the
+following rollback is known. *Extended 2026-12-23 (BG-6 fix, owner
+permission): phase (a) also covers the enforcement of the deferred
+constraints by the commit listener's `SET CONSTRAINTS ALL IMMEDIATE`
+(6.11.9.2.1). A deferred constraint refused there is an ordinary
+statement error, not an uncertain commit: in the importer category
+`database_error` with the safe summary `Database error
+(IngestionCommitPreparationError)`; a `57014` of the remainder there is
+`transaction_budget_exceeded` (WB-4 attribution as for any statement).
+A failure of the DBAPI `COMMIT` itself stays phase (b), always
+uncertain (WB-11). The register and the guards keep their own
+semantics: every failure of their commit step, phase (a) included,
+keeps their agreed uncertain outcome (decision 115, D34).* (b) *During the DBAPI `COMMIT`* (phase
+marker `dbapi_commit`, SQLAlchemy wraps the error): **always uncertain**,
+whatever the SQLSTATE and the connection state (recommended, WB-11).
+INFERENCE: an ErrorResponse to `COMMIT` means PostgreSQL did not commit
+(the commit record cannot raise an ERROR), so the alternative "ERROR
+with SQLSTATE and intact connection = known rollback" would be
+technically defensible after BG-6; it is not recommended, because the
+gain is a summary text and the risk is treating a lost response as a
+rollback. (c) *After a successful DBAPI `COMMIT`* (refresh, logging,
+report): the commit is known; an error there is classified on its own
+and never treated as a rollback or as uncertain.
+
+The register keeps its semantics: every failure in its commit step is
+"commit outcome uncertain", register unreliable (decision 115); phase
+(a) is **not** downgraded in the register (no exception proposed). The
+importer gets a helper `_commit(db)` around its own commits (pages,
+lookup phase B, run creation, heartbeat): phase (a) → the statement
+classification below; phase (b) → `ImporterCommitUncertain`
+(`database_error`, summary `commit_outcome_uncertain`, classified in
+`_classify_failure` before the `SQLAlchemyError` branch). An uncertain
+data commit is harmless for correctness (page processing is idempotent,
+a retry re-imports) but is reported as such.
+
+**Decision matrix** (connection: *intact* = `connection_invalidated` is
+false and psycopg `closed`/`broken` false; *lost* = otherwise;
+*register* = consequence when the error occurs in a register
+transaction; *importer* = consequence in an importer transaction; *in-run
+retry* = whether the importer repeats the database step: never; R1–R6 for
+HTTP retries are unchanged; *run retry* = `ll2-import retry` allowed once
+the run is final):
+
+| # | SQLSTATE / signal | Phase | Connection | Commit outcome | Register | Importer (category, summary) | In-run retry | Run retry |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1 | any, in the commit listener | commit (a) | intact | not committed, known | uncertain, unreliable (unchanged) | statement classification of the original error (rows 3–12) | no | yes |
+| 2 | any, during DBAPI `COMMIT` | commit (b) | intact or lost | **uncertain** | `Unavailable` "commit outcome uncertain", unreliable | `database_error`, `commit_outcome_uncertain` | no | yes |
+| 3 | `57014` | statement | intact | rolled back, known | `RequestRegisterBudgetExceeded`, unreliable | `database_error`, `transaction_budget_exceeded` (or `statement_cancelled`, WB-4) | no | yes |
+| 4 | `55P03` | statement | intact | rolled back, known | `RequestRegisterLockTimeout`, unreliable (unchanged) | `database_error`, `import_run_lock_timeout` (heartbeat) / `importer_lock_timeout` (other); before `_execute`: `LL2ImportError`, no run (6.11.9.4) | no | yes |
+| 5 | `25P03` (or its FATAL seen as a lost connection) | between statements | lost | rolled back by the server; the client cannot prove it → treat as row 13 | `Unavailable`, unreliable | `database_error`, `idle_in_transaction_timeout` when the SQLSTATE is visible, else row 13 | no | yes |
+| 6 | `40001` | statement | intact | rolled back, known | `Unavailable`, unreliable | `database_error`, `Database error (<type>)` (unchanged) | no | yes |
+| 7 | `40P01` | statement | intact | rolled back, known | `Unavailable`, unreliable | `database_error`, unchanged | no | yes |
+| 8 | class `08` | any | lost | statement: rolled back by the server, unprovable; commit: uncertain | `Unavailable`, unreliable | `database_error`, `database_connection_lost` | no | yes |
+| 9 | `53`, `57P01`–`57P03`, `58`, `XX` | any | intact or lost | as rows 3/13 by connection state | `Unavailable`, unreliable | `database_error`, unchanged summary; `database_connection_lost` if lost | no | yes |
+| 10 | `22`, `23`, `42`, `0A`, `25` (other than `25P03`), `3D`, `3F`, `P0` | statement | intact | rolled back, known | `Unavailable`, unreliable (unchanged) | **unchanged**: handled where the service catches them (`IntegrityError` → `ServiceConflictError`, record failures), otherwise `database_error`, `Database error (<type>)` | no | yes |
+| 11 | unknown SQLSTATE | statement | intact | rolled back, known | `Unavailable`, unreliable | `database_error`, unchanged | no | yes |
+| 12 | no SQLSTATE, `SQLAlchemyError` | statement | intact | rolled back, known | `Unavailable`, unreliable | `database_error`, unchanged; a non-SQLAlchemy exception stays `internal_error`, re-raised (unchanged) | no | yes (after the defect is understood) |
+| 13 | no SQLSTATE | any | lost (`connection_invalidated`) | statement: unprovable; commit: uncertain | `Unavailable`, unreliable | `database_error`, `database_connection_lost` (commit phase: row 2) | no | yes |
+
+The run category reaches the run row through the terminal transition
+guard (D34), in a new transaction on a new or still valid connection;
+its own failure keeps the D34 outcomes. Exit code 1 in every row (no
+change: only `completed`/`completed_with_warnings` exit 0). The
+`sending` request rows and `possibly_delivered` are never changed by this
+classification; `interrupted` stays with recovery.
+
+##### 6.11.9.8 `RequestRegisterBudgetExceeded` [PROPOSAL; WB-12]
+
+* `class RequestRegisterBudgetExceeded(RequestRegisterUnavailable)`,
+  sibling of `RequestRegisterLockTimeout`; summary constant
+  `transaction_budget_exceeded`; raised in `_transaction` on the
+  statement path for SQLSTATE `57014` (attribution rule of WB-4), after
+  the `55P03` check; never on the commit path (row 2).
+* Register unreliable afterwards (rule 5 of 5.2.1, unchanged); the
+  planned row stays `planned` if the gate did not run (BG-5).
+* Client: `_governed` maps it like every `Unavailable` to
+  `LL2RequestRegisterError` (`database_error`), message "Request register
+  unavailable (transaction_budget_exceeded)"; no change to the mapping
+  order (the invariant error first).
+* Importer: run `failed`, `database_error` through the guard; exit 1;
+  no further HTTP. R1–R6 untouched.
+* Exported from `app/ingestion/requests/__init__.py` like the siblings.
+
+##### 6.11.9.9 HTTP watchdog: O-32i and O-32a [PROPOSAL; WB-13, WB-14, WB-16]
+
+* **Scope (O-32i):** for LL2 the deadline `D_h` covers the whole call:
+  DNS, TCP connect, TLS, request write, response headers, body
+  streaming and reading, until `_read_body` returns. Body-progress
+  heartbeats stay (they keep the stale clock fresh).
+* **Mechanism (O-32a):** per attempt a deadline object (start =
+  `monotonic()` before `build_request`), a `threading.Timer(D_h)` and a
+  lock. The request carries `extensions={"trace": …}`; on
+  `connection.connect_tcp.complete` the callback registers
+  `return_value.get_extra_info("socket")`. When the timer fires it sets
+  `expired = True` and, under the lock, calls
+  `socket.shutdown(SHUT_RDWR)` on the registered socket; when the socket
+  registers after expiry it is shut down at once. The blocked `recv`/
+  `send` returns and httpcore raises a `TransportError` (`ReadError`,
+  `WriteError`, `RemoteProtocolError` or `ConnectError`); TLS works on
+  the same file descriptor (INFERENCE, HT-1/HT-2). The timer is
+  cancelled in `finally` after `response.close()`.
+* **Keep-alive off** (`max_keepalive_connections=0`): every attempt opens
+  a new connection, so `connect_tcp` always fires and the watchdog
+  always finds the socket (HT-6). Cost: one TCP+TLS handshake per
+  request, negligible at 15 requests per hour.
+* **Concurrent heartbeat.** `on_body_progress` runs on the worker thread
+  between chunk reads; the timer may shut the HTTP socket meanwhile; the
+  heartbeat's database transaction is unaffected (another socket) and
+  finishes within `W + ε`; the next read raises.
+* **Client disposal.** The shut connection is discarded by httpcore;
+  `client.close()` at run end is unchanged; timer threads are daemon
+  threads and are cancelled in `finally` (HT-5 checks no thread is left).
+* **Retries.** Each attempt has its own deadline; the retry decision is
+  unchanged (O-32c, row "before headers"; LL2-1, HT-5).
+* **Rejected:** an abandoned worker thread for the HTTP call (6.11.8);
+  the `AsyncClient` with `anyio.fail_after` stays the alternative
+  (complete cancellation including body reads, but a second I/O model
+  in a synchronous code base and DNS still in a thread).
+
+**Outcome mapping (D19/D34 kept: never `not_sent` after `sending`,
+`possibly_delivered` conservative, `interrupted` only by recovery):**
+
+| Situation | Row | Category / summary | Retry |
+| --- | --- | --- | --- |
+| deadline before headers (any phase including DNS, connect, TLS, write) | `transport_error`, `possibly_delivered = true` | `network`, `http_deadline_exceeded` (O-32c) | LL2: as a network error (`retry_reason = 'network_error'`, `MAX_ATTEMPTS`) |
+| deadline after headers, during the body | `completed`, `http_status`, `body_status = 'read_error'` | `network`, `http_deadline_exceeded` | as today for a body read error |
+| heartbeat confirms run not running (`LL2ImportRunNotRunningError`) during the body | `completed`, `read_error` | `internal_error`, `import_run_not_running` (existing branch) | none (LL2-15) |
+| rate-limit wait (`on_wait`) | no HTTP in flight, no deadline | a heartbeat failure there → `LL2ImportRunNotRunningError` (unchanged) | unchanged |
+| other transport error, deadline not expired | unchanged | unchanged (`network`, exception type) | unchanged |
+| non-transport exception | unchanged (`finish_unknown` before headers; `read_error`/`unknown_error` after) | unchanged | unchanged |
+
+**Precedence when watchdog and heartbeat fail almost together**
+(owner's preference, WB-16): a *confirmed* run-not-running error wins,
+because the run row is already final and no retry may follow; then the
+deadline (`http_deadline_exceeded`); then any other transport error. In
+code this falls out of the order: an exception raised by the heartbeat
+propagates first and is handled by the existing branch; a read error
+raised first while `expired` is set is a deadline, and a run that is no
+longer running is then found by the next `before_attempt` before any
+further HTTP.
+
+**HT-3 and HT-4 (conditional redefinition, if WB-13 and WB-14 are
+approved):** HT-3 today asserts that the deadline stops at the headers
+and HT-4 that a reused keep-alive connection survives; both contradict
+the proposal. New definitions: **HT-3**: headers at once, a body
+streamed slower than `D_h` in total → deadline after headers, row
+`completed`/`read_error`/`network`/`http_deadline_exceeded`, at least one
+`on_body_progress` heartbeat committed before it. **HT-4**: two
+consecutive attempts each open a new connection (no reuse); expiry of
+the first never touches the second; the second succeeds. The present
+texts stay as history.
+
+##### 6.11.9.10 DNS [Approved — project owner decision, WB-15: Option A, Option B1 only as fallback (before: decision needed); HT-7]
+
+FACT: `socket.create_connection` resolves the name inside the connect
+call; the watchdog's socket exists only after it. INFERENCE: neither the
+connect timeout nor the watchdog interrupts a blocking `getaddrinfo`;
+resolver timeouts depend on the platform (`resolv.conf`, NSS modules,
+container DNS). No hard DNS bound is claimed.
+
+| | Option A: accept and monitor | Option B: bounded resolution in a custom httpcore network backend |
+| --- | --- | --- |
+| What | the deadline flag is set; the call returns when the resolver returns; the connect phase duration is logged from the trace events `connect_tcp.started`/`complete`; a resolver hang is a documented residual risk | `connect_tcp` of a custom `NetworkBackend` resolves with `getaddrinfo` in a helper thread (B1) or a helper process (B2) under the remaining deadline, then connects to the address; TLS still uses the original host name (SNI and certificate check unchanged) |
+| Complexity | none | B1 moderate; B2 high |
+| Reliability | bound depends on the OS resolver | B1: the worker is bounded, a hung resolver thread is abandoned (no socket, no request sent); B2: hard bound by killing the process |
+| Platform | resolver-specific | B1 portable; B2 process start cost, platform-specific start methods |
+| Worker impact | may block up to the resolver's own timeouts | B1 one leaked thread per hang (a run is failed after it); B2 none |
+| Testability | HT-7 with a blocking resolver stub documents the overshoot | HT-7 asserts the bound |
+| Safety consequence | a hang happens after the gate wrote `sending`; if it exceeds the heartbeat margin, fail-stale recovers the row as `interrupted` (decision 122 ff.): conservative and correct, but noisy | none beyond Option A |
+
+Recommendation: **Option A for WP6b**, with HT-7 and the monitoring log,
+because the outcome of a DNS hang is already safe (recovery owns it), LL2
+sends 15 requests per hour, and B adds code in the most delicate path;
+**Option B1** is the fallback if HT-7 or production monitoring shows
+resolver hangs longer than the margin allows.
+
+##### 6.11.9.11 Bounded importer call and the margin rule [computation and PROPOSAL; WB-17]
+
+Timeline of a run (sequential unless marked as overlapping):
+
+1. **Run creation** (one transaction, `≤ W + ε`; lock waits `≤ L_imp`
+   each, inside `W_stmt`), commit, first heartbeat at `start_import_run`.
+2. **Per attempt** (sequential): before-attempt heartbeat (`≤ W + ε`) →
+   `plan` (`≤ W + ε`) → gate (`≤ W + ε`) → HTTP call (`≤ D_h`; connect
+   `c`, per-operation `r`, TLS and body **inside** `D_h`, not added) →
+   finalisation (`≤ W + ε`) → parsing `b`. Body-progress heartbeats run
+   inside `D_h` and refresh the stale clock.
+3. **Retries** (`MAX_ATTEMPTS` = 3, two for 500, five consecutive 429
+   waits): each attempt starts with its own heartbeat, so they are
+   separate segments, not a sum.
+4. **Rate-limit waits** (up to `max_rate_limit_wait_seconds` = 3,600 s):
+   heartbeats every `I`; segment `I + W + ε`.
+5. **Data and lookup transactions** between attempts: `≤ W + ε` each,
+   followed by a heartbeat.
+6. **Completion**: seal, read, heartbeat, guard (`L`, `≤ W + ε`).
+
+The run length is not bounded (heartbeats keep it alive); what is bounded
+is the **gap between two committed heartbeats**. Overlaps that must not
+be added: `c` and `r` inside `D_h`; `L_imp` and `L` inside `W_stmt`;
+`I_idle` and `W_stmt` inside `W`; body-progress heartbeats inside `D_h`.
+
+`B_bounded = max(4(W + ε) + D_h + b, I + r + W + ε, 2(W + ε), I + W + ε)`
+(segments G1, G3, G5/G7, G6 of 6.11.8 (10), with `ε` per budgeted
+transaction). With the defaults and `ε = ε_max`: `B_bounded = 793 + 4ε`
+s; the rule `2 · B_bounded ≤ T` holds for `T` = 1,800 s while
+`ε ≤ 26 s`. Because `T`, `W`, `D_h` and `r` are configurable, the check
+is computed **at start-up from the actual settings** (6.11.9.12), never
+from constants; an unsafe combination is refused.
+
+##### 6.11.9.12 Start-up conditions replacing `WP6B_START_CONDITIONS` [PROPOSAL; WB-17]
+
+| Moment | Checks | Failure |
+| --- | --- | --- |
+| settings validation (`Settings.from_env`, `LL2Settings.from_env`) | all new values positive integers; `W_stmt + I_idle ≤ W`; `0 < I_idle < W_stmt`; `L < L_imp ≤ W_stmt`; `0 < ε_max`; pool and connect timeouts positive; `c ≤ D_h`, `r ≤ D_h` | `ConfigurationError`, exit 1, before any engine |
+| margin rule (same moment, pure function `wp6b_margin(settings, ll2_settings)`) | `2 · B_bounded ≤ T` with `ε_max` and the actual `T` | `ConfigurationError` naming the segment and the values (U-G1) |
+| engine initialisation (`create_ingestion_engine`) | connect args and `options` composed; listeners installed; marker last | exception, engine disposed, no marker |
+| importer initialisation (`import_command`, `LL2Importer.run`/`retry`) | the bind carries the marker with the current budgets; the client factory produces a client with an active watchdog (`client.watchdog_active`) and keep-alive off | `ConfigurationError`, before run creation or HTTP |
+| first database connection of a run (before `_lock_source`) | `server_version_num ≥ 130000`; `SHOW idle_in_transaction_session_timeout`, `statement_timeout`, `lock_timeout` equal the configured values | `ConfigurationError`, before run creation |
+| per run | the margin rule again with the settings in force (no cached values) | as above |
+
+`run_start_refusal()` becomes the composition of these checks; SU-1
+keeps refusing until WP6b.5 is accepted (decision 139 unchanged); SU-2
+tests every check negatively.
+
+##### 6.11.9.13 Consolidated WP6b test matrix [PROPOSAL; none written or run]
+
+Existing IDs keep their meaning unless marked *redefined*
+(conditional, the old text stays as history). New IDs were checked to
+be unused in both documents and in `backend/tests`.
+
+| ID | Status | Content | Phase |
+| --- | --- | --- | --- |
+| EN-1 | new | ingestion engine: lazy (no engine for `status`, `fail-stale`, `ll2-register-source` or the API), only the four run actions, marker set last and matching the budgets, the general engine refused by the installer and by the importer, `dispose` in `finally` on every exit path, `pool.checkedout() == 0` after a run, the test seam cannot mark a foreign engine | 6b.1 |
+| BG-4 | existing | no effect on the general engine and on recovery; the installer refuses the general engine | 6b.1/6b.2 |
+| BG-1, BG-2, BG-2b, BG-3, BG-5, BG-6, BG-6b, BG-8, BG-9, BG-10, BG-12, I-1 | existing | budget behaviour as in 6.11.8 (11); BG-9 also measures the listener overhead and the cases of 6.11.9.2 (7) | 6b.2 |
+| BG-7 | existing | no XID from the listener statements, on PostgreSQL 16 (*before 2026-12-23: 13 and 16*) | 6b.2 |
+| BG-11 | redefined (WB-3) | every statement in `IDLE`/`INTRANS` except `ROLLBACK TO SAVEPOINT` preceded by `set_config` | 6b.2 |
+| BG-13 | new | `IntegrityError` inside `begin_nested()` → `ROLLBACK TO SAVEPOINT` succeeds, no `25P02`, the next statement gets a fresh remainder; the commit listener in an aborted transaction does not run `set_config`; a failing commit-listener statement raises `IngestionCommitPreparationError` with phase `preparing` | 6b.2 |
+| BG-14 | new | insertmanyvalues: one `set_config` per batch, decreasing remainders, a batch beyond the remainder gets `57014`; executemany: measured total against the remainder (decides the WB-3 fallback) | 6b.2 |
+| BG-15 | new | the classification matrix of 6.11.9.7, one case per row, register and importer side; summaries; register reliability; exit code | 6b.2 |
+| PG-G9, PG-G3c | existing | budget `57014` in a data transaction / three summaries through the importer | 6b.2/6b.4 |
+| PG-G10 | existing | heartbeat `55P03` → `import_run_lock_timeout` (now with `L_imp`) | 6b.2 |
+| PG-G10r | new | `55P03` on the source lock during run creation, before `_execute` (and for `retry`): no run row, no attempt row, no request row, no HTTP, `LL2ImportError` text, exit 1, the failed run of a retry unchanged | 6b.2 |
+| HT-1, HT-2 | existing | deadline against slow headers / no answer | 6b.3 |
+| HT-3, HT-4 | redefined (WB-13, WB-14) | 6.11.9.9 | 6b.3 |
+| HT-5 | existing | retry rules unchanged; no timer thread left | 6b.3 |
+| HT-6 | new | keep-alive off: every attempt opens a new connection, `connect_tcp` fires, the watchdog registers the socket; TLS server (local test certificate): shutdown ends a blocked TLS read | 6b.3 |
+| HT-7 | new | resolver stub blocking `getaddrinfo` beyond `D_h`: Option A documents the overshoot, the flag and the classification `http_deadline_exceeded`; Option B asserts the bound | 6b.3 |
+| LL2-1, LL2-13 | existing | 17 client scenarios with the new defaults (`r` = 30); transport exception types before headers stay possibly delivered | 6b.3 |
+| U-G1 | existing | start-up rule with the margin computed from the actual settings | 6b.5 |
+| PG-G1c, PG-G4c, PG-G11 | existing | transport and run outcome with the register lock timeout; measured heartbeat gap below the computed `B_bounded` | 6b.4 |
+| SU-1 | existing | refusal stays until WP6b.5 is accepted | 6b.5 |
+| SU-2 | new | each check of 6.11.9.12 negative, in isolation, with no run row, no request row and no HTTP | 6b.5 |
+
+Every PostgreSQL test of 6b.2 runs on PostgreSQL 16, the only supported
+version (PostgreSQL 16 policy, 6.10), including BG-7, BG-13 and BG-14;
+no PostgreSQL 13 test container is required. *Earlier text, kept as
+history:* "Every PostgreSQL test of 6b.2 runs on PostgreSQL 13 and 16
+(decision 90); a PG13 test container is a prerequisite of acceptance,
+not of the start of WP6b.2." The tests themselves and their criteria
+are unchanged.
+
+*Status 2026-12-23 (the heading's "none written or run" is kept as
+history):*
+- the rows of phase 6b.1 (EN-1, BG-4) and of phase 6b.2 are written and
+  pass on PostgreSQL 16;
+- the rows of phase 6b.2 are BG-1 … BG-15, I-1, PG-G9, PG-G3c, PG-G10
+  and PG-G10r, together with BG-4;
+- the BG-9 measurement record is in 6.11.9.17;
+- the rows of phases 6b.3–6b.5 are not written.
+
+See the status update of 2026-12-23 on WP6b.2 in the introduction.
+
+*Additions 2026-12-24 (owner decisions on WB-6 and the marker; no new
+test ID):*
+- WB-6 phase (b):
+  `test_retry_creation_commit_phase_b_is_uncertain_and_says_so` and
+  `test_follow_up_after_a_committed_uncertain_run_creation_is_refused`
+  (6.11.9.4);
+- EN-1 marker version:
+  `test_a_marker_with_another_version_is_refused_fail_closed`
+  (6.11.9.6);
+- BG-9: the opt-in measurement `test_wp6b2_bg9_measurement.py`, which
+  shares its steps with `test_bg9_measure_epsilon` (6.11.9.17 (9)).
+
+##### 6.11.9.14 WP6b phasing [PROPOSAL]
+
+The five phases are kept; no dependency forces a change. WP6b.3 depends
+on none of WP6b.1/6b.2 and may run in parallel; the order stays.
+
+| Phase | Scope | Decisions first | Order | Tests | Acceptance | Risks | Out of scope |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **6b.1** engine, marker, CLI | `app/ingestion/engine.py`, settings parsing of the DB options, CLI wiring, `ingestion_pg`, importer tests moved to it, importer marker check | WB-8, WB-9 | settings → engine with marker (listeners added in 6b.2; SU-1 keeps refusing until 6b.5 in any case) → CLI → fixtures | EN-1, BG-4, full regression | regression unchanged; EN-1 green | test migration size; `options` composition with `search_path` | listeners, watchdog |
+| **6b.2** budget, XID, `L_imp`, classification | listeners, INERROR rule, commit phases, `L_imp` option, `RequestRegisterBudgetExceeded`, `_commit` helper, matrix summaries, run-creation mapping | WB-1, WB-2 (method), WB-3, WB-4, WB-5, WB-6, WB-10, WB-11, WB-12 | listeners → BG-7/BG-13/BG-14 → classification → importer | BG-*, I-1, BG-15, PG-G9, PG-G3c, PG-G10, PG-G10r | all green on PostgreSQL 16 (*before 2026-12-23: on PG13 and PG16*); `ε` measured and reported | savepoint path; executemany (*PG13 container: dropped 2026-12-23, PostgreSQL 16 policy, 6.10*) | HTTP |
+| **6b.3** watchdog, HTTP timeouts | deadline object, trace registration, keep-alive off, timeouts 30/30/30/10, mapping, precedence | WB-7, WB-13, WB-14, WB-15, WB-16 | unit seam → local HTTP/TLS server tests → mapping | HT-1 … HT-7, LL2-1, LL2-13 | all green; no leaked thread or socket | TLS shutdown behaviour; DNS residual | Space-Track client |
+| **6b.4** integration, bounded call | importer and guard under the budget; measured heartbeat gaps | — (uses 6b.2/6b.3) | integration → gap measurement | PG-G1c, PG-G4c, PG-G11, full regression, concurrency | measured gaps below `B_bounded` with `ε_max` | measured `ε` above the proposal | start-up |
+| **6b.5** start-up, regression | real checks replacing the tuple, margin function, version and `SHOW` checks; SU-1 release only after acceptance | WB-2 (value), WB-17, WB-18 | settings checks → engine/importer checks → first-connection checks | U-G1, SU-1, SU-2, full regression on PostgreSQL 16 (*before 2026-12-23: PG13 and PG16*) | everything green; owner's acceptance; operational release still separate (6.12.10, 6.11.9.15) | configuration drift between environments | operational release |
+
+##### 6.11.9.15 External verification points
+
+| Point | Before WP6b implementation | Before WP6b acceptance | Before operational release |
+| --- | --- | --- | --- |
+| LL2 next-page `limit` contract (decision 150; implemented fail-closed) | no | no | **yes** |
+| `PROVEN_NOT_SENT` / LL2-13 (empty set is conservative; WP6b relies on `possibly_delivered = true`) | no | no (LL2-13 stays green with the empty set) | optional; only needed to make the classification less conservative |
+| canonical UUIDs in stored LL2 launch ids (read-only operator check) | no | no | **yes** |
+
+No real API request is made for any of them in this round.
+
+##### 6.11.9.16 Owner decision table (WB-1 … WB-19)
+
+Every entry: existing decision or open point; FACT; PROPOSAL (not
+approved); alternatives; pros and cons; residual risk; test;
+dependencies; **DECISION NEEDED**. *All nineteen entries are
+**Approved — project owner decision** (2026-12-23): the PROPOSAL of each
+entry is the approved choice, the alternatives are not chosen; the
+labels are kept as history.*
+
+* **WB-1 Budget mechanism (O-41).** Decisions 103, 107. FACT: no budget
+  today. PROPOSAL: S2b + S2c, `W_stmt` 140, `I_idle` 10, session
+  backstops. Alt.: PG17 `transaction_timeout` (outside the PG13 minimum;
+  since 2026-12-23 outside the supported PostgreSQL 16,
+  decision 140, future option only); client-side timer with
+  `pg_cancel_backend` (more moving parts). Pro: server clock, PG13
+  (since 2026-12-23: works on the supported PostgreSQL 16).
+  Con: one extra statement per statement. Residual: `ε`. Tests: BG-*.
+  Dep.: WB-9. **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-2 `ε` measurement and `ε_max`.** Decision 103 derivation. FACT:
+  not measured. PROPOSAL: method of 6.11.9.2 (7); `ε_max` 5 s unless
+  BG-9 shows more, ceiling from the margin rule; owner approves the
+  value. Alt.: no explicit `ε` (claims an exact `W`: rejected). Residual:
+  production differs from the test database. Test: BG-9, PG-G11. Dep.:
+  WB-1. **Approved — project owner decision** (2026-12-23; the method; the value of `ε_max` after BG-9, as stated; before: decision needed).
+  *2026-12-23: BG-9 measured, two runs of N = 100 on PostgreSQL 16;
+  record and owner decisions A–D in 6.11.9.17. The value of `ε_max`
+  is not set (open, WP6b.5).*
+* **WB-3 Listener rule (INERROR, savepoints, commit listener,
+  executemany fallback).** FACT: 6.11.9.1. PROPOSAL: 6.11.9.2.1. Alt.:
+  string matching of statements (fragile). Residual: executemany
+  semantics. Test: BG-11 (redefined), BG-13, BG-14. Dep.: WB-1.
+  **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-4 Attribution of `57014`.** PROPOSAL: budget vs
+  `statement_cancelled` by the last remainder. Alt.: always
+  `transaction_budget_exceeded` (simpler, can mislabel an operator
+  cancel). Test: BG-15. **Approved — project owner decision** (2026-12-23; before: decision needed).
+  *2026-12-23: tolerance of 50 ms for the attribution only (6.11.9.2
+  point 10), approved by the owner.*
+* **WB-5 `L_imp` (O-40).** Decision 101. FACT: importer lock waits
+  unbounded. PROPOSAL: `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` = 30,
+  session option. Alt.: `after_begin` event. Pro: covers every importer
+  session by construction. Con: a default also on register connections
+  (always overridden by `L`). Test: PG-G10, PG-G10r, BG-3. Dep.: WB-9.
+  **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-6 Run creation errors before `_execute`.** FACT: unhandled
+  `OperationalError` today. PROPOSAL: `55P03`, `57014`, lost connection →
+  `LL2ImportError`, exit 1; others unchanged. Alt.: map every database
+  error there. Test: PG-G10r. **Approved — project owner decision** (2026-12-23; before: decision needed).
+  *2026-12-24 (owner decision, no decision number):* an uncertain
+  `COMMIT` of the run creation (commit phase (b)) maps to
+  `LL2ImportError` with a message that states the uncertainty and names
+  the run id. This is approved as design behaviour, a recorded
+  deviation from "others unchanged" because it is more conservative
+  (6.11.9.4). The rest of WB-6 is unchanged.
+* **WB-7 HTTP timeouts (O-39).** Decisions 104, 105. FACT: 60/60/60/10.
+  PROPOSAL: 30/30/30/10 for LL2. Alt.: keep write/pool at 60 (no
+  effect with keep-alive off). Test: LL2-1, U-G1. **Approved — project owner
+  decision** (2026-12-23; before: decision needed).
+* **WB-8 Database connection settings.** FACT: none set. PROPOSAL:
+  `connect_timeout` 10, `pool_timeout` 30, pool 3+2, keepalives
+  10/5/3, `tcp_user_timeout` 20 s. Alt.: no TCP settings (unbounded
+  network part of `ε`). Residual: Linux-only `tcp_user_timeout`. Test:
+  EN-1, BG-9. **Approved — project owner decision** (2026-12-23, the values; before: decision needed).
+* **WB-9 Separate lazy ingestion engine.** Decision 138. PROPOSAL:
+  6.11.9.6 including the fixture migration; optional extraction of
+  `build_database_url`. Alt.: listeners on the general engine (rejected:
+  affects API and recovery, BG-4). Test: EN-1. **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-10 Classification: keep existing categories, new summaries
+  only.** FACT: `SQLAlchemyError` → `database_error`. PROPOSAL: matrix
+  of 6.11.9.7; the 6.11.8 (4) `internal_error` mapping withdrawn. Alt.:
+  6.11.8 (4) (changes existing behaviour). Test: BG-15, PG-G3c.
+  **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-11 COMMIT semantics.** Decision 115 (register). PROPOSAL: phase
+  (b) always uncertain in register and importer; phase (a) known only by
+  the phase marker, and only in the importer. Alt.: ERROR at `COMMIT`
+  with intact connection = known rollback. Test: BG-6, BG-13, BG-15.
+  **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-12 `RequestRegisterBudgetExceeded`.** Decisions 97, 115, 117.
+  PROPOSAL: 6.11.9.8. Alt.: no subclass, summary text only. Test: BG-5,
+  BG-15. **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-13 Watchdog scope (O-32i).** Decisions 102, 106. PROPOSAL: whole
+  call for LL2; HT-3 redefined. Alt.: headers only (6.11.1). Residual:
+  DNS (WB-15). **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-14 Watchdog technique (O-32a).** PROPOSAL: trace + socket
+  shutdown + keep-alive off; HT-4 redefined. Alt.: `AsyncClient` +
+  `anyio.fail_after`. Test: HT-1, HT-2, HT-6. **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-15 DNS.** PROPOSAL: Option A with HT-7 and monitoring; B1 as
+  fallback. **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-16 Deadline classification (O-32c) and precedence.** Decisions 58,
+  72, 82. PROPOSAL: 6.11.9.9 table; confirmed run-not-running first.
+  Test: HT-1, HT-3, HT-5, LL2-15. **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-17 Start-up checks and the runtime margin rule.** Decisions 93,
+  139. PROPOSAL: 6.11.9.11–6.11.9.12, setting names of 6.11.9.5. Test:
+  U-G1, SU-2. **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-18 Phasing.** PROPOSAL: 6.11.9.14. **Approved — project owner decision** (2026-12-23; before: decision needed).
+* **WB-19 Committing the accepted WP6a before WP6b starts** (process,
+  no design change). FACT: WP6a uncommitted. PROPOSAL: the owner commits
+  WP6a first, so that WP6b is reviewable on its own. **Approved — project owner
+  decision** (2026-12-23; carried out: WP6a committed as `e3de075`;
+  before: decision needed, the owner's own action).
+
+##### 6.11.9.17 BG-9 measurement record (WP6b.2) and owner decisions A–D [FACT: measurements of 2026-12-23; **Approved — project owner decision**: A–D, 2026-12-23]
+
+This subsection records the BG-9 measurement of `ε` for WP6b.2 (method
+6.11.9.2 point 7; WB-2). It is added after the approval of 6.11.9 and
+changes nothing in 6.11.9.1–6.11.9.16.
+
+- The two acceptance runs of N = 100 are recorded separately. **Run 2
+  is a new measurement run and does not replace run 1.**
+- The earlier preliminary measurements are kept as history in (6).
+- `ε_max` is **not** set here: that is an owner decision (WB-2),
+  taken in WP6b.5.
+- No budget, timeout, WB-4 tolerance, test or code was changed for
+  these measurements.
+
+Labels: **FACT** (measured), **INFERENCE** (interpretation),
+**Approved** (owner decision), **OPEN** (still to verify).
+
+**(1) Common setup of runs 1 and 2 [FACT].**
+
+*Normative reference.* The test
+`backend/tests/test_wp6b2_transaction_budget.py::test_bg9_measure_epsilon`.
+
+*Harness.* A temporary harness outside the repository, chosen by the
+owner. It imports every helper, constant and fixture of that test
+unchanged: `MEASURE_ENV`, `budget_engine`, `_deferred_trigger`,
+`create_scratch`, `held`, `backend_pid`, the `pg` fixture and the
+autouse fixture `no_real_client`, with `tests/conftest.py` loaded.
+The SQL, the marked ingestion engine with the budget listeners, the
+temporary schema, the order and nesting of the steps and the overshoot
+formulas are therefore those of the test.
+
+Differences from the test, all required by the owner:
+- 100 repetitions per case instead of 40/4/3/3/1;
+- every individual value is recorded;
+- each sample is classified valid, failed or invalid instead of
+  aborting at the first unexpected outcome;
+- no retries, and no value removed.
+
+The harness file was identical in both runs (sha256 checked). It is
+not part of the repository. *(2026-12-24: it is now archived unchanged
+in `docs/measurements/bg9/`, and its durable successor is the opt-in
+test of (9).)*
+
+*Settings and environment.*
+
+| Item | Value |
+| --- | --- |
+| Budgets of the measurement | `MEASURE_ENV`: `W` 3 s, `W_stmt` 2 s, `I_idle` 1 s, `L_imp` 2 s, `L` 1 s. The production defaults (150/140/10/30/10 s) were not used and are unchanged |
+| WB-4 tolerance | 50 ms (unchanged; it plays no part in BG-9) |
+| Database | Isolated test container `cm-test-db` (`postgis/postgis:16-3.4`, PostgreSQL 16.4, `server_version_num` 160004; data directory on tmpfs; 127.0.0.1:55432) under Docker Desktop on WSL2 |
+| Software | Python 3.12.3, SQLAlchemy 2.1.10, psycopg 3.3.10, libpq 18.0.7 |
+| Clock of the test environment | Before both runs the owner disabled Ubuntu `systemd-timesyncd` in the WSL distribution (2026-12-23). It had stepped `CLOCK_REALTIME` by about 0.45–0.64 s every about 33 s, while WSL's own `chronyd` also adjusted the clock. PostgreSQL uses that clock for its timeouts, so timeouts fired early in real time. Afterwards a 60 s measurement showed no steps. During both runs `systemd-timesyncd` stayed `inactive`/`disabled`, and the `boot_id` and the host–container offset were constant before and after |
+
+*Cases.* Values in ms. Percentiles use the index rule of the test's
+`_summary`, `ordered[max(0, int(n·q) − 1)]`, which is the nearest-rank
+rule for n = 100.
+
+| Case | What is measured |
+| --- | --- |
+| (a) | `COMMIT` round trip, including the commit listener, without a trigger and with a fast deferred trigger |
+| (b) | Overshoot of `57014`. Statement: client time minus `W_stmt`. Lock wait: client time minus (`W_stmt` − 0.5 s), where 0.5 s is the preceding `pg_sleep`. `COMMIT` with a slow deferred trigger: client time minus (`W_stmt` − server time already elapsed) |
+| (c) | Overshoot of `25P03`: time until the backend disappears from `pg_stat_activity`, polled every 10 ms from a second session, minus `I_idle` |
+| (d) | Listener overhead per statement: the mean over 200 statements on the ingestion engine minus that on the general engine, one sample per pair |
+
+**(2) Run 1 [FACT].**
+
+*Time.* 2026-12-23, 21:31:59–21:44:06 UTC; pytest exit 0, 727.6 s.
+
+*Conditions.* The setup of (1). Frontend, backend, other applications
+and the load on WSL were not checked or recorded for this run. The
+development database container was running.
+
+| Case | Valid / failed / invalid | min | median | p95 | p99 | max |
+| --- | --- | --- | --- | --- | --- | --- |
+| (a) `COMMIT`, no trigger | 100 / 0 / 0 | 0.885 | 1.076 | 1.942 | 2.408 | 3.112 |
+| (a) `COMMIT`, fast deferred trigger | 100 / 0 / 0 | 0.934 | 1.021 | 1.377 | 1.502 | 1.588 |
+| (b) `57014` overshoot, statement | 100 / 0 / 0 | 1.535 | 1.714 | 2.069 | 2.249 | 2.271 |
+| (b) `57014` overshoot, lock wait | 100 / 0 / 0 | −95.403 | −0.425 | 0.637 | 25.691 | 38.151 |
+| (b) `57014` overshoot, `COMMIT` with slow deferred trigger (all outcomes `57014`) | 100 / 0 / 0 | 0.872 | 1.357 | 1.860 | 2.022 | 2.137 |
+| (c) `25P03` overshoot | 100 / 0 / 0 | 0.826 | 6.580 | 12.329 | 13.000 | 13.223 |
+| (d) listener overhead per statement | 100 / 0 / 0 | 0.237 | 0.396 | 0.467 | 0.475 | 0.522 |
+| (d) statement, ingestion engine | 100 / 0 / 0 | 0.736 | 0.787 | 0.872 | 0.901 | 0.906 |
+| (d) statement, general engine | 100 / 0 / 0 | 0.369 | 0.392 | 0.454 | 0.523 | 0.575 |
+
+*Anomalies.*
+- **Lock wait.** 94 of 100 values lie within ±3 ms. The six outside are
+  samples 28 (−4.54), 62 (+11.01), 72 (−95.40), 74 (−95.27), 75
+  (+25.69) and 76 (+38.15), counted from 0 in measurement order. The
+  extremes form one consecutive block, samples 72–76.
+- **`25P03`.** 15 of 100 values lie above 10 ms.
+- The largest maximum, 38.151 ms, is far below the ceiling of 26 s
+  (6.11.9.2 point 8).
+
+**(3) Run 2, the controlled re-measurement [FACT].**
+
+*Time.* 2026-12-23, 21:51:03–22:03:10 UTC; pytest exit 0, 726.8 s.
+
+*Conditions*, set by the owner for this run and checked before, during
+(30 samples, every 20 s) and after it:
+
+1. Frontend off: no development server; ports 3000 and 5173 free.
+2. Backend off: no uvicorn; port 8000 free.
+3. No other users of the test database: 0 client sessions before the
+   run. During the run the count was a constant 3, which matches the
+   harness's own connections (ingestion engine, general test engine,
+   lock holder). Application names were not recorded per sample, so
+   this match is inferred, not proven.
+4. Only PostgreSQL and the test environment: **not strictly met.** By
+   the owner's choice the run went ahead while the development database
+   container `constellation-monitor-db` and three IDE extension
+   processes ran idle. The development container was at 0 % CPU except
+   for short peaks of 5.3–7.6 % in 3 of 30 samples.
+5. No heavy work in WSL: CPU 88.9–99.0 % idle, load average 0.3–0.6.
+
+| Case | Valid / failed / invalid | min | median | p95 | p99 | max |
+| --- | --- | --- | --- | --- | --- | --- |
+| (a) `COMMIT`, no trigger | 100 / 0 / 0 | 0.889 | 1.068 | 1.740 | 2.188 | 2.292 |
+| (a) `COMMIT`, fast deferred trigger | 100 / 0 / 0 | 0.952 | 1.037 | 1.290 | 1.615 | 1.698 |
+| (b) `57014` overshoot, statement | 100 / 0 / 0 | 1.532 | 1.748 | 2.067 | 2.358 | 2.435 |
+| (b) `57014` overshoot, lock wait | 100 / 0 / 0 | −1.517 | −0.458 | 0.531 | 0.587 | 0.616 |
+| (b) `57014` overshoot, `COMMIT` with slow deferred trigger (all outcomes `57014`) | 100 / 0 / 0 | 1.002 | 1.337 | 2.042 | 2.120 | 2.633 |
+| (c) `25P03` overshoot | 100 / 0 / 0 | 0.703 | 6.160 | 12.957 | 13.157 | 13.384 |
+| (d) listener overhead per statement | 100 / 0 / 0 | 0.326 | 0.384 | 0.434 | 0.461 | 0.473 |
+| (d) statement, ingestion engine | 100 / 0 / 0 | 0.724 | 0.768 | 0.818 | 0.862 | 0.882 |
+| (d) statement, general engine | 100 / 0 / 0 | 0.360 | 0.384 | 0.421 | 0.459 | 0.489 |
+
+*Anomalies.* No lock-wait value lies outside ±3 ms: all 100 lie between
+−1.517 and +0.616 ms. All 9 series have 100 of 100 valid samples.
+
+**(4) Differences between runs 1 and 2 [FACT].**
+- **Lock wait.** Range −95.403 … +38.151 ms in run 1 against
+  −1.517 … +0.616 ms in run 2. The median is almost equal (−0.425
+  against −0.458). The p99 fell from 25.691 to 0.587 ms.
+- **The other cases.** The median and the p99 differ by at most
+  0.42 ms between the runs (the largest is the median of `25P03`:
+  6.580 against 6.160).
+- **The largest single difference elsewhere** is the maximum of (a)
+  without a trigger: 3.112 against 2.292 ms.
+- **The conditions differ**: run 2 was checked and sampled, run 1 was
+  not, see (2) and (3).
+
+**(5) Interpretation [INFERENCE].**
+- **The lock-wait formula assumes the remainder.** It assumes the
+  remainder is exactly `W_stmt` − 0.5 s. A client-side delay between the
+  `pg_sleep(0.5)` and the lock statement therefore appears as a
+  negative value, although the server behaved correctly.
+- **The `COMMIT` case does not have this weakness**, because it uses
+  the server time already elapsed.
+- **Run 1's outliers point to the environment.** The consecutive block
+  in run 1, its absence in run 2 under checked conditions, and the
+  matching medians are consistent with a short disturbance of the
+  environment during run 1, not with a property of the lock timeout or
+  of the budget. **The cause was not established (OPEN).**
+- **The resolution of the `25P03` overshoot** is limited by the 10 ms
+  polling. The true overshoot is probably smaller.
+- **All measured values are milliseconds**, far below the ceiling of
+  26 s.
+
+**(6) Earlier preliminary measurements [FACT, kept as history; not
+acceptance evidence].** These used the unchanged test with its own
+repetition counts.
+Times are when the results were written, 2026-12-23.
+- **P1** (16:50 UTC) and **P2** (17:25 UTC) were taken during the
+  WP6b.2 implementation, before the clock stabilisation of (1) and
+  before the WB-4 tolerance. The tolerance plays no part in BG-9. The
+  exact code state at those moments is not recorded beyond this.
+- **C** (21:27 UTC) was a control run of the unchanged test after the
+  clock stabilisation.
+- The read-only acceptance audit judged these measurements
+  insufficient as acceptance evidence: too few repetitions, kept only
+  outside the repository, P1 and P2 taken before the clock
+  stabilisation. That judgement led to runs 1 and 2.
+
+Maxima in ms; n in brackets.
+
+| Case | P1 | P2 | C |
+| --- | --- | --- | --- |
+| (a) `COMMIT`, no trigger | 1.82 (40) | 1.47 (40) | 1.39 (40) |
+| (a) `COMMIT`, fast deferred trigger | 2.09 (40) | 2.18 (40) | 1.93 (40) |
+| (b) statement | 1.89 (4) | 2.15 (4) | 1.70 (4) |
+| (b) lock wait | 0.49 (3) | 0.58 (3) | −0.53 (3) |
+| (b) `COMMIT`, slow deferred trigger | 2.57 (3) | 1.48 (3) | 1.70 (3) |
+| (c) `25P03` | 7.37 (3) | 6.09 (3) | 10.72 (3) |
+| (d) listener overhead (one value) | 0.436 | 0.43 | 0.447 |
+
+**(7) Owner decisions A–D (Approved — project owner decision,
+2026-12-23).** No decision numbers, following 17.31 of the design
+document; numbering is left to the owner.
+
+* **A. Run 1 is kept.** Run 1 stays part of the measurement history.
+  Its lock-wait outliers are not removed afterwards.
+* **B. Run 2 is the controlled re-measurement.** It was made under the
+  stricter conditions of (3) and shows no lock-wait outliers.
+* **C. The runs are interpreted together.** Run 2 gives a much more
+  stable picture of the measured values. The agreement of its other
+  cases with run 1 supports the reproducibility of those cases.
+  No further conclusion is drawn. In particular, one clean run does not
+  prove that the system is free of lock contention or of environment
+  disturbances under all conditions.
+* **D. The measurement conditions are recorded reproducibly.** A
+  comparable BG-9 run uses the method of 6.11.9.2 point 7 unchanged,
+  with:
+  - at least 100 repetitions per case and the individual values
+    recorded;
+  - samples classified valid, failed or invalid, with no retries and no
+    removal;
+  - conditions 1–5 of (3), checked and sampled during the run, with any
+    deviation recorded (as for condition 4 of run 2);
+  - the clock of the test environment checked before and after the run.
+
+  The definitions of the cases are not changed by this decision.
+
+**(8) Limitations and open points [OPEN].**
+- **The test database is not production-like.** It runs on tmpfs, so
+  WAL flush and fsync cost almost nothing and the `COMMIT` round trips
+  underestimate production. There is no network, no replication, and
+  the budgets are small. The measurement with production values before
+  the operational release (6.11.9.2 point 7, 6.12.10) is still
+  required.
+- **The cause of run 1's lock-wait outliers** is not established.
+- **The resolution of `25P03`** is about 10 ms.
+- **The harness and the raw values are not in the repository.** They
+  are kept in a temporary location only, so the tables above are the
+  durable record. Whether the repetition count or the harness should
+  become part of the repository test is for the owner to decide; not
+  decided. *(2026-12-24: decided by the owner and processed in (9).
+  The raw values of runs 1 and 2 were lost before the takeover, so the
+  tables above remain the only record of them.)*
+- **The value of `ε_max`** (WB-2) is open and belongs to WP6b.5.
+
+**(9) Durable record and the opt-in measurement [owner decision,
+2026-12-24, no decision number; FACT for the archive].**
+
+*Archive.* The measurement files of 2026-12-23 are in
+[`docs/measurements/bg9/`](measurements/bg9/README.md). Its
+`MANIFEST.json` records, per measurement:
+- the provenance and the sha256 values recorded on 2026-12-23;
+- the git HEAD `e3de075` and the checksums of the eight relevant code
+  and test files;
+- the settings, N and the number of observations;
+- the conditions, the clock checks and the times;
+- the summary statistics.
+
+Metadata that is not available is marked `UNAVAILABLE`.
+
+The originals were kept in a temporary scratchpad. A WSL restart on
+2026-12-24 cleared it before the takeover.
+- **Archived, byte-identical** (sha256 equal to the value recorded on
+  2026-12-23, checked before and after copying): the harness of runs
+  1 and 2, P2 and C. The three files were found unchanged in the
+  session transcripts of 2026-12-23.
+- **Lost, not reconstructed:** the raw files of run 1 and run 2 (900
+  values each), the file of P1, and the environment samples and the
+  clock-check file of run 2. Their sha256 values stay in the manifest.
+  - The summaries in (2) and (3) remain the record of runs 1 and 2.
+    They were printed from the original raw files at the time and match
+    the manifest.
+  - The clock checks of runs 1 and 2 are in the manifest from tool
+    output recorded at the time.
+  - Of P1 only the BG-9 section remains, re-serialised.
+
+*Shared method.* The helpers and the measurement steps (a)–(d) are in
+`backend/tests/transaction_budget_support.py`. Both use them:
+- the regular test `test_bg9_measure_epsilon`, with unchanged
+  repetition counts 40 / 4 / 3 / 3 / 1 and unchanged assertions;
+- the opt-in measurement `backend/tests/test_wp6b2_bg9_measurement.py`.
+
+No test imports private names of another test module any more.
+
+*Opt-in measurement.* It is skipped unless `CM_BG9_REPETITIONS` (N) is
+set, and it needs `CM_BG9_OUTPUT` (the JSON result file) and the
+isolated PostgreSQL 16 test database (`TEST_DATABASE_URL`). With
+N = 100 it takes about 12 minutes. It records every value with its
+classification (valid, failed or invalid), the summary, and the
+metadata of the archive format (git HEAD, working-tree changes, file
+checksums, database target, versions and budgets).
+
+The procedure of decision D is in
+[`docs/measurements/bg9/README.md`](measurements/bg9/README.md): the
+conditions 1–5, the clock checks before and after, the environment
+samples, and where results and hashes are recorded. That README also
+lists the differences from the archived harness. The SQL, the budgets,
+the order, the formulas and the classification are unchanged.
+
+No new BG-9 measurement was made for this step. No value in (1)–(8)
+was changed. `ε_max` stays open.
+
 ### 6.12 Terminal transition guard, finish outcomes, transaction hygiene and failure reporting (WP6a) [Approved, D33, decisions 131–139; Decided, D34, decisions 141–146; implementation details Proposal where marked]
 
 Recorded 2026-12-23: D33 after the read-only WP6 design audit and the
@@ -4061,7 +5543,9 @@ policy). Decision numbers refer to design document 17.28 (D33) and
 17.29 (D34). *Implementation status:* implemented in WP6a and tested
 (module `requests/run_termination.py`, LL2 client and importer); formal
 final acceptance pending; not operational before WP6b (decision 139);
-see the WP6a status update in the introduction. (Recorded first as
+see the WP6a status update in the introduction. *(2026-12-23: WP6a
+formally accepted by the owner; "final acceptance pending" kept as
+history; still not operational, decision 139.)* (Recorded first as
 "Nothing here is implemented; WP6a is not started", kept as history.)
 
 #### 6.12.1 Two invariants [Approved, D33, decision 131; invariant A formulated precisely by D34, decision 143]
@@ -7878,18 +9362,18 @@ the decision does not replace it.
 | O-27 | Heartbeat visibility | **Decided**: committed heartbeats before every attempt, during body reads and waits, at safe boundaries; restructured lookup batch (6.8) | D21, decisions 79, 80 | **PG-H1 … PG-H12** | no |
 | O-28 | Own run already ended | **Decided**: no HTTP, registration finalised, `internal_error` / `import_run_not_running`, run unchanged, exit code 1 (9.6) | D22, decision 81 | PG-R13, PG-H11, LL2-I9 | no |
 | O-29 | `completed` once headers are received | **Decided**; body failure recorded in `response_body_status` plus category; streamed reading is the mechanism (9.4) | D22, decision 82 | PG-R15 (client tests LL2-1, LL2-10, LL2-10c) | column and mechanism with this design |
-| O-30 | Minimum PostgreSQL version | **Decided**: PostgreSQL 13 or later for this feature, start-up check `server_version_num >= 130000`, no compatibility implementation; repository documents only PostgreSQL 16 (development and tests) and declares no project-wide minimum (6.10) | D24, decision 90 | PG-H8, PG-H14 | no |
+| O-30 | Minimum PostgreSQL version | **Decided**: PostgreSQL 13 or later for this feature, start-up check `server_version_num >= 130000`, no compatibility implementation; repository documents only PostgreSQL 16 (development and tests) and declares no project-wide minimum (6.10) **Replaced 2026-12-23 by the PostgreSQL 16 policy** (Approved — project owner decision): PostgreSQL 16 is the only supported version of the first release; all WP6b acceptance tests on PostgreSQL 16; start-up check threshold unchanged, raising it is an open owner point (6.10). | D24, decision 90 | PG-H8, PG-H14 | no |
 | O-31 | Start-up check of the heartbeat margin | **Decided**: refuse unless threshold ≥ 2 · B, B from the configured timeouts and constants (193 s with the defaults); assumptions logged; runtime gap warning (6.10) | D24, decision 91 | PG-H15, PG-H1 | no |
 | O-32 | A reliable upper bound for the heartbeat gap | **Direction decided**: header deadline + bounded scope-lock wait + bounded database phases with heartbeats at safe boundaries; gap recomputed; start-up accepts only a demonstrable fit (6.11); the parts below are open | D25, decisions 92–94 | PG-G1 … PG-G12, HT-1 … HT-5, U-G1 | via O-32a … O-32h |
-| O-32a | Mechanism of the header deadline | **Decided in part** (D28, decision 102): the deadline includes a watchdog; the technique (socket shutdown via the httpcore `trace` extension; alternative `AsyncClient` with `anyio.fail_after`) stays a proposal to be proven (6.11.1). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104; no decision renumbered) | D25; D28 | HT-1, HT-2, HT-4 | technique only if HT-1/2/4 fail |
+| O-32a | Mechanism of the header deadline | **Decided in part** (D28, decision 102): the deadline includes a watchdog; the technique (socket shutdown via the httpcore `trace` extension; alternative `AsyncClient` with `anyio.fail_after`) stays a proposal to be proven (6.11.1). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104; no decision renumbered) *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-14 (trace + socket shutdown, keep-alive off; HT-4 redefined, HT-6); decision needed.* **Approved — project owner decision** (2026-12-23, WB-14; 6.11.9). | D25; D28 | HT-1, HT-2, HT-4 | technique only if HT-1/2/4 fail |
 | O-32b | Value of the HTTP deadline `D_h` | **Decided**: 190 s including the watchdog (D28, decision 102); configuration name not decided; scope see O-32i | D25; D28 | U-G1 | no |
-| O-32c | Classification of an expired deadline | **Proposal, to confirm** (not decided by D28): `transport_error`, possibly delivered, `network`; LL2 retried as a network error, Space-Track not; no retry rule changed (6.11.1). The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105; no decision renumbered) *Status 2026-12-23:* still to confirm; proposal unchanged, summary `http_deadline_exceeded` (6.11.8 (9)). | decisions 58, 72, 82; D6; D28 | HT-1, HT-5 | **yes** (confirmation), before WP6b |
+| O-32c | Classification of an expired deadline | **Proposal, to confirm** (not decided by D28): `transport_error`, possibly delivered, `network`; LL2 retried as a network error, Space-Track not; no retry rule changed (6.11.1). The owner's label O-32c was used for the read timeout, now coded **O-32k** (decision 105; no decision renumbered) *Status 2026-12-23:* still to confirm; proposal unchanged, summary `http_deadline_exceeded` (6.11.8 (9)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-16 (`http_deadline_exceeded`, possibly delivered, `network`; confirmed run-not-running takes precedence); decision needed.* **Approved — project owner decision** (2026-12-23, WB-16; 6.11.9). | decisions 58, 72, 82; D6; D28 | HT-1, HT-5 | **yes** (confirmation), before WP6b |
 | O-32d | Lock timeout `L` and where it applies | **Decided**: `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`, default 10 s, configurable, per lock acquisition (not a transaction deadline), in register and gate (WP4), recovery and backstop (WP5), unblock (WP7) (D28, decision 97). The importer's transactions get a separate setting (decision 101; O-40) | D25, decision 94; D28 | PG-G1, PG-G2, PG-G12 (WP4); PG-G10 (WP6, after O-40) | no |
 | O-32e | Effect of a lock timeout | **Decided in part** (D28, decision 97): fail closed, no HTTP when registration or gate is not confirmed, no automatic gate retry (the alternative is rejected), dedicated `RequestRegisterLockTimeout`; the run outcome when the importer handles it is decided in WP6 (proposal: `database_error`, `account_scope_lock_timeout`, 6.11.2) | D25, decision 94; D28 | PG-G1, PG-G3, PG-G4 | the run outcome, with WP6 |
 | O-32f | Time bound of database phases | **(a) Decided**: transaction budget with initial operational value `W` = 150 s (D28, decision 103; within `4W + D_h + r ≤ T/2`, 6.11.4); not empirically proven; WP6 may propose a change, never silently; mechanism and PG-G9 in WP6 (decision 107); technique O-41. **(b) Open**: definitive value after the measurements | D25; D28 | PG-G9, PG-G11 (WP6) | (b) **yes**; O-41 |
 | O-32g | SATCAT storage batch size | **To decide**: no approved or proposed value (the earlier "100 rows" is withdrawn); same question as O-19; options in 10.7; measurement plan (proposal, not run) in 10.8; pre-investigations in 10.8.12; ordered as B1 in 13.1 (one question with O-19); stays open until the results of 10.8.10 exist and the owner has assessed them | D25 | PG-G5, PG-G6 (independent of the value); measurements of 10.8 | **yes** |
 | O-32h | Python work that cannot be interrupted (JSON decoding, per-row validation) | **Decided**: heartbeat gaps are accepted as a monitored operational risk; a missing heartbeat is stale; the watchdog bounds the HTTP call at 190 s; a crash or long database blockage can leave an unresolved `sending` row, recovered by the WP5 backstop; no guarantee that gaps cannot occur (D28, decision 106; 6.11.4, 6.11.5) | D25, decision 93; D28 | U-G1, PG-G11 | no |
-| O-32i | Scope of the 190 s watchdog | **Open** (new, D28): decisions 102 and 106 speak of the total runtime of the HTTP call; 6.11.1 and HT-3 bound the time until the response headers and leave the body to the read timeout and progress heartbeats *Proposal 2026-12-23 (not approved):* for LL2 the watchdog covers the whole call until the body is read; Space-Track outside WP6 (6.11.8 (8)). | D28; 6.11.1 | HT-1, HT-3 | **yes**, before WP6b |
+| O-32i | Scope of the 190 s watchdog | **Open** (new, D28): decisions 102 and 106 speak of the total runtime of the HTTP call; 6.11.1 and HT-3 bound the time until the response headers and leave the body to the read timeout and progress heartbeats *Proposal 2026-12-23 (not approved):* for LL2 the watchdog covers the whole call until the body is read; Space-Track outside WP6 (6.11.8 (8)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-13 (whole LL2 call; HT-3 redefined) and WB-15 (DNS, Option A recommended, HT-7); decision needed.* **Approved — project owner decision** (2026-12-23, WB-13, WB-15; 6.11.9). | D28; 6.11.1 | HT-1, HT-3 | **yes**, before WP6b |
 | O-32j | Connect timeout | **Decided**: 10 s, bounds only the establishment of the connection (D28, decision 104; recorded by the owner under the label O-32a; code introduced 2026-12-22) | D28 | LL2-1, U-G1 | no |
 | O-32k | Read timeout | **Decided**: 30 s; the total HTTP deadline of 190 s including the watchdog stays leading (D28, decision 105; recorded by the owner under the label O-32c; code introduced 2026-12-22). Applicability to LL2 and Space-Track, and to pool and write: O-39 | D28 | LL2-1, U-G1 | applicability only (O-39) |
 | O-33 | Throttle request when the own run has ended | **Decided**: always `LL2ImportRunNotRunningError`, never D14 (9.5) | D24, decision 87 | — (LL2-15, LL2-15b) | no |
@@ -7898,17 +9382,17 @@ the decision does not replace it.
 | O-36 | Mutual order of the hard refusals in gate check 4 and the hook contract | **Decided** (D29, decision 112): `extra_refusal` → `schedule_allows` → `class_slot` → account-wide windows; first applicable refusal decides; structured hook result (`outcome`, `reason`, `error_category`); hooks run by the register, read-only; `decide()` pure; categories `authentication`, `rate_limit`, `configuration` (5.1.1, 5.3) | D28, decision 111; D29 | D-1 … D-12, RG-13 | no |
 | O-37 | Zero-row gate update and zero-row finalisation | **Decided** (D29, decision 113): variant A — re-read in the same transaction; a proven recovery (`not_sent`/`unknown` with `interrupted`) is an expected interruption; any impossible state is `RequestRegisterInvariantError` (subclass of `RequestRegisterUnavailable`); an uncertain commit stays `RequestRegisterUnavailable`; a finish overtaken by recovery logs a warning and returns normally, no second attempt (5.2.1, rule 7) | D28, decisions 100, 110; D29 | RG-8 … RG-11 | no (run category of the invariant error decided by D30, decision 117: `internal_error`) |
 | O-38 | Exception classes for parameter, allowlist and sensitive-value failures | **Decided** (D29, decision 114): `RequestParameterError` with `RequestParameterNotAllowed`, `RequestParameterInvalid`, `SensitiveRequestParameter`, not subclasses of `ServiceValidationError`; run `internal_error`, never a record failure; only safe paths in messages and logs; `RequestRegisterConfigurationError` (`configuration`) for a missing policy or unknown scope (5.1.2, 5.5). Base class `Exception`, not `ValueError` (D30, decision 118); the configuration error outside the `RequestRegisterUnavailable` hierarchy, distinct from a hook's `configuration` refusal (D30, decision 119); redaction failure → fixed `error_summary_redaction_failed` (D30, decision 120) | D28, decision 110; D29; D30 | RG-7, RG-12, RG-14, RG-15; IC-3, IC-4 (WP6) | no |
-| O-39 | Applicability of the read timeout of 30 s | **Open** (new, D28): whether decision 105 changes the existing LL2 default (`read_timeout_seconds = 60.0`), applies to the Space-Track client, and also changes the pool and write timeouts that today equal the read timeout *Proposal 2026-12-23 (not approved):* LL2 read timeout 30 s, write and pool follow it; Space-Track outside WP6 (6.11.8 (7)). | D28, decision 105 | LL2-1, U-G1 (WP6) | **yes**, before WP6b |
-| O-40 | Importer lock timeout: setting name and value | **Open** (new, D28): a separate, independently configurable setting (decision 101); not derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`; no default assumed *Proposal 2026-12-23 (not approved):* `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` = 30 s, `L < L_imp ≤ W_stmt`, including run creation (Q9); the completion guard uses `L` instead (D33, decision 134) (6.11.8 (6)). | D28, decision 101 | PG-G10 (WP6) | **yes**, before WP6b |
+| O-39 | Applicability of the read timeout of 30 s | **Open** (new, D28): whether decision 105 changes the existing LL2 default (`read_timeout_seconds = 60.0`), applies to the Space-Track client, and also changes the pool and write timeouts that today equal the read timeout *Proposal 2026-12-23 (not approved):* LL2 read timeout 30 s, write and pool follow it; Space-Track outside WP6 (6.11.8 (7)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-7 (LL2 30/30/30/10) and WB-8 (database connect, pool and TCP settings); decision needed.* **Approved — project owner decision** (2026-12-23, WB-7, WB-8; 6.11.9). | D28, decision 105 | LL2-1, U-G1 (WP6) | **yes**, before WP6b |
+| O-40 | Importer lock timeout: setting name and value | **Open** (new, D28): a separate, independently configurable setting (decision 101); not derived from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS`; no default assumed *Proposal 2026-12-23 (not approved):* `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` = 30 s, `L < L_imp ≤ W_stmt`, including run creation (Q9); the completion guard uses `L` instead (D33, decision 134) (6.11.8 (6)). *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-5 (30 s as session option of the ingestion engine; `after_begin` as alternative) and WB-6 (`55P03` during run creation, PG-G10r); decision needed.* **Approved — project owner decision** (2026-12-23, WB-5, WB-6; 6.11.9). *2026-12-24: the uncertain `COMMIT` of the run creation is approved as design behaviour, a recorded deviation from WB-6 "others unchanged" (6.11.9.4).* | D28, decision 101 | PG-G10 (WP6) | **yes**, before WP6b |
 | O-42 | WP8 and the generic parts of WP6 | **Open** (new, 2026-12-22): budget mechanism, deadline/watchdog, start-up checks and `commit_heartbeat` call sites are placed in WP6; with that placement WP8 depends on WP6 (section 1). Whether these generic parts move to a separate work package is not decided; no split is made in this document | D28, decision 108 | — | before WP8 |
 | O-45 | Final LL2 parameter allowlist mapping (9.3: request types, call sites, stored keys per type, value rules) | **Open** (new, 2026-12-22; WP6): the mapping of 9.3 is marked [Proposal] and is **not** a definitively approved decision; decision 57 is not changed by this entry. WP4 implements the proposed mapping provisionally in `LL2RequestPolicy`, unused by the importer. WP6 must review and record the mapping explicitly before the LL2 importer integration relies on it *Proposal 2026-12-23 (not approved):* required and optional keys per type, `limit` ≤ 100, `offset` ≤ 20,000, canonical lowercase UUIDs, non-canonical ids refused before `plan`, one parameter builder (9.3.1). **Decided** (D34, decisions 147–150, 2026-12-23): closed allowlist of the seven types with required, optional and forbidden keys; one central builder; the `LaunchCore` UUID normalisation kept (the refusal proposal withdrawn); `limit` ≤ 100, `offset` 0–20,000 with the paging start-up check; a deviating next-page `limit` fail-closed, the LL2 `limit` contract an external verification requirement (9.3.1). | 9.3; WP4 implementation report 2026-12-22 | — (WP6 specifies the tests) | no (decided; implementation WP6a) |
 | O-44 | Retry validation in `plan`: error class and protection of R6 against concurrent retries | **Decided** (D31, decisions 121, 121a, 121b): R1–R6 before the insert, `RequestParameterInvalid`, no new class; L-prev `FOR NO KEY UPDATE` after the unlocked first read, R6 check after the lock, one transaction; 23505 on `uq_external_api_requests_retry_of` → `RequestRegisterInvariantError`; other database errors fail closed; no new constraint, no migration (5.4.1) | D31 | **RT-1 … RT-12, PG-L16 … PG-L19** | no; implemented with the owner's explicit permission and tested (2026-12-22, not committed; formal acceptance of WP4 pending) |
 | D32 | WP5 recovery specification (no O-point) | **Decided** (D32, decisions 122–129, 2026-12-22): recovery flow with one shared stale query builder; errors and exit codes 0/4/1 (`4` checked as free); lock timeout per scope, also for the backstop; reporting without request ids; fixed summaries; backstop only in `ingestion fail-stale`; missing link = integrity finding `missing_account_scope_link`, exit code 1; `interrupted` reserved for recovery and the backstop (7.1–7.3, 5.1.2, 5.2.1) | D32; design doc 17.27 | **PG-K2 … PG-K4, PG-K8, PG-K9, PG-L10 … PG-L12, PG-L20, PG-L21a … c, PG-G1b, PG-G4b, PG-G13, PG-C1 … PG-C5**; CLI-4 … CLI-7 (CLI-6a, CLI-6b), FS-1, RG-16; PG-C6 optional | no; WP5 implementation needs separate, explicit permission (not started) *Status D33 (2026-12-23):* WP5 implemented, tested and formally accepted (decision 130). |
 | D33 | WP5 acceptance and WP6 design decisions (no O-point) | **Decided** (D33, decisions 130–140, 2026-12-23): WP5 implemented, tested and accepted (precondition of decision 108 met); completion guard with invariant A on the database level and B in-process (seal), `plan` unchanged; scope → run lock order of the guard as an explicit exception for importer transactions; open requests → `failed`/`internal_error`/`open_requests_at_completion: planned=N sending=M`; `L` for the guard (decision 97 extended, exception to 101); completion lock timeout: rollback, no retry, no run-only failure transaction, run stays `running`, exit 1, `fail-stale` later; N3 with decision 113 unchanged; N4; transaction hygiene before every HTTP attempt; WP6a not operational before WP6b with a fail-closed start-up refusal; `transaction_timeout` outside WP6 (6.12, 6.11.2, 6.2, 6.3) | D33; design doc 17.28 | CG-1 … CG-9, HY-1, HY-2, N3-1, N4-1, SU-1 (6.12.12; 6.12.11 before D34) | no; WP6a implemented and tested (formal final acceptance pending); WP6b not started and needs separate, explicit permission |
 | O-46 | Run-only failure path versus a foreign gate | **Open** (new, 2026-12-23, D33): the existing failure path (6.11.3 L7) fails a run with L-run only; by the reasoning of decision 135 a gate of another actor that has read `running` under L-scope could still commit `sending` afterwards. For the importer's own requests invariant B excludes it. Whether the failure path should also take L-scope first, or the window is accepted, is not decided (6.12.6) **Decided** (D34, decision 141, 2026-12-23): the failure of a `running` run goes through the terminal transition guard (scope → run, `L`, no run-only fallback); architecture test; limited `pending → failed` exception (6.12.3, 6.12.5, 6.12.6). | D33, decisions 131, 135 | — | no (decided; implementation WP6a) |
-| D34 | Remaining WP6a decisions (O-45, O-46, N3) | **Decided by the owner and formally approved** (D34, decisions 141–150, 2026-12-23; the formal approval was pending when recorded): terminal transition guard for completion and failure including L7, architecture test, limited `pending → failed` exception (141); failure-transition lock timeout `L`, `55P03` without run-only fallback, original error primary (142); precise invariant A (143); `FinishOutcome` (144); `HookResult` refuses `interrupted` (145); controls A and B, `transport_error`/`possibly_delivered = false` after a failed control B, heartbeat before every attempt (146); LL2 request policy and builder (147), UUID normalisation kept (148), `limit`/`offset` bounds and paging start-up check (149), next-page `limit` fail-closed with an external verification requirement (150) (6.12, 9.3.1) | D34; design doc 17.29 | CG-*, TT-1 … TT-9, N3-1 … N3-6, HK-1, HY-1 … HY-8, N4-1, SU-1, AL-1 … AL-13 (6.12.12) | no; WP6a implemented and tested under separate permission (WP6a status update in the introduction); formal final acceptance pending; not operational before WP6b (decision 139) |
+| D34 | Remaining WP6a decisions (O-45, O-46, N3) | **Decided by the owner and formally approved** (D34, decisions 141–150, 2026-12-23; the formal approval was pending when recorded): terminal transition guard for completion and failure including L7, architecture test, limited `pending → failed` exception (141); failure-transition lock timeout `L`, `55P03` without run-only fallback, original error primary (142); precise invariant A (143); `FinishOutcome` (144); `HookResult` refuses `interrupted` (145); controls A and B, `transport_error`/`possibly_delivered = false` after a failed control B, heartbeat before every attempt (146); LL2 request policy and builder (147), UUID normalisation kept (148), `limit`/`offset` bounds and paging start-up check (149), next-page `limit` fail-closed with an external verification requirement (150) (6.12, 9.3.1) | D34; design doc 17.29 | CG-*, TT-1 … TT-9, N3-1 … N3-6, HK-1, HY-1 … HY-8, N4-1, SU-1, AL-1 … AL-13 (6.12.12) | no; WP6a implemented and tested under separate permission (WP6a status update in the introduction); formal final acceptance pending; not operational before WP6b (decision 139). *2026-12-23: WP6a formally accepted by the owner; still not operational (decision 139); WP6b design consolidated in 6.11.9, not approved.* |
 | O-43 | Run category of `RequestRegisterInvariantError` | **Decided** (D30, decision 117): `internal_error`, summary `register_invariant_violation`; the class stays a subclass of `RequestRegisterUnavailable` (fail-closed safe stop); WP6 classifies it before the general `RequestRegisterUnavailable` mapping; run classification and register safety are separate aspects (5.1.2, 9.6) | D29, decision 113; D30 | RG-9 (WP4, hierarchy); IC-1 (WP6, run category) | no (mapping code in WP6) |
-| O-41 | Technique of the transaction budget | **Open** (new, D28): `W` is decided (decision 103); whether the mechanism is option 1 of 6.11.3 (client-side `before_cursor_execute` hook setting `statement_timeout` to the remaining budget) is not separately decided *Conditional proposal 2026-12-23 (not approved):* S2b + S2c on a separate lazy ingestion engine, `W_stmt` = 140 s, `I_idle` = 10 s within `W` = 150 s; ε not bounded; conditions BG-6, BG-7, I-1, BG-9 (6.11.8 (1)–(4)). Precondition approved: decision 138. | D28, decisions 103, 107 | PG-G9 (WP6) | **yes**, before WP6b |
+| O-41 | Technique of the transaction budget | **Open** (new, D28): `W` is decided (decision 103); whether the mechanism is option 1 of 6.11.3 (client-side `before_cursor_execute` hook setting `statement_timeout` to the remaining budget) is not separately decided *Conditional proposal 2026-12-23 (not approved):* S2b + S2c on a separate lazy ingestion engine, `W_stmt` = 140 s, `I_idle` = 10 s within `W` = 150 s; ε not bounded; conditions BG-6, BG-7, I-1, BG-9 (6.11.8 (1)–(4)). Precondition approved: decision 138. *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-1 (S2b + S2c, session backstops), WB-2 (`ε` method and `ε_max`), WB-3 (INERROR and savepoint rule, BG-13, BG-14), WB-4; decision needed.* **Approved — project owner decision** (2026-12-23, WB-1 … WB-4; 6.11.9). *2026-12-23: implemented and tested in WP6b.2 (formal acceptance pending); BG-9 measured, record and owner decisions A–D in 6.11.9.17; the value of `ε_max` (WB-2) stays open for WP6b.5.* | D28, decisions 103, 107 | PG-G9 (WP6) | **yes**, before WP6b |
 
 **PostgreSQL proofs that must pass before the register and the LL2
 integration are accepted** (none of them has been run): PG-L1 with
@@ -8296,3 +9780,12 @@ SQLAlchemy and Alembic are present).
 | 2026-12-23 | Decision group **D34** (decisions 141–150, design document 17.29) after the final read-only WP6 audit (documentation only; HEAD `b6f4bb7` with the uncommitted D33 documentation round in the working tree, kept; no code, test, configuration, migration, database, container, API or Git action; WP6a and WP6b not started). Status line and status update D34. Section 1 WP6 row, 1.1 test assignment, 5.4.1, 6.1–6.3: the completion guard generalised to the terminal transition guard for completion and failure. 6.11.2: holders, extension of decision 97 by decision 142, failure-transition row of the lock-timeout table, the exception to decision 101 now covering the failure transition (the D33 wording that put L7 under O-40 kept as history). 6.11.3 L7. 6.11.8 (6): the failure path removed from the proposed O-40 scope; the WP6b conditions otherwise unchanged. 6.12 rewritten: precise invariant A, terminal transition guard with completion and failure flows and the limited `pending → failed` exception, failure-transition timeout, O-46 closed, `FinishOutcome`, N4 update, controls A and B with `transport_error`/`possibly_delivered = false`, heartbeat before every attempt, the `HookResult` refusal of `interrupted`, test matrix. 9.2, 9.3; 9.3.1 rewritten as the decided LL2 request policy (the uppercase-refusal proposal withdrawn; the next-page `limit` an external verification requirement). 13: O-45 and O-46 decided, new row D34. 14, 15. D29–D33 unchanged except the named extensions and refinements. |
 | 2026-12-23 | **WP6a implementation** (WP6a.1 request policy and register; WP6a.2 terminal transition guard, transaction controls and importer; WP6a.3 validation, accepted by the owner) under the owner's separate, explicit permission after the formal approval of D34 (HEAD `b6f4bb7`, uncommitted working tree; no migration, no API or frontend change, no WP6b work). WP6a.3 results on the isolated PostgreSQL 16 test database: 3056 passed, 0 failed, 0 errors, 0 skipped; without a database 1916 passed and 1140 PostgreSQL tests skipped by convention; 690 repeated concurrency executions passed (500 + 190), no deadlock. See the WP6a status update in the introduction |
 | 2026-12-23 | **WP6a completion round** after the final read-only code audit (result: go with points of attention; no blocker, no high finding), findings F-01 to F-08: status of this document and of the design document corrected (F-01); tests of the `not_executed` and `uncertain` outcomes of the failure transition with `format_report` assertions (F-02); the lock-timeout test now proves exactly one attempt (F-03); `interrupted` re-checked when the gate processes a hook result and before it writes a refusal, `RequestPolicyInvariantError` (`internal_error`, rollback, register usable) (F-04, decisions 129 and 145 unchanged); best-effort report counts that never mask the original error (F-05, N4 unchanged); `commit_heartbeat` docstring and `LOOKUP_BATCH_SIZE` derived from `LL2_MAX_IDS` (F-08). Results: full backend suite on the isolated PostgreSQL 16 test database 3067 passed, 0 failed, 0 errors, 0 skipped; without a database 1918 passed and 1149 PostgreSQL tests skipped by convention; concurrency suites repeated five times, 465 executions passed, no deadlock. No decision changed; formal final acceptance of WP6a pending; WP6a not operational (decision 139); WP6b not started |
+| 2026-12-23 | **WP6b decision round and design consolidation** after the read-only WP6b feasibility audit (result: go with points of attention); documentation only (HEAD `b6f4bb7`, WP6a accepted but uncommitted in the working tree and kept; no code, test, configuration, migration, database, container, API or Git action; WP6b not started). Status line and a status update in the introduction (WP6a formally accepted; earlier lines kept as history). New **6.11.9**: code basis (FACT), O-41 budget mechanics with clock, `COMMIT` coverage, `ε` measurement and owner-approved `ε_max`, no exact `W` claim; listener rule for `INERROR`, savepoints, commit listener and executemany; XID table; O-40 `L_imp` as session option (alternative `after_begin`) and `55P03` before `_execute`; O-39 timeouts per layer with database TCP settings; separate lazy ingestion engine with marker; SQLSTATE matrix keeping existing categories (the `internal_error` mapping of 6.11.8 (4) withdrawn as a proposal) and three commit phases; `RequestRegisterBudgetExceeded`; whole-call watchdog with keep-alive off and precedence rule; DNS options A/B; bounded-call timeline and runtime margin rule; start-up checks replacing `WP6B_START_CONDITIONS`; consolidated test matrix (new EN-1, BG-13, BG-14, BG-15, PG-G10r, HT-6, HT-7, SU-2; BG-11, HT-3, HT-4 redefined conditionally); phasing WP6b.1–WP6b.5; external points; decision table WB-1 … WB-19. 1.1: WP6b test row. 13: O-32a, O-32c, O-32i, O-39, O-40, O-41 and D34 rows annotated. No decision changed; nothing approved |
+| 2026-12-23 | **Formal approval of WB-1 … WB-19** by the project owner (documentation only; HEAD `e3de075`, WP6b.1 implemented and accepted but uncommitted in the working tree, kept; no code, test, configuration, migration or API change; WP6b.2–WP6b.5 not started). Status line and a status update in the introduction; 6.11.9 heading and an approval note (baseline for WP6b, deviations only with the owner's explicit permission, conditional elements of WB-2, WB-3 and WB-15 unchanged, redefinitions of BG-11, HT-3 and HT-4 in force, WB-19 carried out); 6.11.9.10 heading; 6.11.9.16 markers per entry; 6.11.9.2.1 executemany fallback still open as written; notes in 6.11.1, 6.11.3 (status after D33), 6.11.4, 6.11.8 and 1.1; O-32a, O-32c, O-32i, O-39, O-40 and O-41 rows of section 13. Content and values of WB-1 … WB-19 unchanged; earlier labels kept as history |
+| 2026-12-23 | **PostgreSQL 16 policy** (project owner decision; documentation only, no code, test, configuration or database change): PostgreSQL 16 is the only officially supported database version of the first release, replacing PostgreSQL 13 (decision 90) as supported minimum and as test requirement. Recorded in 6.10 (O-30, new policy paragraph), the status line and a status update in the introduction; PG13 test requirements replaced by PostgreSQL 16 in 6.11.9.2 (7) BG-9, 6.11.9.3 BG-7, 6.11.9.13 (BG-7 row and the version statement), 6.11.9.14 (6b.2 acceptance and risk, 6b.5); notes in 6.8 (XID sentinel), 6.11.3, 6.11.8 (5), the 6.11.9.3 XID table, WB-1 and the O-30 row of section 13. The availability of `pg_current_xact_id_if_assigned()` from PostgreSQL 13 is kept as a fact, not as a support requirement; the start-up check threshold `130000` is unchanged (open owner point). All tests, criteria and WB-1 … WB-19 otherwise unchanged; earlier wording kept as history |
+| 2026-12-23 | **BG-6 fix: deferred constraints under the remainder** (project owner permission; part of the WP6b.2 implementation, uncommitted). BG-6 failed on PostgreSQL 16 as first implemented: `statement_timeout` does not bound deferred work inside `COMMIT`. 6.11.9.2 point 5 (inference withdrawn, fix recorded), 6.11.9.2.1 commit listener (`SET CONSTRAINTS ALL IMMEDIATE` on the same raw cursor after `set_config`, `dbapi_commit` marked after it, own rollback before `IngestionCommitPreparationError`) and 6.11.9.7 phase (a) (includes the enforcement of deferred constraints; classification). BG-6 requirement (`57014`, nothing committed), WB-1 … WB-19 and all other decisions and acceptance criteria unchanged. Tests of phase (b) by injecting a DBAPI error into `dialect.do_commit` |
+| 2026-12-23 | **WB-3 executemany fallback chosen: refusal** (project owner decision after BG-14 on PostgreSQL 16; part of the WP6b.2 implementation, uncommitted). 6.11.9.2.1 (insertmanyvalues/executemany bullet: decision, reasoning, `IngestionExecutemanyRefused` and its classification, insertmanyvalues fact for psycopg, ingestion engine only) and the note on conditional elements in 6.11.9. `execute` and insertmanyvalues stay allowed; the general engine is unchanged. No other decision or acceptance criterion changed; `ε_max` still open; the start-up threshold `160000` decided for WP6b.5, not yet implemented |
+| 2026-12-23 | **WB-4 attribution tolerance of 50 ms** (project owner decision; part of the WP6b.2 implementation, uncommitted). 6.11.9.2 point 10 and the WB-4 entry of 6.11.9.16: `remainder ≤ elapsed + 50 ms`, one central constant, attribution only, reason (server clock against client clock), bounds of the rule. No budget, timeout or other decision or acceptance criterion changed |
+| 2026-12-23 | **BG-9 measurement record, owner decisions A–D on BG-9 and the WP6b.2 status** (documentation only; no code, test, configuration, database, migration or Git action; HEAD `e3de075`, WP6b.1 and WP6b.2 uncommitted in the working tree, kept). New 6.11.9.17: the common setup, the two BG-9 runs of N = 100 on PostgreSQL 16 recorded separately (run 1 with lock-wait outliers −95.4 … +38.2 ms, kept; run 2, the controlled re-measurement, all lock-wait values −1.5 … +0.6 ms), their conditions and differences, the interpretation, the earlier preliminary measurements P1, P2 and C as history, owner decisions A–D (no decision numbers) and the open points. A new status line (the earlier one kept as history) and a status update on WP6b.2: implementation, the full PostgreSQL 16 regression (3225 passed), the read-only acceptance audit (acceptance under conditions; open: owner confirmation of the WB-6 phase-(b) mapping, the marker version) and formal acceptance pending. Pointer notes in the 6.11.9 approval note, 6.11.9.2 point 7, the test matrix 6.11.9.13, the WB-2 entry, the WP6 row of section 1, the WP6b test rows of 1.1 and the O-41 row of section 13. The method of 6.11.9.2 point 7, `ε_max` (open), every budget and timeout, the WB-4 tolerance, WB-1 … WB-19 and D1–D34 are unchanged |
+| 2026-12-24 | **Processing of the owner's WP6b.2 acceptance decisions** (owner decisions without decision numbers; code, tests and documentation, uncommitted; no migration, no database or configuration change, no new BG-9 measurement, no measured value changed). (1) WB-6: the uncertain run-creation `COMMIT` approved as design behaviour, recorded as a deviation from "others unchanged" with its reason (6.11.9.4, WB-6 entry of 6.11.9.16). The message now names the run id (text only). New tests for `retry` and for the refused follow-up attempts. (2) Marker version 2 approved as an in-process contract (6.11.9.6), with a test that refuses another version. (3) BG-9: shared helpers and steps in `backend/tests/transaction_budget_support.py`; the opt-in measurement `test_wp6b2_bg9_measurement.py` (`CM_BG9_REPETITIONS`, `CM_BG9_OUTPUT`); the archive `docs/measurements/bg9/` (harness, P2 and C byte-identical; the raw files of runs 1 and 2 and the file of P1 lost before the takeover, not reconstructed) (6.11.9.17 (1), (8), (9)). Status update of 2026-12-24 in the introduction and additions to 6.11.9.13. WP6b.2 stays implemented and tested with formal acceptance pending. `ε_max`, every budget and timeout, the WB-4 tolerance, A–D and D1–D34 are unchanged |
+| 2026-12-24 | **Formal acceptance of WP6b.2** (project owner decision without a decision number; documentation only; no code, test, measurement file, manifest, hash, configuration, database, migration or Git action). New status line (the previous one kept as history), a status update on the formal acceptance in the introduction (basis: targeted WB-6, marker and BG-9 tests, the PostgreSQL 16 tests and the full suite of 3232 passed, 0 failed, 0 errors, 1 skipped; six accepted residual risks; what the acceptance does not mean), dated notes in the status updates of 2026-12-23 and 2026-12-24 and in the WP6 row of section 1. `ε_max` stays open (WP6b.5); no operational release; no next work package started; no new BG-9 measurement made mandatory; A–D stay unnumbered |

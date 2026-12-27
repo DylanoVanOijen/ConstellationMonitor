@@ -26,6 +26,16 @@ or the gate; the LL2 importer (WP6a) is their first production caller
 (decision 108, met by the acceptance of WP5, decision 130).
 """
 
+from app.ingestion.requests.errors import (
+    RequestRegisterBudgetExceeded,
+    RequestRegisterLockTimeout,
+    RequestRegisterUnavailable,
+)
 from app.ingestion.requests.register import FinishOutcome
 
-__all__ = ["FinishOutcome"]
+__all__ = [
+    "FinishOutcome",
+    "RequestRegisterBudgetExceeded",
+    "RequestRegisterLockTimeout",
+    "RequestRegisterUnavailable",
+]

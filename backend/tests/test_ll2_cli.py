@@ -15,7 +15,7 @@ from app.ingestion.sources.launch_library_2 import commands
 from app.ingestion.sources.launch_library_2.adapter import register_launch_library_2
 from app.ingestion.sources.launch_library_2.client import LL2Client
 from app.models.ingestion import ExternalDataSource, ImportRun
-from ingestion_support import insert_running_run, pg  # noqa: F401  (fixture)
+from ingestion_support import ingestion_pg, insert_running_run, pg  # noqa: F401  (fixture)
 from ll2_fake import NOW, FakeLL2, make_launch
 
 KEY = "launch_library_2"
@@ -103,14 +103,14 @@ def test_cli_main_import_of_unregistered_source_makes_no_request(pg, capsys) -> 
         assert db.scalar(select(ImportRun)) is None
 
 
-def test_import_and_status_with_stuck_checkpoint(pg, registry) -> None:  # noqa: F811
-    with pg() as db:
+def test_import_and_status_with_stuck_checkpoint(ingestion_pg, registry) -> None:  # noqa: F811
+    with ingestion_pg() as db:
         commands.register_source_command(db, KEY, registry=registry)
     fake = FakeLL2([make_launch(1, T, flights=(31001,))])
-    code, text = run_import(pg, registry, fake, "initial")
+    code, text = run_import(ingestion_pg, registry, fake, "initial")
     assert code == 0 and "completed" in text and "received=2" in text
 
-    with pg() as db:
+    with ingestion_pg() as db:
         code, text = commands.status_command(db, KEY, environ=ENV,
                                              now=NOW + timedelta(hours=2))
     assert code == 0
@@ -123,39 +123,39 @@ def test_import_and_status_with_stuck_checkpoint(pg, registry) -> None:  # noqa:
         now += timedelta(hours=1)
         moved = make_launch(2, now - timedelta(minutes=10), flights=(31001,))
         fake.put(moved)
-        code, text = run_import(pg, registry, fake, "incremental", clock=lambda n=now: n)
+        code, text = run_import(ingestion_pg, registry, fake, "incremental", clock=lambda n=now: n)
         assert code == 0 and "completed_with_warnings" in text
         assert "payload_flight 31001 subject_conflict" in text
 
-    with pg() as db:
+    with ingestion_pg() as db:
         code, text = commands.status_command(db, KEY, environ=ENV, now=now)
     assert code == commands.EXIT_STUCK
     assert "WARNING: checkpoint stuck since" in text
     assert "categories: subject_conflict:1" in text
     assert "- payload_flight 31001 subject_conflict" in text
 
-    with pg() as db:
+    with ingestion_pg() as db:
         code, _ = commands.status_command(
             db, KEY, environ=dict(ENV, LL2_CHECKPOINT_STUCK_THRESHOLD="4"), now=now)
     assert code == 0
 
 
-def test_failed_import_exit_code_and_retry(pg, registry) -> None:  # noqa: F811
-    with pg() as db:
+def test_failed_import_exit_code_and_retry(ingestion_pg, registry) -> None:  # noqa: F811
+    with ingestion_pg() as db:
         commands.register_source_command(db, KEY, registry=registry)
     fake = FakeLL2([make_launch(1, T)])
     fake.server_time = NOW + timedelta(hours=1)
     code, text = commands.import_command(
-        pg, KEY, "initial", environ=ENV, registry=registry,
+        ingestion_pg, KEY, "initial", environ=ENV, registry=registry,
         client_factory=lambda hooks: fake.client(commands._settings(KEY, ENV), hooks),
         clock=lambda: NOW,
     )
     assert code == 1 and "failed" in text and "configuration" in text
-    with pg() as db:
+    with ingestion_pg() as db:
         run_id = db.scalar(select(ImportRun.id))
         code, text = commands.status_command(db, KEY, environ=ENV, now=NOW)
     assert "Failed runs" in text and f"#{run_id}" in text
-    code, text = run_import(pg, registry, fake, "retry", run_id=run_id)
+    code, text = run_import(ingestion_pg, registry, fake, "retry", run_id=run_id)
     assert code == 0 and "attempt 2): completed" in text
 
 

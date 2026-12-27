@@ -30,6 +30,7 @@ import getpass
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 from datetime import date
 from pathlib import Path
 
@@ -198,6 +199,8 @@ def run_ingestion_command(
     args: argparse.Namespace,
     session_factory: SessionFactory,
     environ: Mapping[str, str],
+    *,
+    ingestion_engine_factory: Callable[..., Any] | None = None,
 ) -> tuple[int, str]:
     from app.config import ConfigurationError
     from app.ingestion.sources.launch_library_2 import commands
@@ -212,10 +215,10 @@ def run_ingestion_command(
         refusal = commands.run_start_refusal()
         if refusal is not None:
             return commands.EXIT_ERROR, refusal
-        return commands.import_command(
-            session_factory, args.source, args.action,
-            run_id=args.run_id, environ=environ,
-        )
+        # The four run actions use the separate, lazily created ingestion
+        # engine (WP6b.1; implementation design 6.11.9.6); every other
+        # command keeps ``session_factory`` (the general engine).
+        return _run_on_ingestion_engine(args, environ, ingestion_engine_factory)
     with session_factory() as db:
         if args.command == "ll2-register-source":
             return commands.register_source_command(
@@ -227,12 +230,46 @@ def run_ingestion_command(
         return commands.fail_stale_command(db)
 
 
+def _run_on_ingestion_engine(
+    args: argparse.Namespace,
+    environ: Mapping[str, str],
+    ingestion_engine_factory: Callable[..., Any] | None,
+) -> tuple[int, str]:
+    """One ingestion engine per CLI run: created here (never at import
+    and never for another command), checked fail-closed for its marker,
+    disposed in ``finally`` whatever the outcome. An unexpected exception
+    keeps its present propagation."""
+    from app.config import ConfigurationError, Settings
+    from app.ingestion import engine as ingestion_engine
+    from app.ingestion.sources.launch_library_2 import commands
+
+    factory = (ingestion_engine.default_ingestion_engine_factory
+               if ingestion_engine_factory is None else ingestion_engine_factory)
+    try:
+        settings = Settings.from_env(environ)
+        engine = factory(settings)
+    except ConfigurationError as exc:
+        return commands.EXIT_ERROR, f"Configuration error: {exc}"
+    try:
+        try:
+            importer_sessions = ingestion_engine.ingestion_session_factory(engine)
+        except ConfigurationError as exc:
+            return commands.EXIT_ERROR, f"Configuration error: {exc}"
+        return commands.import_command(
+            importer_sessions, args.source, args.action,
+            run_id=args.run_id, environ=environ,
+        )
+    finally:
+        engine.dispose()
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
     session_factory: SessionFactory | None = None,
     prompt: PasswordPrompt = getpass.getpass,
     environ: Mapping[str, str] | None = None,
+    ingestion_engine_factory: Callable[..., Any] | None = None,
 ) -> int:
     args = build_parser().parse_args(argv)
 
@@ -243,7 +280,8 @@ def main(
 
     if args.command in INGESTION_COMMANDS:
         code, message = run_ingestion_command(
-            args, session_factory, os.environ if environ is None else environ
+            args, session_factory, os.environ if environ is None else environ,
+            ingestion_engine_factory=ingestion_engine_factory,
         )
         print(message, file=sys.stderr if code == 1 else sys.stdout)
         return code

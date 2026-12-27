@@ -69,6 +69,25 @@ class Settings:
     # backstop and unblock transaction. Seconds, strictly positive
     # integer (zero would disable the PostgreSQL lock timeout).
     ingestion_register_lock_timeout_seconds: int = 10
+    # The separate ingestion engine (phase 3.5.3, WP6b.1; implementation
+    # design 6.11.9.5, WB-8): libpq connect timeout, SQLAlchemy pool
+    # checkout timeout and libpq ``tcp_user_timeout`` (Linux only).
+    # Strictly positive integers.
+    ingestion_db_connect_timeout_seconds: int = 10
+    ingestion_db_pool_timeout_seconds: int = 30
+    ingestion_db_tcp_user_timeout_ms: int = 20_000
+    # The transaction budget of the ingestion engine (phase 3.5.3,
+    # WP6b.2; implementation design 6.11.9.2, 6.11.9.4, 6.11.9.5; WB-1,
+    # WB-5): ``W`` (decision 103), ``W_stmt`` (statement and commit
+    # listener), ``I_idle`` (``idle_in_transaction_session_timeout``) and
+    # ``L_imp`` (the importer lock timeout, decision 101). Seconds,
+    # strictly positive integers. Their relations (``W_stmt + I_idle <=
+    # W``, ``L < L_imp <= W_stmt``) are start-up checks of WP6b.5
+    # (6.11.9.12), not of this parser.
+    ingestion_transaction_budget_seconds: int = 150
+    ingestion_statement_budget_seconds: int = 140
+    ingestion_idle_in_transaction_timeout_seconds: int = 10
+    ingestion_importer_lock_timeout_seconds: int = 30
 
     @property
     def is_production(self) -> bool:
@@ -185,6 +204,27 @@ class Settings:
             ),
             ingestion_register_lock_timeout_seconds=_parse_positive_int(
                 environ, "INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS", 10
+            ),
+            ingestion_db_connect_timeout_seconds=_parse_positive_int(
+                environ, "INGESTION_DB_CONNECT_TIMEOUT_SECONDS", 10
+            ),
+            ingestion_db_pool_timeout_seconds=_parse_positive_int(
+                environ, "INGESTION_DB_POOL_TIMEOUT_SECONDS", 30
+            ),
+            ingestion_db_tcp_user_timeout_ms=_parse_positive_int(
+                environ, "INGESTION_DB_TCP_USER_TIMEOUT_MS", 20_000
+            ),
+            ingestion_transaction_budget_seconds=_parse_positive_int(
+                environ, "INGESTION_TRANSACTION_BUDGET_SECONDS", 150
+            ),
+            ingestion_statement_budget_seconds=_parse_positive_int(
+                environ, "INGESTION_STATEMENT_BUDGET_SECONDS", 140
+            ),
+            ingestion_idle_in_transaction_timeout_seconds=_parse_positive_int(
+                environ, "INGESTION_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS", 10
+            ),
+            ingestion_importer_lock_timeout_seconds=_parse_positive_int(
+                environ, "INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS", 30
             ),
         )
 

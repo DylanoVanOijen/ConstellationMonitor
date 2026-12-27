@@ -39,7 +39,7 @@ from app.services.ingestion_service import (
     ExternalRecordService,
     ImportRunService,
 )
-from ingestion_support import db_clock, pg  # noqa: F401  (fixture)
+from ingestion_support import ingestion_pg, db_clock, pg  # noqa: F401  (fixture)
 from ll2_fake import HOST, NOW, FakeLL2, launch_id, make_launch
 
 KEY = "launch_library_2"
@@ -66,15 +66,15 @@ def registry() -> AdapterRegistry:
 
 
 @pytest.fixture
-def source(pg, registry):  # noqa: F811
-    with pg() as db:
+def source(ingestion_pg, registry):  # noqa: F811
+    with ingestion_pg() as db:
         ExternalDataSourceService(db, registry).create_data_source(
             ExternalDataSourceCreate(key=KEY, name="Launch Library 2",
                                      base_url=f"https://{HOST}",
                                      configuration={"scope": {}}),
             account_scope_key=ACCOUNT_SCOPE_KEYS[KEY])
         db.commit()
-    return pg
+    return ingestion_pg
 
 
 def importer(pg, registry, fake: FakeLL2, clock: Clock, **settings) -> LL2Importer:  # noqa: F811
@@ -417,9 +417,9 @@ def test_rate_limit_wait_sends_heartbeats(source, registry) -> None:
     assert report.status == "completed"
 
 
-def test_unregistered_or_inactive_source(pg, registry) -> None:  # noqa: F811
+def test_unregistered_or_inactive_source(ingestion_pg, registry) -> None:  # noqa: F811
     with pytest.raises(LL2ImportError, match="not registered"):
-        importer(pg, registry, FakeLL2(), Clock()).run("initial")
+        importer(ingestion_pg, registry, FakeLL2(), Clock()).run("initial")
 
 
 # --- Reconciliation ------------------------------------------------------------

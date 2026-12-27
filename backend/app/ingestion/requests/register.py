@@ -53,6 +53,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
+from app.ingestion.budget import SQLSTATE_QUERY_CANCELED, is_budget_cancel
 from app.ingestion.redaction import (
     find_sensitive_keys,
     find_sensitive_values,
@@ -70,6 +71,7 @@ from app.ingestion.requests.decision import (
 from app.ingestion.requests.errors import (
     RequestGateRefused,
     RequestParameterInvalid,
+    RequestRegisterBudgetExceeded,
     RequestRegisterConfigurationError,
     RequestRegisterInvariantError,
     RequestRegisterLockTimeout,
@@ -101,6 +103,7 @@ from app.ingestion.requests.vocabulary import (
     SUMMARY_ALREADY_RECOVERED,
     SUMMARY_INVARIANT,
     SUMMARY_LOCK_TIMEOUT,
+    SUMMARY_TRANSACTION_BUDGET_EXCEEDED,
     SUMMARY_UNRELIABLE,
 )
 from app.models.external_api import (
@@ -880,6 +883,12 @@ class RequestRegister:
             self._mark_unreliable()
             if _sqlstate(exc) == _LOCK_NOT_AVAILABLE:
                 raise RequestRegisterLockTimeout(SUMMARY_LOCK_TIMEOUT, request_id) from exc
+            # WP6b.2 (6.11.9.8, WB-12): statement path only, after the
+            # 55P03 check; WB-4 attribution (an operator's cancel stays an
+            # ordinary register failure).
+            if _sqlstate(exc) == SQLSTATE_QUERY_CANCELED and is_budget_cancel(exc):
+                raise RequestRegisterBudgetExceeded(
+                    SUMMARY_TRANSACTION_BUDGET_EXCEEDED, request_id) from exc
             raise RequestRegisterUnavailable(
                 f"{operation} failed ({type(exc).__name__})", request_id
             ) from exc

@@ -31,17 +31,31 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import cast, func, literal, select
 from sqlalchemy.dialects.postgresql import JSONPATH
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
+from app.ingestion.budget import (
+    COMMIT_DBAPI,
+    SQLSTATE_IDLE_IN_TRANSACTION_TIMEOUT,
+    SQLSTATE_LOCK_NOT_AVAILABLE,
+    SQLSTATE_QUERY_CANCELED,
+    SUMMARY_COMMIT_OUTCOME_UNCERTAIN,
+    IngestionCommitPreparationError,
+    commit_phase_of,
+    connection_lost,
+    database_failure_summary,
+    sqlstate_of,
+)
+from app.ingestion.engine import check_ingestion_session_factory
 from app.ingestion.redaction import get_ingestion_logger, redact_sensitive_text
 from app.ingestion.registry import AdapterRegistry, adapter_registry
 from app.ingestion.requests.errors import RequestRegisterConfigurationError
@@ -144,8 +158,38 @@ OUT_OF_SCOPE = "out_of_scope"
 PAYLOAD_FLIGHT_NOT_LISTED = "payload_flight_not_listed"
 
 
+# Importer step marked on a database error of the heartbeat (6.11.9.4:
+# ``55P03`` there is ``import_run_lock_timeout``); the exception type is
+# kept, only an attribute is added.
+_STEP_ATTRIBUTE = "ingestion_step"
+_STEP_HEARTBEAT = "heartbeat"
+
+
+class ImporterCommitUncertain(SQLAlchemyError):
+    """A commit of the importer's own session failed during the DBAPI
+    ``COMMIT`` (commit phase (b), 6.11.9.7, WB-11): the outcome is
+    uncertain, whatever the SQLSTATE and the connection state. Run
+    category ``database_error``, summary ``commit_outcome_uncertain``."""
+
+    summary = SUMMARY_COMMIT_OUTCOME_UNCERTAIN
+
+    def __init__(self, original: BaseException):
+        self.original = original
+        super().__init__(
+            f"Commit outcome uncertain ({type(original).__name__})")
+
+
 class LL2ImportError(Exception):
     """The run cannot be created or started (nothing was registered)."""
+
+
+@dataclass
+class _RunCreation:
+    """What run creation knows before its commit: the id of the run row
+    it flushed (``None`` until then). Only used for the message of an
+    uncertain commit (WB-6, 6.11.9.4); no extra statement is needed."""
+
+    run_id: int | None = None
 
 
 def utcnow() -> datetime:
@@ -346,75 +390,163 @@ class LL2Importer:
 
     def run(self, kind: RunKind) -> ImportReport:
         """Create, start and execute a new run of ``kind``."""
+        self._require_ingestion_engine()
         with self.session_factory() as db:
-            source = self._lock_source(db)
-            self._refuse_active_run(db, source)
-            scope = self._configured_scope(source)
-            now = self.clock()
-            window_to = window_to_for(now, self.settings.commit_lag)
-            if kind == "incremental":
-                checkpoint = find_checkpoint(db, source.id, scope)
-                if checkpoint is None:
-                    raise LL2ImportError(
-                        "No checkpoint for this scope: run an initial import first"
+            with self._run_creation(db) as creation:
+                source = self._lock_source(db)
+                self._refuse_active_run(db, source)
+                scope = self._configured_scope(source)
+                now = self.clock()
+                window_to = window_to_for(now, self.settings.commit_lag)
+                if kind == "incremental":
+                    checkpoint = find_checkpoint(db, source.id, scope)
+                    if checkpoint is None:
+                        raise LL2ImportError(
+                            "No checkpoint for this scope: run an initial import first"
+                        )
+                    window_from = incremental_window_from(
+                        checkpoint, self.settings.overlap
                     )
-                window_from = incremental_window_from(
-                    checkpoint, self.settings.overlap
+                else:
+                    window_from = FLOOR
+                params = LL2RunParameters(
+                    kind=kind,
+                    scope=scope,
+                    window_from=window_from,
+                    window_to=window_to,
+                    page_size=self.settings.page_size,
+                    fingerprint_version=CURRENT_FINGERPRINT_VERSION,
+                    adapter_version=ADAPTER_VERSION,
                 )
-            else:
-                window_from = FLOOR
-            params = LL2RunParameters(
-                kind=kind,
-                scope=scope,
-                window_from=window_from,
-                window_to=window_to,
-                page_size=self.settings.page_size,
-                fingerprint_version=CURRENT_FINGERPRINT_VERSION,
-                adapter_version=ADAPTER_VERSION,
-            )
-            runs = ImportRunService(db, self.registry)
-            try:
-                run = runs.create_import_run(
-                    self.source_key,
-                    ImportRunCreate(
-                        trigger_type="manual",
-                        run_key=run_key_for(params),
-                        parameters=params.model_dump(mode="json"),
-                    ),
-                )
-                runs.start_import_run(run.id, now=now)
-            except (ServiceConflictError, ServiceValidationError) as exc:
-                db.rollback()
-                raise LL2ImportError(str(exc)) from None
-            db.commit()
-            return self._execute(db, source.id, run.id, run.run_key, run.attempt, params)
+                runs = ImportRunService(db, self.registry)
+                try:
+                    run = runs.create_import_run(
+                        self.source_key,
+                        ImportRunCreate(
+                            trigger_type="manual",
+                            run_key=run_key_for(params),
+                            parameters=params.model_dump(mode="json"),
+                        ),
+                    )
+                    creation.run_id = run.id
+                    runs.start_import_run(run.id, now=now)
+                except (ServiceConflictError, ServiceValidationError) as exc:
+                    db.rollback()
+                    raise LL2ImportError(str(exc)) from None
+                self._commit(db)
+            return self._execute(db, source.id, run.id, run.run_key, run.attempt,
+                                 params)
 
     def retry(self, import_run_id: int) -> ImportReport:
         """Retry a failed run with identical parameters (section 6.2)."""
+        self._require_ingestion_engine()
         with self.session_factory() as db:
-            source = self._lock_source(db)
-            self._refuse_active_run(db, source)
-            failed = db.get(ImportRun, import_run_id)
-            if failed is None or failed.external_data_source_id != source.id:
-                raise LL2ImportError(
-                    f"Import run {import_run_id} is not a run of '{self.source_key}'"
-                )
-            runs = ImportRunService(db, self.registry)
-            try:
-                retry = runs.retry_import_run(import_run_id)
-                params = LL2RunParameters.model_validate(retry.parameters)
-                runs.start_import_run(retry.id, now=self.clock())
-            except (ServiceConflictError, ServiceValidationError) as exc:
-                db.rollback()
-                raise LL2ImportError(str(exc)) from None
-            except ValueError as exc:
-                db.rollback()
-                raise LL2ImportError(
-                    f"Import run {import_run_id} has no valid LL2 parameters"
-                ) from exc
-            db.commit()
+            with self._run_creation(db) as creation:
+                source = self._lock_source(db)
+                self._refuse_active_run(db, source)
+                failed = db.get(ImportRun, import_run_id)
+                if failed is None or failed.external_data_source_id != source.id:
+                    raise LL2ImportError(
+                        f"Import run {import_run_id} is not a run of '{self.source_key}'"
+                    )
+                runs = ImportRunService(db, self.registry)
+                try:
+                    retry = runs.retry_import_run(import_run_id)
+                    creation.run_id = retry.id
+                    params = LL2RunParameters.model_validate(retry.parameters)
+                    runs.start_import_run(retry.id, now=self.clock())
+                except (ServiceConflictError, ServiceValidationError) as exc:
+                    db.rollback()
+                    raise LL2ImportError(str(exc)) from None
+                except ValueError as exc:
+                    db.rollback()
+                    raise LL2ImportError(
+                        f"Import run {import_run_id} has no valid LL2 parameters"
+                    ) from exc
+                self._commit(db)
             return self._execute(db, source.id, retry.id, retry.run_key, retry.attempt,
                                  params)
+
+    def _require_ingestion_engine(self) -> None:
+        """The importer boundary of WP6b.1 (implementation design
+        6.11.9.6): before ``_lock_source``, before any run row or HTTP,
+        the session factory must be bound to the marked ingestion engine
+        built with the current settings; otherwise ``ConfigurationError``
+        (fail-closed)."""
+        check_ingestion_session_factory(self.session_factory, self.app_settings)
+
+    # --- Database steps (WP6b.2; implementation design 6.11.9.4, 6.11.9.7) --
+
+    @contextmanager
+    def _run_creation(self, db: Session) -> Iterator[_RunCreation]:
+        """Run creation before ``_execute`` (6.11.9.4, WB-6). ``55P03``,
+        ``57014`` and a lost connection (statement path, or the commit
+        listener's own statement) become ``LL2ImportError`` after a
+        rollback: no run row, no attempt row, nothing planned or sent.
+        A commit with an uncertain outcome (phase (b), WB-11) also becomes
+        ``LL2ImportError``, which says so and never claims that no run
+        was created; it names the id of the flushed run row (a row with
+        that id exists only if the commit went through). Approved as design
+        behaviour (owner, 2026-12-24). Every other database error keeps
+        today's behaviour (it propagates unchanged)."""
+        creation = _RunCreation()
+        try:
+            yield creation
+        except ImporterCommitUncertain as exc:
+            self._rollback(db)
+            run = ("an import run" if creation.run_id is None
+                   else f"an import run (id {creation.run_id})")
+            raise LL2ImportError(
+                "The commit of the run creation has an uncertain outcome "
+                f"({SUMMARY_COMMIT_OUTCOME_UNCERTAIN}; {type(exc.original).__name__}): "
+                f"{run} may have been created and started, but nothing was "
+                "sent. Check `ll2-import status`; a run left running is recovered by "
+                "`ingestion fail-stale` once it is stale.") from exc
+        except (DBAPIError, IngestionCommitPreparationError) as exc:
+            reason = self._creation_failure(exc)
+            if reason is None:
+                raise
+            self._rollback(db)
+            raise LL2ImportError(
+                f"{reason}; no import run was created and nothing was sent. "
+                "Try again later.") from exc
+
+    def _creation_failure(self, exc: BaseException) -> str | None:
+        state = sqlstate_of(exc)
+        if state == SQLSTATE_LOCK_NOT_AVAILABLE:
+            seconds = self.app_settings.ingestion_importer_lock_timeout_seconds
+            return f"Source lock not obtained within {seconds} s"
+        if state == SQLSTATE_QUERY_CANCELED:
+            return (f"Run creation was cancelled ({database_failure_summary(exc)})")
+        if state == SQLSTATE_IDLE_IN_TRANSACTION_TIMEOUT or connection_lost(exc):
+            return (f"The database connection was lost during run creation "
+                    f"({database_failure_summary(exc)})")
+        return None
+
+    @staticmethod
+    def _commit(db: Session) -> None:
+        """A commit of the importer's own session (pages, lookup phase B,
+        run creation): phase (a) errors keep the statement classification;
+        phase (b) becomes ``ImporterCommitUncertain`` (6.11.9.7, WB-11)."""
+        try:
+            db.commit()
+        except SQLAlchemyError as exc:
+            if commit_phase_of(exc) == COMMIT_DBAPI:
+                raise ImporterCommitUncertain(exc) from exc
+            raise
+
+    def _heartbeat(self, db: Session, run_id: int) -> None:
+        """``commit_heartbeat`` with the WP6b.2 classification: phase (b)
+        of its commit is ``ImporterCommitUncertain``; any other database
+        error is marked as a heartbeat error (``55P03`` there is
+        ``import_run_lock_timeout``) and propagates unchanged."""
+        try:
+            commit_heartbeat(db, run_id, self.registry)
+        except SQLAlchemyError as exc:
+            if commit_phase_of(exc) == COMMIT_DBAPI:
+                raise ImporterCommitUncertain(exc) from exc
+            setattr(exc, _STEP_ATTRIBUTE, _STEP_HEARTBEAT)
+            raise
 
     # --- Execution ---------------------------------------------------------
 
@@ -428,7 +560,7 @@ class LL2Importer:
             # Committed heartbeat at a safe boundary (decisions 79, 89,
             # 146): before every attempt, during a body, while waiting.
             try:
-                commit_heartbeat(db, run_id, self.registry)
+                self._heartbeat(db, run_id)
             except ServiceConflictError:
                 db.rollback()
                 raise LL2ImportRunNotRunningError(
@@ -582,8 +714,17 @@ class LL2Importer:
             return exc.category, str(exc) or type(exc).__name__
         if isinstance(exc, RequestRegisterConfigurationError):
             return "configuration", str(exc) or type(exc).__name__
+        if isinstance(exc, ImporterCommitUncertain):
+            # Commit phase (b) (6.11.9.7, row 2), before the general branch.
+            return "database_error", (f"{SUMMARY_COMMIT_OUTCOME_UNCERTAIN}: Database "
+                                      f"error ({type(exc.original).__name__})")
         if isinstance(exc, SQLAlchemyError):
-            return "database_error", f"Database error ({type(exc).__name__})"
+            # WP6b.2 (6.11.9.7, WB-10): the category stays; the summary is
+            # more precise where the matrix names one, else unchanged.
+            reason = database_failure_summary(
+                exc, heartbeat=getattr(exc, _STEP_ATTRIBUTE, None) == _STEP_HEARTBEAT)
+            text = f"Database error ({type(exc).__name__})"
+            return "database_error", f"{reason}: {text}" if reason else text
         return "internal_error", f"Unexpected error ({type(exc).__name__})"
 
     def _complete(self, db: Session, client: LL2Client, register: RequestRegister,
@@ -687,7 +828,7 @@ class LL2Importer:
             page = response.page
             if page.next is None:
                 self._register_launches(db, state, page.results)
-                db.commit()
+                self._commit(db)
             elif window.is_tie:
                 self._paged_pass(db, client, state, query, label=str(window),
                                  first=response)
@@ -713,7 +854,7 @@ class LL2Importer:
             tie = TiePass(response.page.count)
             while True:
                 self._register_launches(db, state, response.page.results)
-                db.commit()
+                self._commit(db)
                 tie.add_page(response.page.count,
                              [_raw_key(raw) for raw in response.page.results])
                 if response.page.next is None:
@@ -941,7 +1082,7 @@ class LL2Importer:
                 continue  # changed after the run's window: legitimately not listed
             else:
                 candidates.append(launch_id)
-        db.commit()
+        self._commit(db)
         if not candidates:
             return
         # Phase C: which candidates the listing filters select (assumption

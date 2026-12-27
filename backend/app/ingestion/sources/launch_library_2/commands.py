@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import ConfigurationError, Settings, get_settings
+from app.ingestion.engine import check_ingestion_session_factory
 from app.ingestion.redaction import get_ingestion_logger
 from app.ingestion.requests.errors import RequestRegisterConfigurationError
 from app.ingestion.requests.recovery import (
@@ -265,6 +266,10 @@ def import_command(
     try:
         settings = _settings(source_key, environ)
         check_paging_bounds(settings)  # D34, decision 149
+        # The importer boundary of WP6b.1 (6.11.9.6): only the marked
+        # ingestion engine, built with the current settings; checked again
+        # by ``LL2Importer.run``/``retry`` for direct callers.
+        check_ingestion_session_factory(session_factory, get_settings())
     except ConfigurationError as exc:
         return EXIT_ERROR, f"Configuration error: {exc}"
     importer = LL2Importer(

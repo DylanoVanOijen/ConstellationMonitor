@@ -32,6 +32,19 @@ def block_development_database() -> Iterator[None]:
     event.remove(development_engine, "do_connect", _refuse_development_database)
 
 
+@pytest.fixture(autouse=True, scope="session")
+def block_development_ingestion_engine() -> Iterator[None]:
+    """The separate ingestion engine (WP6b.1) is never built from the
+    DB_* (development) configuration during the tests: tests pass the
+    isolated test database as ``url`` explicitly."""
+    from app.ingestion import engine as ingestion_engine
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ingestion_engine, "database_url_from_environment",
+                      _refuse_development_database)
+        yield
+
+
 @pytest.fixture
 def test_database() -> Iterator[sessionmaker[Session]]:
     engine = create_engine(

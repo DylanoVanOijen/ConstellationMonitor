@@ -32,7 +32,7 @@ from app.ingestion.sources.launch_library_2.importer import LL2Importer
 from app.models.ingestion import ImportRun
 from app.schemas.ingestion import ExternalDataSourceCreate
 from app.services.ingestion_service import ExternalDataSourceService
-from ingestion_support import pg  # noqa: F401  (fixture)
+from ingestion_support import ingestion_pg, pg  # noqa: F401  (fixture)
 from ll2_fake import HOST, NOW, FakeLL2, launch_id, make_launch
 from request_register_support import end_run, hold_scope_lock, run_row
 
@@ -70,15 +70,15 @@ def registry() -> AdapterRegistry:
 
 
 @pytest.fixture
-def source(pg, registry):  # noqa: F811
-    with pg() as db:
+def source(ingestion_pg, registry):  # noqa: F811
+    with ingestion_pg() as db:
         ExternalDataSourceService(db, registry).create_data_source(
             ExternalDataSourceCreate(key=KEY, name="Launch Library 2",
                                      base_url=f"https://{HOST}",
                                      configuration={"scope": {}}),
             account_scope_key=SCOPE_KEY)
         db.commit()
-    return pg
+    return ingestion_pg
 
 
 class Capture:

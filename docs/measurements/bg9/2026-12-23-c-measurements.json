@@ -1,0 +1,49 @@
+{
+  "BG-9": {
+    "commit_deferred_trigger": {
+      "max_ms": 1.93,
+      "median_ms": 1.1,
+      "n": 40,
+      "p95_ms": 1.43
+    },
+    "commit_deferred_trigger_outcomes": [
+      "57014",
+      "57014",
+      "57014"
+    ],
+    "commit_plain": {
+      "max_ms": 1.39,
+      "median_ms": 0.98,
+      "n": 40,
+      "p95_ms": 1.34
+    },
+    "listener_overhead_per_statement_ms": 0.447,
+    "overshoot_25P03": {
+      "max_ms": 10.72,
+      "median_ms": 8.25,
+      "n": 3,
+      "p95_ms": 8.25
+    },
+    "overshoot_57014_commit_deferred_trigger": {
+      "max_ms": 1.7,
+      "median_ms": 1.53,
+      "n": 3,
+      "p95_ms": 1.53
+    },
+    "overshoot_57014_lock_wait": {
+      "max_ms": -0.53,
+      "median_ms": -0.58,
+      "n": 3,
+      "p95_ms": -0.58
+    },
+    "overshoot_57014_statement": {
+      "max_ms": 1.7,
+      "median_ms": 1.61,
+      "n": 4,
+      "p95_ms": 1.64
+    },
+    "server_version_num": 160004,
+    "statement_general_engine_ms": 0.384,
+    "statement_ingestion_engine_ms": 0.831
+  }
+}

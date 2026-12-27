@@ -34,7 +34,7 @@ from app.ingestion.sources.launch_library_2.schemas import (
     LL2SourceConfiguration,
 )
 from app.models.ingestion import ExternalDataSource, ExternalRecord, ImportRun
-from ingestion_support import pg  # noqa: F401  (fixture)
+from ingestion_support import ingestion_pg, pg  # noqa: F401  (fixture)
 from ll2_fake import NOW, FakeLL2, launch_id, make_launch
 
 DEV = "launch_library_2_dev"
@@ -181,9 +181,9 @@ def lldev(*launches) -> FakeLL2:
     return FakeLL2(list(launches), host=LLDEV)
 
 
-def test_independent_runs_and_checkpoints(pg, registry) -> None:  # noqa: F811
-    register(pg, DEV_ARGS)
-    register(pg, HIST_ARGS)
+def test_independent_runs_and_checkpoints(ingestion_pg, registry) -> None:  # noqa: F811
+    register(ingestion_pg, DEV_ARGS)
+    register(ingestion_pg, HIST_ARGS)
     dev_launch = make_launch(1, datetime(2026, 12, 20, tzinfo=timezone.utc),
                              net=datetime(2026, 12, 22, tzinfo=timezone.utc))
     hist_launch = make_launch(2, datetime(2026, 11, 20, tzinfo=timezone.utc),
@@ -192,7 +192,7 @@ def test_independent_runs_and_checkpoints(pg, registry) -> None:  # noqa: F811
 
     # Only the historical source is imported.
     fake = lldev(dev_launch, hist_launch)
-    report = run_import(pg, registry, HIST, fake)
+    report = run_import(ingestion_pg, registry, HIST, fake)
     assert report.status == "completed"
     assert report.counts["received"] == 3  # 1 launch + 2 payload flights
     # The listing used the historical scope.
@@ -200,7 +200,7 @@ def test_independent_runs_and_checkpoints(pg, registry) -> None:  # noqa: F811
     assert (first["net__gte"], first["net__lte"]) == (
         "2026-11-01T00:00:00Z", "2026-11-14T23:59:59Z")
 
-    with pg() as db:
+    with ingestion_pg() as db:
         ids = dict(db.execute(select(ExternalDataSource.key, ExternalDataSource.id)).all())
         hist_scope, dev_scope = LL2Scope(**HIST_SCOPE), LL2Scope(**DEV_SCOPE)
         assert find_checkpoint(db, ids[HIST], hist_scope) == NOW - timedelta(minutes=5)
@@ -214,13 +214,13 @@ def test_independent_runs_and_checkpoints(pg, registry) -> None:  # noqa: F811
 
     # The dev source has no checkpoint: incremental is refused for it.
     with pytest.raises(Exception, match="checkpoint"):
-        run_import(pg, registry, DEV, fake, kind="incremental")
+        run_import(ingestion_pg, registry, DEV, fake, kind="incremental")
 
     # Importing the dev source later starts its own history.
     later = NOW + timedelta(hours=1)
-    dev_report = run_import(pg, registry, DEV, lldev(dev_launch, hist_launch), now=later)
+    dev_report = run_import(ingestion_pg, registry, DEV, lldev(dev_launch, hist_launch), now=later)
     assert dev_report.status == "completed" and dev_report.counts["received"] == 1
-    with pg() as db:
+    with ingestion_pg() as db:
         assert find_checkpoint(db, ids[DEV], dev_scope) == later - timedelta(minutes=5)
         assert find_checkpoint(db, ids[HIST], hist_scope) == NOW - timedelta(minutes=5)
         runs = db.execute(select(ImportRun.external_data_source_id, ImportRun.run_key)
@@ -230,34 +230,34 @@ def test_independent_runs_and_checkpoints(pg, registry) -> None:  # noqa: F811
     assert runs[1][1].startswith(f"ll2:initial:{dev_scope.fingerprint()}:")
 
 
-def test_same_external_ids_stay_separate_per_source(pg, registry) -> None:  # noqa: F811
+def test_same_external_ids_stay_separate_per_source(ingestion_pg, registry) -> None:  # noqa: F811
     """A launch in both scopes is a separate record per data source."""
-    register(pg, ["ll2-register-source", "--source", DEV, "--net-from", "2026-11-01"])
-    register(pg, HIST_ARGS)
+    register(ingestion_pg, ["ll2-register-source", "--source", DEV, "--net-from", "2026-11-01"])
+    register(ingestion_pg, HIST_ARGS)
     launch = make_launch(3, datetime(2026, 11, 20, tzinfo=timezone.utc),
                          net=datetime(2026, 11, 5, tzinfo=timezone.utc), flights=(41003,))
-    run_import(pg, registry, HIST, lldev(launch))
-    run_import(pg, registry, DEV, lldev(launch), now=NOW + timedelta(hours=1))
-    with pg() as db:
+    run_import(ingestion_pg, registry, HIST, lldev(launch))
+    run_import(ingestion_pg, registry, DEV, lldev(launch), now=NOW + timedelta(hours=1))
+    with ingestion_pg() as db:
         rows = db.execute(select(ExternalRecord.external_data_source_id,
                                  ExternalRecord.entity_type, ExternalRecord.external_id)).all()
     assert len(rows) == 4 and len({r[0] for r in rows}) == 2
 
 
-def test_dev_source_untouched_by_historical_registration_and_import(pg, registry) -> None:  # noqa: F811
-    register(pg, DEV_ARGS)
+def test_dev_source_untouched_by_historical_registration_and_import(ingestion_pg, registry) -> None:  # noqa: F811
+    register(ingestion_pg, DEV_ARGS)
     dev_launch = make_launch(1, datetime(2026, 12, 20, tzinfo=timezone.utc),
                              net=datetime(2026, 12, 22, tzinfo=timezone.utc))
-    run_import(pg, registry, DEV, lldev(dev_launch))
-    before = source_state(pg, DEV)
+    run_import(ingestion_pg, registry, DEV, lldev(dev_launch))
+    before = source_state(ingestion_pg, DEV)
     assert before[9] is not None  # dev has a checkpoint
 
-    register(pg, HIST_ARGS)
+    register(ingestion_pg, HIST_ARGS)
     hist_launch = make_launch(2, datetime(2026, 11, 20, tzinfo=timezone.utc),
                               net=datetime(2026, 11, 5, tzinfo=timezone.utc))
-    run_import(pg, registry, HIST, lldev(dev_launch, hist_launch),
+    run_import(ingestion_pg, registry, HIST, lldev(dev_launch, hist_launch),
                now=NOW + timedelta(hours=2))
-    assert source_state(pg, DEV) == before
+    assert source_state(ingestion_pg, DEV) == before
 
 
 def test_unknown_source_key_is_refused(pg, registry) -> None:  # noqa: F811

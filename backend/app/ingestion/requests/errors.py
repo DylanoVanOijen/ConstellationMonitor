@@ -7,7 +7,9 @@ Hierarchy (D28 decision 97; D29 decisions 113-115; D30 decisions
 * ``RequestRegisterUnavailable``: a register transaction failed or its
   commit outcome is uncertain; the register is unreliable afterwards and
   refuses every further call (5.2.1, rule 5). Subclasses:
-  ``RequestRegisterLockTimeout`` (SQLSTATE 55P03) and
+  ``RequestRegisterLockTimeout`` (SQLSTATE 55P03),
+  ``RequestRegisterBudgetExceeded`` (SQLSTATE 57014 attributed to the
+  transaction budget of the ingestion engine; WP6b.2, WB-12) and
   ``RequestRegisterInvariantError`` (an impossible state; run category
   ``internal_error``, classified by the importer before the general
   mapping, decision 117).
@@ -57,6 +59,14 @@ class RequestRegisterUnavailable(Exception):
 class RequestRegisterLockTimeout(RequestRegisterUnavailable):
     """A lock of a register transaction was not obtained within the
     request-governance lock timeout (SQLSTATE 55P03, decision 97)."""
+
+
+class RequestRegisterBudgetExceeded(RequestRegisterUnavailable):
+    """A register statement was cancelled by the transaction budget of the
+    ingestion engine (SQLSTATE 57014 on the statement path, attributed to
+    the budget by the rule of WB-4; implementation design 6.11.9.8, WB-12).
+    Never raised on the commit path: a failing ``COMMIT`` stays "commit
+    outcome uncertain". Sibling of ``RequestRegisterLockTimeout``."""
 
 
 class RequestRegisterInvariantError(RequestRegisterUnavailable):

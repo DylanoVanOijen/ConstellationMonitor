@@ -1,0 +1,609 @@
+{
+ "manifest_version": 1,
+ "subject": "BG-9 measurement of epsilon, WP6b.2 (implementation design 6.11.9.2 point 7, 6.11.9.17)",
+ "created": "2026-12-24",
+ "labels": {
+  "FACT": "recorded at the time",
+  "VERIFIED": "byte-identical, sha256 equal to the value recorded on 2026-12-23",
+  "TRANSCRIPT": "taken from tool output recorded in a Claude Code session transcript; not hash-verifiable",
+  "UNAVAILABLE": "not recorded, or lost"
+ },
+ "loss_event": "All originals were kept in a temporary scratchpad (local temporary path omitted). The WSL restart of 2026-12-24 10:04 local time cleared /tmp before the files were taken over. Three of the six files were found byte-identical in the session transcripts of 2026-12-23 (the harness as the content of the file write, P2 and C as tool output) and verified against the sha256 values recorded on 2026-12-23. Nothing was reconstructed: a file is archived only if its sha256 matches; the other three are recorded as lost.",
+ "transcripts": "Claude Code session transcripts of 2026-12-23 (session identifiers omitted), kept by the owner's Claude Code installation, outside the repository; record numbers are 0-based JSONL lines.",
+ "artifacts": [
+  {
+   "id": "harness",
+   "status": "archived (VERIFIED)",
+   "path": "2026-12-23-harness-runs-1-2.py",
+   "original_location": "local temporary path omitted; scratchpad-relative file: bg9_remeasure/harness/test_bg9_harness.py",
+   "size_bytes": 11085,
+   "sha256": "dbe8f808089bd7a7c31be0c4887f3149e0c42088d3b658932712822cd6189970",
+   "provenance": "content of the file write in session transcript of 2026-12-23, record 9377; renamed so that pytest does not collect it",
+   "note": "Archived for reference only; it imports private names of the test module of that time and no longer runs as is. Its durable successor is backend/tests/test_wp6b2_bg9_measurement.py."
+  },
+  {
+   "id": "run1_raw",
+   "status": "lost (UNAVAILABLE)",
+   "original_location": "local temporary path omitted; scratchpad-relative file: bg9_remeasure/bg9_n100_raw.json",
+   "size_bytes": 80045,
+   "sha256": "1c8dbf0c6de625708045cf60fbf0c5bba4dae9f2327483659dbbe7a6a5572512",
+   "note": "900 individual values (9 series x 100). Never printed in full; not recoverable."
+  },
+  {
+   "id": "run2_raw",
+   "status": "lost (UNAVAILABLE)",
+   "original_location": "local temporary path omitted; scratchpad-relative file: bg9_remeasure/run2/bg9_n100_raw.json",
+   "size_bytes": 80068,
+   "sha256": "13231f628405156751ea66430eac80b2a22857a9463dff9a8c7422f2889b63f5",
+   "note": "900 individual values (9 series x 100). Never printed in full; not recoverable. The run-2 files env_samples.txt (22030 bytes), clock_checks.txt (669 bytes) and harness_sha256.txt (157 bytes) were lost too; no sha256 was recorded for them."
+  },
+  {
+   "id": "P1",
+   "status": "lost (UNAVAILABLE)",
+   "original_location": "local temporary path omitted; scratchpad-relative file: measurements.json",
+   "size_bytes": 1705,
+   "sha256": "5ecc6eb9899d8c6f32e69a32c123db79ebc7d9b21a44a77026b214758509e79b",
+   "note": "Only its BG-9 section was printed, re-serialised (not the file bytes); see measurements[P1].summary."
+  },
+  {
+   "id": "P2",
+   "status": "archived (VERIFIED)",
+   "path": "2026-12-23-p2-measurements.json",
+   "original_location": "local temporary path omitted; scratchpad-relative file: measurements2.json",
+   "size_bytes": 1704,
+   "sha256": "9a3b736cec553fd330a6e95fdc33675db6762515c34996e46f0687e3a32b1f4c",
+   "provenance": "tool output (cat) in session transcript of 2026-12-23, record 9146"
+  },
+  {
+   "id": "C",
+   "status": "archived (VERIFIED)",
+   "path": "2026-12-23-c-measurements.json",
+   "original_location": "local temporary path omitted; scratchpad-relative file: bg9_remeasure/run1_measurements.json",
+   "size_bytes": 1016,
+   "sha256": "c7a3e19c8861055521f1d2c0fc10913ee85a87d54ca2e27d7f23ab5e965169ce",
+   "provenance": "tool output (cat) in session transcript of 2026-12-23, record 9346; the file has no trailing newline"
+  }
+ ],
+ "hash_verification_2026_12_24": {
+  "method": "sha256sum of the recovered bytes before copying, sha256sum and cmp of the archived files after copying",
+  "before_copy": {
+   "harness": "dbe8f808089bd7a7c31be0c4887f3149e0c42088d3b658932712822cd6189970",
+   "P2": "9a3b736cec553fd330a6e95fdc33675db6762515c34996e46f0687e3a32b1f4c",
+   "C": "c7a3e19c8861055521f1d2c0fc10913ee85a87d54ca2e27d7f23ab5e965169ce"
+  },
+  "after_copy": {
+   "2026-12-23-harness-runs-1-2.py": "dbe8f808089bd7a7c31be0c4887f3149e0c42088d3b658932712822cd6189970",
+   "2026-12-23-p2-measurements.json": "9a3b736cec553fd330a6e95fdc33675db6762515c34996e46f0687e3a32b1f4c",
+   "2026-12-23-c-measurements.json": "c7a3e19c8861055521f1d2c0fc10913ee85a87d54ca2e27d7f23ab5e965169ce"
+  },
+  "result": "all three equal to the values recorded on 2026-12-23; cmp byte-identical"
+ },
+ "measurements": [
+  {
+   "id": "run1",
+   "role": "acceptance run 1 (kept, decision A)",
+   "method": "harness, N = 100 per case",
+   "time_utc": {
+    "started": "2026-12-23T21:31:59.021840+00:00",
+    "finished": "2026-12-23T21:44:06.348671+00:00"
+   },
+   "pytest": "1 passed in 727.61s; exit 0, wall 729 s",
+   "git_head": "e3de075785b551b285c0773f64f6ad3ad4773e95",
+   "working_tree": "20 uncommitted changes (WP6b.1 and WP6b.2), equal to the recorded status list",
+   "file_sha256": {
+    "backend/tests/test_wp6b2_transaction_budget.py": "6c27a88698596c06314dc4d671cb2b5c237eb0a730f174c275d34b6bdb248548",
+    "backend/tests/conftest.py": "b11a1b0f3104930bdd1d8c6f3fef55a70535801000e8cd81583f76f6da4db2eb",
+    "backend/tests/ingestion_support.py": "bc97ca6571c5f1bb170f118183443326d19634d45630035ec0e9add206df7726",
+    "backend/tests/request_register_support.py": "25c9a9cd8b1e14b81eb758dc21a1c31b8dfd75108d0c06f0dad15e4b81935ac9",
+    "backend/app/ingestion/budget.py": "05f20a8663f46b97e34df866fb21438afc333d6197cfa713358cb97151c97b15",
+    "backend/app/ingestion/engine.py": "33aa49d0c552e1f717f4864e073d672719a3dcae6786ab51359f1d6129131dec",
+    "backend/app/ingestion/sources/launch_library_2/importer.py": "3178b98ae8a542b8f3a23713a439492e2c91a856e5e522f181e4fc337125b45d",
+    "backend/app/config.py": "49f225201c8c1513af58daf56ed0f082e5b4a32ba8e98a98cd4fa699dda74e56"
+   },
+   "file_sha256_note": "Recorded with sha256sum on 2026-12-23T20:57Z (checksum file in the scratchpad, now lost; the full values are in the tool output of the session transcript). Verified unchanged with 'sha256sum -c' at 21:26:41Z (before C and run 1), 21:49:52Z (between runs 1 and 2) and 22:14:42Z (after run 2). Recomputed on 2026-12-24 before any change of that day: identical. These are the working-tree files (WP6b.1/WP6b.2 uncommitted on HEAD e3de075).",
+   "harness_sha256": "dbe8f808089bd7a7c31be0c4887f3149e0c42088d3b658932712822cd6189970",
+   "harness_sha256_note": "Not checked separately for run 1; INFERENCE from the file time (written 22:31:13 local, run started 22:31:59 local) and the check before run 2 that it is the same file.",
+   "settings": {
+    "measure_env": {
+     "APP_ENV": "test",
+     "INGESTION_TRANSACTION_BUDGET_SECONDS": "3",
+     "INGESTION_STATEMENT_BUDGET_SECONDS": "2",
+     "INGESTION_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS": "1",
+     "INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS": "2",
+     "INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS": "1"
+    },
+    "w_s": 3,
+    "w_stmt_s": 2,
+    "i_idle_s": 1,
+    "l_imp_s": 2,
+    "wb4_clock_tolerance_ms": 50
+   },
+   "software": {
+    "python": "3.12.3",
+    "sqlalchemy": "2.1.10",
+    "psycopg": "3.3.10",
+    "libpq": 180007,
+    "server_version": "16.4 (Debian 16.4-1.pgdg110+2)",
+    "server_version_num": 160004
+   },
+   "database": {
+    "container": "cm-test-db",
+    "image": "postgis/postgis:16-3.4",
+    "address": "127.0.0.1:55432",
+    "database": "constellation_monitor_test",
+    "data_directory": "tmpfs"
+   },
+   "n_per_case": 100,
+   "observations": 900,
+   "command": "BG9_N=100 BG9_OUT=<raw file> PYTHONPATH=tests DB_PASSWORD=dummy TEST_DATABASE_URL=postgresql+psycopg://cm_test:***@127.0.0.1:55432/constellation_monitor_test timeout 2400 .venv/bin/python -m pytest -p conftest <harness> -q -p no:cacheprovider -rfEs  (from backend/)",
+   "conditions": "Not checked or recorded for this run (6.11.9.17 (2)); the development database container was running.",
+   "clock_checks": {
+    "source": "TRANSCRIPT (cat of clock_checks.txt, session transcript of 2026-12-23, record 9422; the file itself is lost)",
+    "lines": [
+     "== before 2026-12-23T22:31:56+01:00",
+     "timesyncd: inactive/disabled",
+     "host=1798061516.908010039 container=1798061517.013138640 pg=1798061517.164419",
+     "host=1798061517.180853842 container=1798061517.285065543 pg=1798061517.434607",
+     "host=1798061517.451921644 container=1798061517.555016745 pg=1798061517.707515",
+     "3d47ead6-d7c6-4fab-a55a-b3d6076e3b5c",
+     "== after 2026-12-23T22:44:06+01:00",
+     "timesyncd: inactive/disabled",
+     "host=1798062246.922754737 container=1798062247.027108937 pg=1798062247.177638",
+     "host=1798062247.195238237 container=1798062247.320812337 pg=1798062247.490334",
+     "host=1798062247.507299037 container=1798062247.609907438 pg=1798062247.779188",
+     "3d47ead6-d7c6-4fab-a55a-b3d6076e3b5c"
+    ]
+   },
+   "summary": {
+    "a_commit_plain": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.885,
+     "median_ms": 1.076,
+     "p95_ms": 1.942,
+     "p99_ms": 2.408,
+     "max_ms": 3.112
+    },
+    "a_commit_deferred_trigger": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.934,
+     "median_ms": 1.021,
+     "p95_ms": 1.377,
+     "p99_ms": 1.502,
+     "max_ms": 1.588
+    },
+    "b_overshoot_57014_statement": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 1.535,
+     "median_ms": 1.714,
+     "p95_ms": 2.069,
+     "p99_ms": 2.249,
+     "max_ms": 2.271
+    },
+    "b_overshoot_57014_lock_wait": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": -95.403,
+     "median_ms": -0.425,
+     "p95_ms": 0.637,
+     "p99_ms": 25.691,
+     "max_ms": 38.151
+    },
+    "b_overshoot_57014_commit_deferred_trigger": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.872,
+     "median_ms": 1.357,
+     "p95_ms": 1.86,
+     "p99_ms": 2.022,
+     "max_ms": 2.137
+    },
+    "c_overshoot_25P03": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.826,
+     "median_ms": 6.58,
+     "p95_ms": 12.329,
+     "p99_ms": 13.0,
+     "max_ms": 13.223
+    },
+    "d_listener_overhead_per_statement": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.237,
+     "median_ms": 0.396,
+     "p95_ms": 0.467,
+     "p99_ms": 0.475,
+     "max_ms": 0.522
+    },
+    "d_statement_ingestion_engine": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.736,
+     "median_ms": 0.787,
+     "p95_ms": 0.872,
+     "p99_ms": 0.901,
+     "max_ms": 0.906
+    },
+    "d_statement_general_engine": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.369,
+     "median_ms": 0.392,
+     "p95_ms": 0.454,
+     "p99_ms": 0.523,
+     "max_ms": 0.575
+    }
+   },
+   "summary_source": "Printed from the 'summary' block of the original raw file (stats_valid: n, min, median, p95, p99, max in ms) in the session transcript; equal to the table in 6.11.9.17. Not recomputed: the raw values are lost.",
+   "unavailable": [
+    "individual values (raw file lost)",
+    "environment samples (none taken)"
+   ]
+  },
+  {
+   "id": "run2",
+   "role": "controlled re-measurement (decision B)",
+   "method": "harness, N = 100 per case",
+   "time_utc": {
+    "started": "2026-12-23T21:51:03.611281+00:00",
+    "finished": "2026-12-23T22:03:10.074794+00:00"
+   },
+   "pytest": "1 passed in 726.77s; exit 0, wall 728 s",
+   "git_head": "e3de075785b551b285c0773f64f6ad3ad4773e95",
+   "working_tree": "20 uncommitted changes, equal to the recorded status list",
+   "file_sha256": {
+    "backend/tests/test_wp6b2_transaction_budget.py": "6c27a88698596c06314dc4d671cb2b5c237eb0a730f174c275d34b6bdb248548",
+    "backend/tests/conftest.py": "b11a1b0f3104930bdd1d8c6f3fef55a70535801000e8cd81583f76f6da4db2eb",
+    "backend/tests/ingestion_support.py": "bc97ca6571c5f1bb170f118183443326d19634d45630035ec0e9add206df7726",
+    "backend/tests/request_register_support.py": "25c9a9cd8b1e14b81eb758dc21a1c31b8dfd75108d0c06f0dad15e4b81935ac9",
+    "backend/app/ingestion/budget.py": "05f20a8663f46b97e34df866fb21438afc333d6197cfa713358cb97151c97b15",
+    "backend/app/ingestion/engine.py": "33aa49d0c552e1f717f4864e073d672719a3dcae6786ab51359f1d6129131dec",
+    "backend/app/ingestion/sources/launch_library_2/importer.py": "3178b98ae8a542b8f3a23713a439492e2c91a856e5e522f181e4fc337125b45d",
+    "backend/app/config.py": "49f225201c8c1513af58daf56ed0f082e5b4a32ba8e98a98cd4fa699dda74e56"
+   },
+   "file_sha256_note": "Recorded with sha256sum on 2026-12-23T20:57Z (checksum file in the scratchpad, now lost; the full values are in the tool output of the session transcript). Verified unchanged with 'sha256sum -c' at 21:26:41Z (before C and run 1), 21:49:52Z (between runs 1 and 2) and 22:14:42Z (after run 2). Recomputed on 2026-12-24 before any change of that day: identical. These are the working-tree files (WP6b.1/WP6b.2 uncommitted on HEAD e3de075).",
+   "harness_sha256": "dbe8f808089bd7a7c31be0c4887f3149e0c42088d3b658932712822cd6189970",
+   "harness_sha256_note": "Recorded before the run and checked after it ('sha256sum -c': OK).",
+   "settings": {
+    "measure_env": {
+     "APP_ENV": "test",
+     "INGESTION_TRANSACTION_BUDGET_SECONDS": "3",
+     "INGESTION_STATEMENT_BUDGET_SECONDS": "2",
+     "INGESTION_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS": "1",
+     "INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS": "2",
+     "INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS": "1"
+    },
+    "w_s": 3,
+    "w_stmt_s": 2,
+    "i_idle_s": 1,
+    "l_imp_s": 2,
+    "wb4_clock_tolerance_ms": 50
+   },
+   "software": {
+    "python": "3.12.3",
+    "sqlalchemy": "2.1.10",
+    "psycopg": "3.3.10",
+    "libpq": 180007,
+    "server_version": "16.4 (Debian 16.4-1.pgdg110+2)",
+    "server_version_num": 160004
+   },
+   "database": {
+    "container": "cm-test-db",
+    "image": "postgis/postgis:16-3.4",
+    "address": "127.0.0.1:55432",
+    "database": "constellation_monitor_test",
+    "data_directory": "tmpfs"
+   },
+   "n_per_case": 100,
+   "observations": 900,
+   "command": "BG9_N=100 BG9_OUT=<raw file> PYTHONPATH=tests DB_PASSWORD=dummy TEST_DATABASE_URL=postgresql+psycopg://cm_test:***@127.0.0.1:55432/constellation_monitor_test timeout 2400 .venv/bin/python -m pytest -p conftest <harness> -q -p no:cacheprovider -rfEs  (from backend/)",
+   "conditions": {
+    "source": "6.11.9.17 (3); environment sampled every 20 s (30 samples) into env_samples.txt (lost)",
+    "1_frontend_off": "met (ports 3000 and 5173 free)",
+    "2_backend_off": "met (port 8000 free)",
+    "3_no_other_test_database_users": "met as far as checked (0 client sessions before; a constant 3 during the run, inferred to be the harness's own)",
+    "4_only_postgresql_and_test_environment": "not strictly met: development database container and three idle IDE extension processes running (owner's choice)",
+    "5_no_heavy_work_in_wsl": "met (CPU 88.9-99.0 % idle, load average 0.3-0.6)"
+   },
+   "clock_checks": {
+    "source": "TRANSCRIPT (cat of clock_checks.txt, session transcript of 2026-12-23, record 9509; the file itself is lost)",
+    "lines": [
+     "== before 2026-12-23T22:51:01+01:00",
+     "timesyncd: inactive/disabled",
+     " 22:51:01 up  5:14,  2 users,  load average: 0.42, 0.37, 0.34",
+     "host=1798062661.689370399 container=1798062662.005184699",
+     "host=1798062662.021959299 container=1798062662.129220799",
+     "host=1798062662.145983299 container=1798062662.250716899",
+     "3d47ead6-d7c6-4fab-a55a-b3d6076e3b5c",
+     "== after 2026-12-23T23:03:10+01:00",
+     "timesyncd: inactive/disabled",
+     " 23:03:10 up  5:27,  2 users,  load average: 0.59, 0.29, 0.27",
+     "host=1798063390.646568978 container=1798063390.754169580",
+     "host=1798063390.771938281 container=1798063390.877977383",
+     "host=1798063390.896726783 container=1798063391.000840785",
+     "3d47ead6-d7c6-4fab-a55a-b3d6076e3b5c"
+    ]
+   },
+   "summary": {
+    "a_commit_plain": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.889,
+     "median_ms": 1.068,
+     "p95_ms": 1.74,
+     "p99_ms": 2.188,
+     "max_ms": 2.292
+    },
+    "a_commit_deferred_trigger": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.952,
+     "median_ms": 1.037,
+     "p95_ms": 1.29,
+     "p99_ms": 1.615,
+     "max_ms": 1.698
+    },
+    "b_overshoot_57014_statement": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 1.532,
+     "median_ms": 1.748,
+     "p95_ms": 2.067,
+     "p99_ms": 2.358,
+     "max_ms": 2.435
+    },
+    "b_overshoot_57014_lock_wait": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": -1.517,
+     "median_ms": -0.458,
+     "p95_ms": 0.531,
+     "p99_ms": 0.587,
+     "max_ms": 0.616
+    },
+    "b_overshoot_57014_commit_deferred_trigger": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 1.002,
+     "median_ms": 1.337,
+     "p95_ms": 2.042,
+     "p99_ms": 2.12,
+     "max_ms": 2.633
+    },
+    "c_overshoot_25P03": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.703,
+     "median_ms": 6.16,
+     "p95_ms": 12.957,
+     "p99_ms": 13.157,
+     "max_ms": 13.384
+    },
+    "d_listener_overhead_per_statement": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.326,
+     "median_ms": 0.384,
+     "p95_ms": 0.434,
+     "p99_ms": 0.461,
+     "max_ms": 0.473
+    },
+    "d_statement_ingestion_engine": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.724,
+     "median_ms": 0.768,
+     "p95_ms": 0.818,
+     "p99_ms": 0.862,
+     "max_ms": 0.882
+    },
+    "d_statement_general_engine": {
+     "attempted": 100,
+     "valid": 100,
+     "failed": 0,
+     "invalid": 0,
+     "min_ms": 0.36,
+     "median_ms": 0.384,
+     "p95_ms": 0.421,
+     "p99_ms": 0.459,
+     "max_ms": 0.489
+    }
+   },
+   "summary_source": "Printed from the 'summary' block of the original raw file (stats_valid: n, min, median, p95, p99, max in ms) in the session transcript; equal to the table in 6.11.9.17. Not recomputed: the raw values are lost.",
+   "unavailable": [
+    "individual values (raw file lost)",
+    "the 30 environment samples (env_samples.txt lost; only the ranges in 6.11.9.17 (3) remain)"
+   ]
+  },
+  {
+   "id": "P1",
+   "role": "preliminary, history only (6.11.9.17 (6))",
+   "method": "regular test test_bg9_measure_epsilon (40/4/3/3/1) with CM_WP6B2_MEASUREMENTS",
+   "time_utc": {
+    "result_written": "2026-12-23T16:50:48Z (file time)"
+   },
+   "git_head": "e3de075785b551b285c0773f64f6ad3ad4773e95 (committed 14:36:25Z, before P1)",
+   "working_tree": "UNAVAILABLE: WP6b.2 still under implementation; the code state was not recorded",
+   "file_sha256": "UNAVAILABLE",
+   "harness_sha256": "not applicable (regular test)",
+   "settings": {
+    "measure_env": "MEASURE_ENV of the test at that time (not recorded separately)"
+   },
+   "conditions": "UNAVAILABLE (before the clock stabilisation of 6.11.9.17 (1))",
+   "clock_checks": "UNAVAILABLE",
+   "summary": {
+    "source": "TRANSCRIPT: the BG-9 section, printed re-serialised (session transcript of 2026-12-23); not the file bytes",
+    "BG-9": {
+     "commit_deferred_trigger": {
+      "max_ms": 2.09,
+      "median_ms": 1.08,
+      "n": 40,
+      "p95_ms": 1.4
+     },
+     "commit_deferred_trigger_outcomes": [
+      "57014",
+      "57014",
+      "57014"
+     ],
+     "commit_plain": {
+      "max_ms": 1.82,
+      "median_ms": 1.12,
+      "n": 40,
+      "p95_ms": 1.61
+     },
+     "listener_overhead_per_statement_ms": 0.436,
+     "overshoot_25P03": {
+      "max_ms": 7.37,
+      "median_ms": 4.26,
+      "n": 3,
+      "p95_ms": 4.26
+     },
+     "overshoot_57014_commit_deferred_trigger": {
+      "max_ms": 2.57,
+      "median_ms": 2.12,
+      "n": 3,
+      "p95_ms": 2.12
+     },
+     "overshoot_57014_lock_wait": {
+      "max_ms": 0.49,
+      "median_ms": -0.52,
+      "n": 3,
+      "p95_ms": -0.52
+     },
+     "overshoot_57014_statement": {
+      "max_ms": 1.89,
+      "median_ms": 1.7,
+      "n": 4,
+      "p95_ms": 1.78
+     },
+     "server_version_num": 160004,
+     "statement_general_engine_ms": 0.42,
+     "statement_ingestion_engine_ms": 0.857
+    }
+   },
+   "unavailable": [
+    "the file itself",
+    "its non-BG-9 sections",
+    "code checksums",
+    "conditions",
+    "clock checks"
+   ]
+  },
+  {
+   "id": "P2",
+   "role": "preliminary, history only (6.11.9.17 (6))",
+   "method": "regular test test_bg9_measure_epsilon (40/4/3/3/1) with CM_WP6B2_MEASUREMENTS",
+   "file": "2026-12-23-p2-measurements.json",
+   "time_utc": {
+    "result_written": "2026-12-23T17:25:12Z (file time)"
+   },
+   "git_head": "e3de075785b551b285c0773f64f6ad3ad4773e95",
+   "working_tree": "UNAVAILABLE (WP6b.2 still under implementation)",
+   "file_sha256": "UNAVAILABLE",
+   "harness_sha256": "not applicable (regular test)",
+   "conditions": "UNAVAILABLE (before the clock stabilisation)",
+   "clock_checks": "UNAVAILABLE",
+   "summary": "in the archived file (BG-9 section; also BG-11, BG-14, I-1, PG-G9 of that run)",
+   "unavailable": [
+    "code checksums",
+    "conditions",
+    "clock checks",
+    "individual values (the test records summaries only)"
+   ]
+  },
+  {
+   "id": "C",
+   "role": "control run of the unchanged test after the clock stabilisation, history only (6.11.9.17 (6))",
+   "method": "regular test test_bg9_measure_epsilon (40/4/3/3/1) with CM_WP6B2_MEASUREMENTS",
+   "file": "2026-12-23-c-measurements.json",
+   "time_utc": {
+    "result_written": "2026-12-23T21:27:15Z (file time)"
+   },
+   "pytest": "1 passed in 23.86s; exit 0",
+   "git_head": "e3de075785b551b285c0773f64f6ad3ad4773e95",
+   "working_tree": "20 uncommitted changes, equal to the recorded status list",
+   "file_sha256": {
+    "backend/tests/test_wp6b2_transaction_budget.py": "6c27a88698596c06314dc4d671cb2b5c237eb0a730f174c275d34b6bdb248548",
+    "backend/tests/conftest.py": "b11a1b0f3104930bdd1d8c6f3fef55a70535801000e8cd81583f76f6da4db2eb",
+    "backend/tests/ingestion_support.py": "bc97ca6571c5f1bb170f118183443326d19634d45630035ec0e9add206df7726",
+    "backend/tests/request_register_support.py": "25c9a9cd8b1e14b81eb758dc21a1c31b8dfd75108d0c06f0dad15e4b81935ac9",
+    "backend/app/ingestion/budget.py": "05f20a8663f46b97e34df866fb21438afc333d6197cfa713358cb97151c97b15",
+    "backend/app/ingestion/engine.py": "33aa49d0c552e1f717f4864e073d672719a3dcae6786ab51359f1d6129131dec",
+    "backend/app/ingestion/sources/launch_library_2/importer.py": "3178b98ae8a542b8f3a23713a439492e2c91a856e5e522f181e4fc337125b45d",
+    "backend/app/config.py": "49f225201c8c1513af58daf56ed0f082e5b4a32ba8e98a98cd4fa699dda74e56"
+   },
+   "file_sha256_note": "Recorded with sha256sum on 2026-12-23T20:57Z (checksum file in the scratchpad, now lost; the full values are in the tool output of the session transcript). Verified unchanged with 'sha256sum -c' at 21:26:41Z (before C and run 1), 21:49:52Z (between runs 1 and 2) and 22:14:42Z (after run 2). Recomputed on 2026-12-24 before any change of that day: identical. These are the working-tree files (WP6b.1/WP6b.2 uncommitted on HEAD e3de075).",
+   "harness_sha256": "not applicable (regular test)",
+   "settings": {
+    "measure_env": {
+     "APP_ENV": "test",
+     "INGESTION_TRANSACTION_BUDGET_SECONDS": "3",
+     "INGESTION_STATEMENT_BUDGET_SECONDS": "2",
+     "INGESTION_IDLE_IN_TRANSACTION_TIMEOUT_SECONDS": "1",
+     "INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS": "2",
+     "INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS": "1"
+    }
+   },
+   "software": {
+    "python": "3.12.3",
+    "sqlalchemy": "2.1.10",
+    "psycopg": "3.3.10",
+    "libpq": 180007,
+    "server_version": "16.4 (Debian 16.4-1.pgdg110+2)",
+    "server_version_num": 160004
+   },
+   "database": {
+    "container": "cm-test-db",
+    "image": "postgis/postgis:16-3.4",
+    "address": "127.0.0.1:55432",
+    "database": "constellation_monitor_test",
+    "data_directory": "tmpfs"
+   },
+   "conditions": "timesyncd inactive/disabled; otherwise not recorded",
+   "clock_checks": "UNAVAILABLE (none taken for C)",
+   "summary": "in the archived file (BG-9 section only)",
+   "unavailable": [
+    "conditions 1-5",
+    "clock checks",
+    "individual values (the test records summaries only)"
+   ]
+  }
+ ]
+}

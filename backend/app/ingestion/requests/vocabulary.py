@@ -57,6 +57,9 @@ REASON_LOGIN_ALREADY_ATTEMPTED = "login_already_attempted"
 
 # Summaries of the register's own failures (5.2.1, 6.11.2).
 SUMMARY_LOCK_TIMEOUT = "account_scope_lock_timeout"
+# WP6b.2 (6.11.9.8, WB-12): a register statement cancelled by the
+# transaction budget of the ingestion engine.
+SUMMARY_TRANSACTION_BUDGET_EXCEEDED = "transaction_budget_exceeded"
 SUMMARY_ALREADY_RECOVERED = "request_already_recovered"
 SUMMARY_INVARIANT = "register_invariant_violation"
 SUMMARY_UNRELIABLE = "request_register_unreliable"
