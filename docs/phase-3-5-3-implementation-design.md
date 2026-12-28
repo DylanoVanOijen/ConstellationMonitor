@@ -7475,7 +7475,7 @@ are not affected.
 | | What it is | What it shows | State |
 | --- | --- | --- | --- |
 | Measurement setup | the rules of (14) and (15) | how a result will be judged | approved 2026-12-28; no acceptance of code or results |
-| Test infrastructure | code for measurement, classification, plan and register, with synthetic tests | that the code follows (14) and (15) | written and reviewed, and committed in `1a5bb86`; the shortcomings found in the reviews are corrected, see below; the additions for the trial run are written later and not committed when this text is written; **not formally accepted** |
+| Test infrastructure | code for measurement, classification, plan and register, with synthetic tests | that the code follows (14) and (15) | written and reviewed, and committed in `1a5bb86`; the shortcomings found in the reviews are corrected, see below; the additions for the trial run are committed in `50297a3`; **not formally accepted** |
 | Trial run | every combination once with the final code on the test database, in a mode of its own, never counted | that measurement and register work together under the tested conditions | **not made**; needs separate permission |
 | Formal acceptance | one series with a fixed plan, then the owner's decision | evidence for PG-G11 (LL2) | **not made**; needs separate permission |
 
@@ -7620,8 +7620,16 @@ result of a run holds:
 | `items_too_late` | offered after the file was closed; part of `items_not_stored` |
 | `reference_s`, `writes_above_reference` | the reference of 100 ms, and how many attempts took longer |
 
-- No statistics at all means "not measured", for example after a kill. A
-  value 0 is a measured zero. `longest_s` is empty when nothing was written.
+- No statistics at all means "not measured". After a hard stop there may be no
+  result file, and then there are no statistics; that is expected in fault
+  trial F2 and is not a finding there. In the main trial run it is a
+  deviation. A value 0 is a measured zero. `longest_s` is empty when nothing
+  was written.
+- A technically valid run can still have a failed write or items that were not
+  stored: when only the sync of the last batch failed, or when the items came
+  after the measuring phase. The statistics are in the result file of each run
+  only, not in the journal or `SUMMARY.json`, so they are read for every run;
+  see (f).
 - The statistics decide nothing about validity, outcome or signal. The rule
   that a run without complete raw data is never valid is older and stands
   apart from them [EXISTING REQUIREMENT, (14)].
@@ -7663,8 +7671,11 @@ A run gets the most serious result of its segments, in the order
 `contradiction`, `missing`, `within_uncertainty`, `overlap`.
 
 - It is **diagnosis only**: no fault, no signal, no outcome and no new clock
-  criterion. A `contradiction` is reported and looked into. The clock rules of
-  (14) and (15) alone decide about a run.
+  criterion. A `contradiction` or `missing` is reported and investigated
+  before the final judgement of the main trial run; see (f). `overlap` and
+  `within_uncertainty` say only that no contradiction was found, and are never
+  presented as independent evidence that the clocks are right. The clock rules
+  of (14) and (15) alone decide about a run.
 - It is **no formal proof of independent clock measurements**. Both intervals
   use the same `end` times of the harness, and the test database normally
   runs on the same computer.
@@ -7695,9 +7706,9 @@ the measurement infrastructure works under the tested conditions. It
   PostgreSQL**: the comparison with and without the writer, the collection of
   the facts of the environment, and the trial test. The synthetic tests do
   not show that it works there.
-- The fault trials F1–F4 are [PROPOSAL] and have **not been run**. Each would
-  use a throwaway trial series of its own: a valid run first, then one that is
-  disturbed on purpose.
+- The fault trials F1–F4 are described in (h) and have **not been run**. Each
+  would use a throwaway trial series of its own: a valid run first, then one
+  that is disturbed on purpose.
 
   | | Disturbance |
   | --- | --- |
@@ -7713,6 +7724,190 @@ the measurement infrastructure works under the tested conditions. It
   F2 left, must **each be approved separately**. This text gives none of these
   permissions.
 
+*(f) When the main trial run is successful* [TRIAL ARRANGEMENT; approved by
+the owner, 2026-12-28; no decision number]. All of these hold:
+
+1. the status is `complete`, and all 11 planned runs were started, finished
+   and technically valid;
+2. the list of signals is empty; in A–E the `outcome` of every run is
+   `within_limit`;
+3. for N, `unexpected` is `within_limit` and `control_shown` is true. The
+   intended exceedance of N is no unfavourable signal. An exceedance in A–E,
+   or in another segment of N, always is;
+4. the stored data is intact, shown by three separate checks:
+   - *register:* checkpoint, journal and plan agree, and the SHA-256 of every
+     raw file and result file is the one in the journal;
+   - *raw file:* the state of every raw file is `complete`: whole, readable
+     lines with unbroken numbering, the header first, at least one collected
+     item, and the mark that the measuring phase ended;
+   - *content:* the command `raw` gives `ok` for every run. It compares the
+     collected items with those in the result file by number, order and value:
+     samples, delays, events, blocks, rows of the trigger, transactions and
+     the suspended time. A transaction that never ended is compared only by
+     its session and begin;
+5. every run has writer statistics, with `failed_writes` 0, `error` empty and
+   `items_not_stored` 0. This is needed beside point 4: when only the sync of
+   the last batch failed, the file can still be read in full and pass all
+   three checks. The statistics are the only record of that error;
+6. all preflight checks passed, and the comparison with and without the writer
+   is usable;
+7. the checks of the environment before and after are complete and agree with
+   (g);
+8. every `contradiction` or `missing` of the clock overlap was investigated,
+   and the owner decided about it.
+
+- The comparison of point 4 is one of content, not byte for byte. It does not
+  compare the header, the server failures in the raw file, the faults, the
+  judgement or the analysis, and computes nothing again. Both files come from
+  the same collected items, so it shows that these were stored alike, not that
+  the measurement was right. A `failed_writes` of 0 says that the system
+  reported no error, not that the hardware kept the data.
+- A deviation from point 5 is investigated. An explanation does not make it
+  acceptable: the trial run is not successful, although the run itself may
+  stay technically valid. What follows is a separate decision.
+- `stopped`, `blocked`, `needs_new_series` and `integrity_lost` each mean: not
+  successful. Nothing is replaced, repeated or repaired within the trial.
+- Values above 5, 20 or 100 ms are reported and do not decide.
+- These are conditions for the trial run only. They are no acceptance criteria
+  of PG-G11.
+
+*(g) Reference environment and conditions before the start* [TRIAL
+ARRANGEMENT; approved by the owner, 2026-12-28; no decision number]. The
+reference is that of both pilots: PostgreSQL 16.4 and Python 3.12.3 (recorded
+with their runs), and the exact package versions of `backend/requirements.txt`
+and `backend/requirements-dev.txt`.
+
+- *Checked by the command `environment`:* PostgreSQL major version 16, the
+  pinned packages, `fsync`, `synchronous_commit`, that asserts are on, that
+  `openssl` is present, that it is a test database with a disposable schema,
+  and that the facts are present. It stops nothing by itself.
+- *Recorded, judged by hand:* the exact PostgreSQL and Python versions, the
+  number of other sessions, and whether the role may see all sessions.
+- *Recorded separately by hand:* the versions of the unpinned packages and of
+  OpenSSL, the container and its storage, and the state of the time
+  synchronisation.
+- *Cannot be established:* that no other session existed, and what load other
+  programs gave during a run.
+
+A deviation from the reference is judged separately before the start. Without
+the owner's explicit decision the main trial run is not started, and another
+environment is never silently taken as equivalent. The same holds when the
+check is incomplete, when the role may not see all sessions, or when an
+unexpected session is there. No session that does not belong to the tests is
+ended.
+
+*(h) Fault series F1–F4* [TRIAL ARRANGEMENT; approved by the owner,
+2026-12-28; no decision number]. Four separate diagnostic series, never part
+of the main trial run.
+
+- Each uses the existing trial plan of 11 runs; no other form of plan is made.
+  Only two runs are started: A, which must be valid, and then B at level 1,
+  which is disturbed. The other nine are never started, so the series is
+  incomplete on purpose.
+- The disturbance: F1, SIGINT while the first request waits for HTTP; F2,
+  SIGKILL during the open transaction of the first `finish`; F3, the
+  importer's connection ended during its delayed heartbeat after the first
+  wait; F4, the observer's connection ended while the first request waits.
+- A fault series shows what it should only if run A stays valid and unchanged,
+  the disturbed run is invalid with the intended fault, and the series is
+  `blocked`. The intended fault is `interrupted` for F1 and F2,
+  `unexpected_status` for F3 and `observer_failed` for F4. It is checked by
+  hand: `check_interruptions` accepts every invalid run.
+- Other faults may stand beside it if they follow from the disturbance, and
+  each is explained: for example `analysis_failed` in F4, where the end of the
+  run was not observed, or `other_session` in F3 and F4, because the control
+  script connects to the database itself. They never replace the intended
+  fault.
+- *Registration of F2:* only after a check that exactly this run is open. Then
+  `start` in the trial mode registers it as broken off and starts nothing.
+  Without an open run the same call would start a new one, so it is not made.
+- These series are **not assessed** with `assess`. They stay `blocked` and are
+  never continued or counted.
+- A disturbance that came at the wrong moment is undecided. A new attempt
+  needs a new series and a separate decision.
+- The control script is a separate preparatory step, outside the measurement
+  code. It must check that the test process does not ignore SIGINT, and is
+  tested without a database first. Writing it, running the fault series and
+  removing a schema that F2 left each need separate permission.
+
+*(i) Changes within and between series* [TRIAL ARRANGEMENT; approved by the
+owner, 2026-12-28; no decision number].
+
+*Within a series.* Any change of the configuration or of a file in the
+checksums of the plan ends the series, also a change of a comment only
+[EXISTING REQUIREMENT]. `start` refuses while there is a difference, but does
+not remember one: a file that was changed and put back does not reopen the
+series. After the last run the command `code` is given once more, because no
+later start compares. During a series of the trial, F1–F4 included, no commit
+is made and no other tracked file is changed; `start` does not notice either.
+
+*What the checksums do not show.* They cover every project module that a
+measurement loads, its test data and the requirements. They do not cover the
+two files with synthetic tests, the documentation, other files of the
+repository, `.env` or the environment. The plan records HEAD and the names of
+changed files, not their content, and nothing compares them automatically. So
+every series of the trial, F1–F4 included, starts without changes in tracked
+files; the only untracked files are the known archives and the output of the
+trial. For an acceptance series (15) stays as it is.
+
+*Check between two series,* by hand, with the output kept as (j) says:
+
+1. the command `code` on the earlier series;
+2. HEAD now against `git.head` in the earlier plan. Another HEAD is no
+   deviation in itself, and the same HEAD is no proof that nothing changed;
+3. `git diff --no-renames` from the earlier HEAD to the working tree, first
+   with `--name-status`, then in full. This includes commits, staged and
+   unstaged changes;
+4. `git status --porcelain=v1 --untracked-files=all`, and with `--ignored` for
+   `backend`, for files that the diff does not show; `git ls-files -v` for
+   files whose changes Git was told to ignore;
+5. the two results against each other. A file that `code` names must be
+   explained by step 3 or 4. If it is not, or if the earlier series did not
+   start as described above, the difference cannot be established and a
+   complete new trial run is made;
+6. the environment, separately, see (g). Git and the checksums say nothing
+   about it. Whether `.env` or a variable of the environment was changed is
+   noted by hand, without its content.
+
+*Classification.* Every changed file is named and its whole difference is
+read. A file with changes of more than one kind gets the heaviest one; the
+name of a file alone decides nothing.
+
+| Change after a successful trial run | How it is recognised | Needed |
+| --- | --- | --- |
+| documentation only | only in the diff; no code or configuration | nothing |
+| synthetic tests only | in the diff; in `code` only if they are in a covered file | the synthetic tests, and the reason recorded |
+| comments only | the full diff shows no changed statement, value or used text | the synthetic tests, and the reason recorded |
+| analysis only, same data collected | in `code` and the diff | the synthetic tests and a new computation on all data of the trial run, with every difference explained |
+| check of the environment only | in `code` and the diff | the synthetic tests and one new check |
+| application code that the importer does not use | in the full Git diff; not necessarily in `code` | proof that the measurement does not use it |
+| measurement: observer, trigger, scenarios, writer, storage, register, timing, heartbeats, transactions, connections, configuration, importer or its models | in `code` and the diff | a complete new trial run |
+| environment: another version of PostgreSQL, Python, SQLAlchemy or psycopg, or another computer | the comparison of (g); a changed requirement also in `code` | a complete new trial run |
+| environment: anything else | the comparison of (g), or by hand | the owner's decision before the start, see (g) |
+
+In doubt a complete new trial run is made. A change of a limit, the
+classification or the validity is always a separate design decision.
+
+*(j) Archive* [TRIAL ARRANGEMENT; approved by the owner, 2026-12-28; no
+decision number]. `docs/measurements/pg-g11-trial-1/`, outside Git like the
+archives of the pilots; `.gitignore` does not protect it, so files are only
+staged by name.
+
+- `README.md`, `environment/`, `preflight/`, `series/` (`trial-main`,
+  `trial-f1` … `trial-f4`, each with its checkpoint beside it),
+  `interruptions.jsonl`, `deviations.md`, `tools/`, `logs/` and, last,
+  `MANIFEST.sha256`.
+- After every series `journal_head` is noted outside the archive, and at the
+  end the checksum of the manifest too. Then all files are made read-only.
+- The manifest check reports files that are not listed without rejecting them;
+  for this archive that list must be empty.
+- Later analysis, and the output of a check between series that is made after
+  the archive was closed, goes to
+  `docs/measurements/pg-g11-trial-1-analysis/`. The original data is never
+  changed.
+- No password, database address or private key is stored. The temporary
+  directory of the tests stays outside the archive.
+
 *Open:*
 
 1. Permission for the trial run; separately for the fault trials F1–F4 and
@@ -7724,12 +7919,13 @@ the measurement infrastructure works under the tested conditions. It
    fixed version.
 3. A new series for one combination has no negative control of its own. Whether
    the control of the first series is enough, is not decided.
-4. For the trial run: when it is successful as a whole (at least the status
-   `complete` without a signal; the rest is not fixed); which run the fault
-   trials disturb (in the fixed order B at level 1 follows A); where its data
-   is stored (proposal: `docs/measurements/pg-g11-trial-1/`, outside the
-   repository for now); and whether every later change of the measurement code
-   requires a new trial run.
+4. **Not approved, proposal only:** that a successful main trial run is
+   required before the formal acceptance run.
+5. **Not approved, proposal only:** that successful fault series F1–F4 are
+   required before the formal acceptance run.
+
+Points 4 and 5 are no existing conditions of (15) and are not to be read as
+such. Each needs its own decision.
 
 *Dependencies, no decision here:* `ε_max`, the start-up validation and the
 question whether it covers `B_fail` (WP6b.5); PG-G14 (8); the concurrency
@@ -12039,3 +12235,4 @@ SQLAlchemy and Alembic are present).
 | 2026-12-28 | **WP6b.4: three shortcomings of the PG-G11 test code corrected** (test code and documentation only; synthetic tests without a database; no measurement, trial run, acceptance run, production code or Git action; HEAD `203888d`). 6.11.9.18 (14): checkpoint outside the directory of a series and the status `integrity_lost`; raw data written during the run; after a clock fault a second judgement on monotonic times, with an unfavourable and an unknown signal kept apart, both blocking. (16): corrections and what remains. (14) and (15) stay approved for the measurement setup, which is no formal acceptance. The question about N in a follow-up series stays open. Formulas, budgets, results of the pilots and decisions A–E unchanged |
 | 2026-12-28 | **WP6b.4: criterion 3 enforced and PG-G11 status corrected** (test code and documentation; synthetic tests without a database; no measurement, trial run, acceptance run, production code or Git action; HEAD `203888d`). 6.11.9.18 (15): a signal `exceeded`, `inconclusive` or `unknown` is final for its series, also in a technically invalid run and after an assessment; it is never replaced and rules out `criteria_met`; `exceeded` stops the series, the other two need a new, complete series for the combination. (14) aligned. (16): measurement setup, test infrastructure, trial run and formal acceptance kept apart; both pilot archives are not part of the repository commit. Status of WP6b.4: started, not completed, not accepted. Formulas, budgets, results of the pilots and decisions A–E unchanged |
 | 2026-12-28 | **WP6b.4: trial mode of PG-G11 described** (documentation only in this round; no code, test, measurement, trial run, acceptance run, database, import or Git action; HEAD `1a5bb86`, with the test code of the trial mode not yet committed). 6.11.9.18 (16): the mode `trial` and its separation from an acceptance series; the handling of an unfavourable or undecided trial; the writer statistics and the overlap of the two clocks, both for diagnosis only, with 5, 20 and 100 ms as reference values and no acceptance criteria; what a successful trial run does and does not show; the code that needs a database is not tested against PostgreSQL, and the fault trials F1–F4 are not run and need separate approval. (14), (15), decisions A–E, limits, classification, replacement rules and acceptance conditions of an acceptance series, `ε`, `ε_max` and SU-1 unchanged |
+| 2026-12-28 | **WP6b.4: arrangements for the PG-G11 trial run** (approved by the project owner without decision numbers; documentation only; no code, test, import, database, measurement, trial run, acceptance run or Git action; HEAD `50297a3`). 6.11.9.18 (16), six arrangements for the trial run only: (f) when the main trial run is successful, with the results of the writer that rule this out, and what happens when it stops; (g) the reference environment and the conditions before the start; (c) and (f) a `contradiction` or `missing` of the clock overlap is investigated before the final judgement; (h) the form of the fault series F1–F4; (i) changes within and between series, with a check on HEAD and the full Git difference beside the checksums; (j) the archive. (b) says that a valid run can still have a failed write or items that were not stored. These are no acceptance criteria of PG-G11 and give no permission to run anything. **Not approved, proposals only:** a successful main trial run, and successful fault series F1–F4, as conditions for the formal acceptance run. (14), (15), decisions A–E, limits, classification, replacement rules, `ε`, `ε_max` and SU-1 unchanged |
