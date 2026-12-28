@@ -1,5 +1,6 @@
 """PG-G11 (WP6b.4, implementation design 6.11.9.18 (14), (15)): the plan and
-the register of a formal acceptance series. Test code only; no database.
+the register of a formal acceptance series, and of a trial that never
+counts. Test code only; no database.
 
 A series is a directory:
 
@@ -62,16 +63,32 @@ only if both say so, and ``unknown`` if one of them has no outcome.
 
 ``criteria_met`` is no acceptance: that is the owner's decision.
 
+The ``mode`` of a series is fixed when it is made, and stands in its plan,
+its journal, its checkpoint, its raw files and its records:
+
+* ``acceptance``: five valid runs of every combination;
+* ``trial``: one run of every combination, to try out the measurement. Its
+  name begins with ``trial-``. Nothing is replaced, and it never gets
+  ``criteria_met``. The signals, the integrity checks and every limit are
+  those of an acceptance series.
+
+``start`` asks for the mode and refuses the other one before anything is
+written, so an acceptance run cannot go on in a trial, nor the reverse. No
+series follows a trial, and a trial follows none. ``check_plan`` refuses a
+plan that does not have exactly the runs and parameters of its mode.
+
 Use, from ``backend/`` with ``PYTHONPATH=.`` (creating a plan starts no run):
 
     python tests/pg_g11_series.py plan DIRECTORY [--follows DIRECTORY COMBINATION]
+    python tests/pg_g11_series.py trial DIRECTORY
     python tests/pg_g11_series.py status DIRECTORY
     python tests/pg_g11_series.py assess DIRECTORY RUN_ID FINDING ASSESSOR TEXT
     python tests/pg_g11_series.py summary DIRECTORY
 
 The runs themselves: ``test_pg_g11_acceptance`` in
 ``test_wp6b4_pg_g11_pilot.py``, with ``CM_PG_G11_ACCEPTANCE_SERIES`` naming
-the directory. They need the owner's separate permission.
+the directory; those of a trial: ``test_pg_g11_trial``, with
+``CM_PG_G11_TRIAL_SERIES``. Both need the owner's separate permission.
 """
 
 from __future__ import annotations
@@ -87,10 +104,12 @@ from pathlib import Path
 
 from pg_g11_support import (
     CLOCK_FAULTS, EXCEEDED, FAULTS, INCONCLUSIVE, OUTCOMES, RAW_COMPLETE, SCENARIOS, WITHIN,
-    RawData, fault, raw_state)
+    RawData, fault, outside_archives, raw_state)
 
 REPETITIONS = 5
 MAX_REPLACEMENTS_PER_COMBINATION, MAX_REPLACEMENTS = 1, 3
+ACCEPTANCE, TRIAL = "acceptance", "trial"
+TRIAL_PREFIX = "trial-"
 COMBINATIONS = tuple(f"{s.key}-L{level}" for s in SCENARIOS.values() for level in s.levels)
 # Findings of an assessment. Only the first makes a replacement run possible.
 MEASUREMENT_FAULT, CONFIRMED = "measurement_fault", "confirmed"
@@ -104,6 +123,44 @@ class SeriesError(RuntimeError):
 class IntegrityLost(SeriesError):
     """Checkpoint, journal, plan and run files do not agree. The series is
     blocked, and nothing here can lift that."""
+
+
+def _parameters(mode: str) -> dict:
+    """What the mode fixes. A trial replaces nothing: a run that fails is
+    what a trial has to show."""
+    if mode == ACCEPTANCE:
+        return {"valid_runs_per_combination": REPETITIONS,
+                "max_replacements_per_combination": MAX_REPLACEMENTS_PER_COMBINATION,
+                "max_replacements": MAX_REPLACEMENTS}
+    if mode == TRIAL:
+        return {"valid_runs_per_combination": 1, "max_replacements_per_combination": 0,
+                "max_replacements": 0}
+    raise SeriesError(f"mode: {ACCEPTANCE} or {TRIAL}, not {mode!r}")
+
+
+def _runs(series_id: str, combinations: list[str], repetitions: int) -> list[dict]:
+    order = [(c, n) for n in range(1, repetitions + 1) for c in combinations]
+    return [{"number": i, "run_id": f"{series_id}-{i:03d}", "combination": c,
+             "scenario": c.split("-L")[0], "level": int(c.split("-L")[1]),
+             "repetition": n, "replaces": None, "replacement_reason": None}
+            for i, (c, n) in enumerate(order, start=1)]
+
+
+def check_plan(plan: dict) -> None:
+    """Raise ``SeriesError`` unless the plan is exactly one of its mode."""
+    mode, name, follows = plan.get("mode"), plan.get("series_id"), plan.get("follows")
+    parameters = _parameters(mode)                      # refuses a missing mode
+    if not isinstance(name, str) or name.startswith(TRIAL_PREFIX) != (mode == TRIAL):
+        raise SeriesError(f"the name of a trial, and of nothing else, begins with {TRIAL_PREFIX}")
+    if plan.get("counts_for_acceptance") is not (mode == ACCEPTANCE):
+        raise SeriesError("the plan does not say what its mode counts for")
+    if mode == TRIAL and follows is not None:
+        raise SeriesError("a trial follows no series")
+    combinations = [follows["combination"]] if follows else list(COMBINATIONS)
+    if plan.get("parameters") != parameters or plan.get("combinations") != combinations or (
+            plan.get("runs") != _runs(name, combinations,
+                                      parameters["valid_runs_per_combination"])):
+        raise SeriesError(f"these are not the runs and parameters of mode {mode}")
 
 
 def _digest(data: bytes) -> str:
@@ -153,6 +210,7 @@ def _checkpoint(series_id: str, event: dict) -> bytes:
     return _canonical({
         "series_id": series_id, "n": event["n"], "at": event["at"], "event": event["event"],
         "run_id": event.get("run_id"), "sha256": event["sha256"],
+        **({"mode": event["mode"]} if "mode" in event else {}),
         **{key: result[key] for key in ("valid", "outcome", "signal") if key in result}}) + b"\n"
 
 
@@ -247,8 +305,10 @@ def evaluate(plan: dict, events: list[dict]) -> dict:
         elif after["action"] == "close":
             closed.setdefault(run["combination"], entry)
         elif run["run_id"] not in replaced and run["combination"] not in closed:
-            if per_combination[run["combination"]] >= MAX_REPLACEMENTS_PER_COMBINATION or (
-                    len(replaced) >= MAX_REPLACEMENTS):
+            allowed = plan["parameters"]                # ``check_plan``: those of the mode
+            if per_combination[run["combination"]] >= (
+                    allowed["max_replacements_per_combination"]) or (
+                    len(replaced) >= allowed["max_replacements"]):
                 stops.append({**entry, "reason": "replacement_limit"})
             elif replacement is None:
                 number = len(plan["runs"]) + len(replaced) + 1
@@ -278,10 +338,12 @@ def evaluate(plan: dict, events: list[dict]) -> dict:
     else:
         status = "complete"
     signals = [signal for run in done if (signal := _unfavourable(run))]
-    complete = status == "complete" and not signals and all(
+    accepting = plan.get("mode") == ACCEPTANCE          # a trial never counts
+    complete = accepting and status == "complete" and not signals and all(
         n == plan["parameters"]["valid_runs_per_combination"] for n in counted.values())
     return {
-        "series_id": plan["series_id"], "status": status,
+        "series_id": plan["series_id"], "mode": plan.get("mode"),
+        "counts_for_acceptance": accepting, "status": status,
         "next": following if status == "ready" else None,
         "stops": stops, "blocks": blocks, "closed": list(closed.values()),
         "signals": signals,
@@ -314,6 +376,13 @@ class Series:
         if not events or events[0]["event"] != "plan" or events[0]["plan_sha256"] != _digest(raw):
             raise IntegrityLost("the plan is not the one the journal began with")
         self.plan = json.loads(raw)
+        try:
+            check_plan(self.plan)
+        except SeriesError as exc:
+            raise IntegrityLost(f"the plan is no plan of this protocol: {exc}") from None
+        if (events[0].get("mode"), self.directory.name) != (
+                self.plan["mode"], self.plan["series_id"]):
+            raise IntegrityLost("plan, journal and directory name different series")
 
     @staticmethod
     def _checkpoint_of(directory: Path) -> Path:
@@ -321,18 +390,27 @@ class Series:
 
     @classmethod
     def create(cls, directory: Path | str, *, configuration: dict, checksums: dict,
-               git: dict, follows: tuple[Path | str, str] | None = None) -> Series:
+               git: dict, follows: tuple[Path | str, str] | None = None,
+               mode: str = ACCEPTANCE) -> Series:
         """Fix the plan. ``follows``: a new, complete series for one
         combination that was closed in another series."""
-        directory = Path(directory).resolve()
+        directory = outside_archives(directory)
+        parameters = _parameters(mode)
         if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", directory.name):
             raise SeriesError("the directory name is the series id: a-z, 0-9 and -")
+        if directory.name.startswith(TRIAL_PREFIX) != (mode == TRIAL):
+            raise SeriesError(
+                f"the name of a trial, and of nothing else, begins with {TRIAL_PREFIX}")
+        if mode == TRIAL and follows is not None:
+            raise SeriesError("a trial follows no series")
         if cls._checkpoint_of(directory).exists():
             raise IntegrityLost(f"there was a series {directory.name}: its checkpoint exists, "
                                 "and a series is never made again")
         combinations, link = list(COMBINATIONS), None
         if follows is not None:
             earlier, combination = cls(follows[0]), follows[1]
+            if earlier.plan["mode"] != ACCEPTANCE:
+                raise SeriesError("a trial never counts: no series follows it")
             state = earlier.state()
             if combination not in [entry["combination"] for entry in state["closed"]]:
                 raise SeriesError(f"{combination} was not closed in {state['series_id']}")
@@ -349,30 +427,27 @@ class Series:
             try:
                 state = cls(path).state()
                 others.append({key: state[key] for key in (
-                    "series_id", "status", "journal_head", "signals")})
+                    "series_id", "mode", "status", "journal_head", "signals")})
             except IntegrityLost as exc:
-                others.append({"series_id": path.name, "status": "integrity_lost",
+                others.append({"series_id": path.name, "mode": None, "status": "integrity_lost",
                                "journal_head": None, "signals": None,
                                "reason": str(exc)})
-        order = [(c, n) for n in range(1, REPETITIONS + 1) for c in combinations]
         plan = {
-            "series_id": directory.name, "created_utc": _now(), "combinations": combinations,
-            "parameters": {"valid_runs_per_combination": REPETITIONS,
-                           "max_replacements_per_combination": MAX_REPLACEMENTS_PER_COMBINATION,
-                           "max_replacements": MAX_REPLACEMENTS},
+            "series_id": directory.name, "mode": mode,
+            "counts_for_acceptance": mode == ACCEPTANCE,
+            "created_utc": _now(), "combinations": combinations, "parameters": parameters,
             "configuration": configuration, "file_sha256": checksums, "git": git,
             "follows": link, "other_series": others,
-            "runs": [{"number": i, "run_id": f"{directory.name}-{i:03d}", "combination": c,
-                      "scenario": c.split("-L")[0], "level": int(c.split("-L")[1]),
-                      "repetition": n, "replaces": None, "replacement_reason": None}
-                     for i, (c, n) in enumerate(order, start=1)]}
+            "runs": _runs(directory.name, combinations,
+                          parameters["valid_runs_per_combination"])}
+        check_plan(plan)
         raw = json.dumps(plan, indent=1, sort_keys=True, allow_nan=False).encode()
         directory.mkdir(parents=True, exist_ok=True)
         if any(directory.iterdir()):
             raise SeriesError("the directory of a new series must be empty")
         (directory / "runs").mkdir()
         _create(directory / "plan.json", raw)
-        line = cls._line([], "plan", plan_sha256=_digest(raw))
+        line = cls._line([], "plan", plan_sha256=_digest(raw), mode=mode)
         _create(directory / "journal.jsonl", line)
         _create(cls._checkpoint_of(directory), _checkpoint(directory.name, json.loads(line)))
         return cls(directory)
@@ -481,10 +556,18 @@ class Series:
             self._lock.close()
             self._lock = None
 
-    def start(self, configuration: dict, checksums: dict) -> dict | None:
+    def require(self, mode: str) -> None:
+        """Refuse a series of another mode; nothing is written."""
+        if self.plan["mode"] != mode:
+            raise SeriesError(f"{self.plan['series_id']} is a series of mode "
+                              f"{self.plan['mode']}, not {mode}")
+
+    def start(self, configuration: dict, checksums: dict, *,
+              mode: str = ACCEPTANCE) -> dict | None:
         """Record the start of the next run and return it; ``None`` when the
         series may not go on (see ``state``). A run that was started before
         and never finished is first recorded as interrupted."""
+        self.require(mode)
         self._hold()
         self.verify()
         if _canonical(configuration) != _canonical(self.plan["configuration"]):
@@ -504,7 +587,7 @@ class Series:
             raise SeriesError(f"{run_id} is not the open run")
         try:
             raw = RawData(self._raw_path(run_id), series_id=self.plan["series_id"],
-                          run_id=run_id)
+                          run_id=run_id, mode=self.plan["mode"])
         except FileExistsError:
             raise SeriesError(f"{run_id} has raw data, which is never overwritten") from None
         _sync_directory(self.directory / "runs")
@@ -562,7 +645,8 @@ class Series:
             "largest_gap": largest and {"lower_s": largest["lower_s"],
                                         "upper_s": largest["conservative_s"]},
             "slow_commits": record.get("slow_commits")}
-        raw = json.dumps({**record, "series_id": self.plan["series_id"], "planned": run,
+        raw = json.dumps({**record, "series_id": self.plan["series_id"],
+                          "mode": self.plan["mode"], "planned": run,
                           "registered": summary},
                          separators=(",", ":"), default=str).encode()
         _create(self.directory / "runs" / f"{run_id}.json", raw)
@@ -608,7 +692,9 @@ class Series:
                 for name, chosen in (("valid_runs", valid), ("all_runs", runs))}
         return {**state, "largest_gap_per_combination": table, "follows": self.plan["follows"],
                 "other_series": self.plan["other_series"],
-                "note": "criteria_met is no acceptance; the owner decides"}
+                "note": "criteria_met is no acceptance; the owner decides"
+                if state["counts_for_acceptance"] else
+                "a trial: no acceptance evidence, and criteria_met is never true"}
 
     def write_summary(self) -> None:
         summary = json.dumps(self.summary(), indent=1, default=str)
@@ -627,6 +713,9 @@ def main(arguments: list[str]) -> None:
         case ["plan", directory]:
             series = Series.create(directory, configuration=configuration(),
                                    checksums=checksums(), git=git_state())
+        case ["trial", directory]:
+            series = Series.create(directory, configuration=configuration(),
+                                   checksums=checksums(), git=git_state(), mode=TRIAL)
         case ["plan", directory, "--follows", earlier, combination]:
             series = Series.create(directory, configuration=configuration(),
                                    checksums=checksums(), git=git_state(),

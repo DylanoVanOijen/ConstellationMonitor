@@ -7475,8 +7475,8 @@ are not affected.
 | | What it is | What it shows | State |
 | --- | --- | --- | --- |
 | Measurement setup | the rules of (14) and (15) | how a result will be judged | approved 2026-12-28; no acceptance of code or results |
-| Test infrastructure | code for measurement, classification, plan and register, with synthetic tests | that the code follows (14) and (15) | written and reviewed, and part of the commit that contains this text; the shortcomings found in the reviews are corrected, see below; **not formally accepted** |
-| Trial run | a few runs of the final code on the test database, never counted | that measurement and register work together | **not made**; needs separate permission |
+| Test infrastructure | code for measurement, classification, plan and register, with synthetic tests | that the code follows (14) and (15) | written and reviewed, and committed in `1a5bb86`; the shortcomings found in the reviews are corrected, see below; the additions for the trial run are written later and not committed when this text is written; **not formally accepted** |
+| Trial run | every combination once with the final code on the test database, in a mode of its own, never counted | that measurement and register work together under the tested conditions | **not made**; needs separate permission |
 | Formal acceptance | one series with a fixed plan, then the owner's decision | evidence for PG-G11 (LL2) | **not made**; needs separate permission |
 
 The two pilots (12) and (13) used earlier versions of the code. They are not
@@ -7491,10 +7491,13 @@ and where the archives are published is OPEN.
 
 *Files* (all in `backend/tests/`): `pg_g11_support.py` (harness, computation,
 classification), `pg_g11_series.py` (plan, register, replacement and block),
-`test_wp6b4_pg_g11_pilot.py` (measurement; pilot and acceptance test, both
-opt-in) and `test_wp6b4_pg_g11_protocol.py` (synthetic tests). The acceptance
-test is skipped unless `CM_PG_G11_ACCEPTANCE_SERIES` is set, and fails before
-any measurement when the directory it names has no plan.
+`pg_g11_trial.py` (comparison and checks for the trial run),
+`test_wp6b4_pg_g11_pilot.py` (measurement; pilot, trial and acceptance test,
+all opt-in), and `test_wp6b4_pg_g11_protocol.py` and
+`test_wp6b4_pg_g11_trial.py` (synthetic tests). The acceptance test is
+skipped unless `CM_PG_G11_ACCEPTANCE_SERIES` is set, and the trial test unless
+`CM_PG_G11_TRIAL_SERIES` is set. Both fail before any measurement when the
+directory they name has no plan.
 
 *Shortcomings found in the review of 2026-12-28, corrected the same day* and
 tested on synthetic data only:
@@ -7516,6 +7519,13 @@ longer depends on `assert`, so it holds under `python -O`; and the checksums
 in the plan cover the whole application and every test module that a
 measurement loads.
 
+*Found and corrected later the same day, while the trial mode was written:*
+the writer of the raw data could hang while it was being closed, when an item
+was offered at that moment. Such an item is now counted as too late and the
+writer ends. This is a correction of the test infrastructure, tested on
+synthetic data only. It does not show that every possible problem at shutdown
+is excluded.
+
 *What remains:*
 
 - A directory and its checkpoint that are changed **together** are not
@@ -7529,12 +7539,184 @@ measurement loads.
   read at the end of the run, so a killed process leaves none.
 - A pause of the whole virtual machine can stop the monotonic clock without
   a trace. The wall clock then steps forward; an exceedance it shows blocks.
+- *Hard stop.* A process that is killed need not leave a result file. The mode
+  can then still stand in the plan, the journal and the checkpoint, and in the
+  raw file if that was already made. A missing result file is never evidence
+  of a successful run: the run stays open, and the next start in the same mode
+  registers it as broken off, which blocks the series.
+- *Other database sessions.* The check of the environment before or after a
+  run is a snapshot: it says nothing about the time in between. Without
+  sufficient database privileges it can miss sessions of other roles, and so
+  can the watch on sessions during a run. That neither finds another session
+  is therefore no guarantee that there was none.
 - The final code has not made a real run. Whether writing during the run
-  influences the measurement must be looked at in the trial run.
+  influences the measurement must be looked at in the trial run; the
+  comparison for it is written and not run, see below.
+
+*The trial run: mode, diagnosis and limits* [added 2026-12-28 at the owner's
+instruction; no decision number]. Three labels keep apart what is what:
+
+- **EXISTING REQUIREMENT**: a rule of (14) or (15). It holds unchanged for an
+  acceptance series, and also in a trial, except for the number of runs and
+  the replacement.
+- **IMPLEMENTED**: present in the test code and tested on synthetic data
+  only.
+- **TRIAL ARRANGEMENT**: new, for the trial run only. It adds nothing to the
+  acceptance protocol and changes nothing in it.
+
+*(a) Separation from the formal acceptance run* [TRIAL ARRANGEMENT;
+IMPLEMENTED].
+
+- Every series has a mode, `trial` or `acceptance`, that is fixed when it is
+  made. It stands in the plan, the journal (the register), the checkpoint,
+  the raw data and the result of a run, as far as these files were made; see
+  the hard stop under "What remains".
+- An acceptance series follows the numbers of runs and the replacement rules
+  of (14) and (15): five valid runs per combination [EXISTING REQUIREMENT].
+  The plan of a trial has one run for each of the 11 combinations. A plan
+  whose runs or parameters do not belong to its mode gives `integrity_lost`.
+- The name of a trial series begins with `trial-`. No other series may have
+  such a name.
+- The acceptance test refuses the plan of a trial, and the trial test that of
+  an acceptance series. The refusal comes before a database connection is
+  asked for and before anything is written.
+- A trial never gets `criteria_met`, also not when every run is valid and
+  within its limits.
+- A trial cannot continue, follow or replace an acceptance series, and no
+  acceptance series can follow a trial. Its runs never count for one. The
+  plan of a later series beside it in the same parent directory names the
+  trial with its mode, status and signals; a series elsewhere does not, so a
+  report must then name it.
+- Limits, outcomes, signals, blocks and integrity checks are those of (14)
+  and (15) [EXISTING REQUIREMENT]. Only the number of runs and the replacement
+  differ. The replacement rules do not apply to a trial: it replaces
+  **nothing**, and a technical fault stops it as the table below says. For an
+  acceptance series they stay as they are.
+
+What an unfavourable or undecided run does to a trial:
+
+| Run in the trial | Status of the trial | What follows |
+| --- | --- | --- |
+| valid, `exceeded` in A–E or in another segment of N | `stopped` | no further run; reported, not repeated away |
+| valid run of N that does not show the exceedance | `stopped` | no further run; the method cannot be trusted |
+| valid, `inconclusive` | `needs_new_series` at the end | the other combinations go on; for a trial it means a new trial, not a follow-up series |
+| invalid, with a signal `exceeded`, `inconclusive` or `unknown`, or a possible defect of the application | `blocked` | nothing starts until it is assessed; an assessment never makes a replacement possible here |
+| invalid by a fault of the measurement, without a signal | `stopped` (`replacement_limit`) | no replacement, no further run |
+| broken off | open, then `blocked` with the signal `unknown` | registered at the end of the run, or after a kill at the next start in the same mode |
+
+Every signal stays in the register, as in (15). A trial that ends in one of
+these ways has not shown that the measurement works. Its data is kept, and
+no trial run is left out of a report.
+
+*(b) Statistics of the raw data's writer* [IMPLEMENTED; diagnosis only]. The
+result of a run holds:
+
+| Statistic | Meaning |
+| --- | --- |
+| `writes`, `failed_writes`, `error` | attempts to write, one per batch of waiting items; how many failed; the kind of error |
+| `total_s`, `longest_s` | duration of all attempts together and of the longest one, with the conversion to JSON and the sync to disk |
+| `longest_queue` | the most items that waited together |
+| `items_accepted`, `items_stored`, `items_not_stored` | offered; stored; not stored for certain |
+| `items_too_late` | offered after the file was closed; part of `items_not_stored` |
+| `reference_s`, `writes_above_reference` | the reference of 100 ms, and how many attempts took longer |
+
+- No statistics at all means "not measured", for example after a kill. A
+  value 0 is a measured zero. `longest_s` is empty when nothing was written.
+- The statistics decide nothing about validity, outcome or signal. The rule
+  that a run without complete raw data is never valid is older and stands
+  apart from them [EXISTING REQUIREMENT, (14)].
+- *Comparison with and without the writer* [written, **not run**]: 300
+  heartbeat transactions of each kind, in 20 blocks in the order on, off,
+  off, on. An incomplete comparison gives no figures. The transactions follow
+  each other without a pause, a heavier load for the writer than a run is
+  expected to give.
+- **5 ms (extra median), 20 ms (extra p95) and 100 ms (one write) are
+  reference values for diagnosis. They are no new formal acceptance criteria
+  of PG-G11**, and no code rejects a run or the writer's comparison because of
+  them. The preflight check of the *trigger* keeps its own 5 and 20 ms.
+
+*(c) Overlap of the two clocks* [IMPLEMENTED; diagnosis only]. For every
+segment from the commit of heartbeat *a* to that of *b*, both clocks give an
+interval that should contain the true duration:
+
+- database clock: `[value(b) − end(a), end(b) − value(a)]`, with `end`
+  converted to the database clock by the nearest sample of the observer, the
+  latest possible moment each time. For the last segment `value(b)` is the
+  completion time;
+- monotonic clock: `[written(b) − end(a), end(b) − written(a)]`, with
+  `written` the moment right after the update of the heartbeat. The lower
+  bound is at least 0. Without `written` the begin of the transaction is
+  used, which only makes the interval wider.
+
+*Distance* = the higher of the two lower bounds − the lower of the two upper
+bounds. *Allowance* = the drift measured in that run plus its error, and
+never more than the existing maximum of 5 ms per run.
+
+| Result | Condition |
+| --- | --- |
+| `overlap` | distance ≤ 0; intervals that touch overlap |
+| `within_uncertainty` | 0 < distance ≤ allowance |
+| `contradiction` | distance > allowance |
+| `missing` | bounds are absent or unusable, the clocks do not show the same segment, or the intervals lie apart and the drift is not known; never read as agreement |
+
+A run gets the most serious result of its segments, in the order
+`contradiction`, `missing`, `within_uncertainty`, `overlap`.
+
+- It is **diagnosis only**: no fault, no signal, no outcome and no new clock
+  criterion. A `contradiction` is reported and looked into. The clock rules of
+  (14) and (15) alone decide about a run.
+- It is **no formal proof of independent clock measurements**. Both intervals
+  use the same `end` times of the harness, and the test database normally
+  runs on the same computer.
+- `overlap` does not show that the clocks are right. A shift that is small
+  against the intervals stays unseen; `unseen_shift_s` gives its largest size
+  per segment. A pause that stops or shifts both clocks alike stays unseen
+  too.
+- *Computation on the archived runs of both pilots (read only, 2026-12-28):*
+  all 1,109 segments of 88 runs overlap. Those runs have no `written`, so the
+  largest unseen shift is 2.4 s: a weak check, and no evidence for PG-G11.
+
+*(d) What a successful trial run allows as a conclusion.* It shows only that
+the measurement infrastructure works under the tested conditions. It
+
+- is **no acceptance evidence for PG-G11**, and its runs are never added to
+  those of an acceptance series;
+- shows nothing about the reliability of production or about the gap with
+  production values;
+- does **not lift SU-1**, and changes neither decision 139 nor any condition
+  of the operational release;
+- gives **no permission for operational imports**, and none for the
+  acceptance run;
+- says nothing about `ε`, `ε_max` or `B_fail`.
+
+*(e) Not done yet* [state 2026-12-28].
+
+- The new code that needs a database has **not been tested against
+  PostgreSQL**: the comparison with and without the writer, the collection of
+  the facts of the environment, and the trial test. The synthetic tests do
+  not show that it works there.
+- The fault trials F1–F4 are [PROPOSAL] and have **not been run**. Each would
+  use a throwaway trial series of its own: a valid run first, then one that is
+  disturbed on purpose.
+
+  | | Disturbance |
+  | --- | --- |
+  | F1 | the measurement is interrupted (Ctrl-C) |
+  | F2 | the process is killed; this can leave its test schema behind |
+  | F3 | the database connection of the importer is broken |
+  | F4 | the database connection of the observer is broken |
+
+  In all four the disturbed run may never be valid. They test whether the
+  measurement notices a disturbance; they do not replace PG-G14 (8).
+- The trial run itself still needs the owner's separate permission. The fault
+  trials, and any cleaning up after them such as the removal of a schema that
+  F2 left, must **each be approved separately**. This text gives none of these
+  permissions.
 
 *Open:*
 
-1. Permission for the trial run, and separately for the acceptance run.
+1. Permission for the trial run; separately for the fault trials F1–F4 and
+   for any cleaning up after them; and separately for the acceptance run.
 2. The archive of the acceptance run (proposal:
    `docs/measurements/pg-g11-acceptance/`, with the checkpoint beside it), and
    whether the archives of the pilots are added to the repository. The plan is
@@ -7542,6 +7724,12 @@ measurement loads.
    fixed version.
 3. A new series for one combination has no negative control of its own. Whether
    the control of the first series is enough, is not decided.
+4. For the trial run: when it is successful as a whole (at least the status
+   `complete` without a signal; the rest is not fixed); which run the fault
+   trials disturb (in the fixed order B at level 1 follows A); where its data
+   is stored (proposal: `docs/measurements/pg-g11-trial-1/`, outside the
+   repository for now); and whether every later change of the measurement code
+   requires a new trial run.
 
 *Dependencies, no decision here:* `ε_max`, the start-up validation and the
 question whether it covers `B_fail` (WP6b.5); PG-G14 (8); the concurrency
@@ -11850,3 +12038,4 @@ SQLAlchemy and Alembic are present).
 | 2026-12-28 | **WP6b.4: PG-G11 protocol consolidated after the code review** (documentation only in this round; test code reviewed, not changed; no measurement, trial run, acceptance run, production code or Git action; HEAD `203888d`). 6.11.9.18: (14) and (15) approved for the measurement setup; outcomes named `within_limit`, `exceeded` and `inconclusive`; at most one replacement per combination and three per series; `inconclusive` needs a new, complete series for its combination while the others go on; a possible application defect, or an unfavourable, inconclusive or unknown signal in an invalid run, blocks the series until assessed; E1 requires two committed body heartbeats, another block is a remark. (16) rewritten: test infrastructure, trial run and formal acceptance kept apart, and three known limitations of the test code. Results of the pilots, formulas, budgets and decisions A–E unchanged |
 | 2026-12-28 | **WP6b.4: three shortcomings of the PG-G11 test code corrected** (test code and documentation only; synthetic tests without a database; no measurement, trial run, acceptance run, production code or Git action; HEAD `203888d`). 6.11.9.18 (14): checkpoint outside the directory of a series and the status `integrity_lost`; raw data written during the run; after a clock fault a second judgement on monotonic times, with an unfavourable and an unknown signal kept apart, both blocking. (16): corrections and what remains. (14) and (15) stay approved for the measurement setup, which is no formal acceptance. The question about N in a follow-up series stays open. Formulas, budgets, results of the pilots and decisions A–E unchanged |
 | 2026-12-28 | **WP6b.4: criterion 3 enforced and PG-G11 status corrected** (test code and documentation; synthetic tests without a database; no measurement, trial run, acceptance run, production code or Git action; HEAD `203888d`). 6.11.9.18 (15): a signal `exceeded`, `inconclusive` or `unknown` is final for its series, also in a technically invalid run and after an assessment; it is never replaced and rules out `criteria_met`; `exceeded` stops the series, the other two need a new, complete series for the combination. (14) aligned. (16): measurement setup, test infrastructure, trial run and formal acceptance kept apart; both pilot archives are not part of the repository commit. Status of WP6b.4: started, not completed, not accepted. Formulas, budgets, results of the pilots and decisions A–E unchanged |
+| 2026-12-28 | **WP6b.4: trial mode of PG-G11 described** (documentation only in this round; no code, test, measurement, trial run, acceptance run, database, import or Git action; HEAD `1a5bb86`, with the test code of the trial mode not yet committed). 6.11.9.18 (16): the mode `trial` and its separation from an acceptance series; the handling of an unfavourable or undecided trial; the writer statistics and the overlap of the two clocks, both for diagnosis only, with 5, 20 and 100 ms as reference values and no acceptance criteria; what a successful trial run does and does not show; the code that needs a database is not tested against PostgreSQL, and the fault trials F1–F4 are not run and need separate approval. (14), (15), decisions A–E, limits, classification, replacement rules and acceptance conditions of an acceptance series, `ε`, `ε_max` and SU-1 unchanged |

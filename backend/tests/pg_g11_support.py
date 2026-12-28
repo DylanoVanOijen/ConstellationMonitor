@@ -178,7 +178,32 @@ def expected_delays(scenario: Scenario) -> list[int]:
     return wanted
 
 
+# --- The archives of the pilots ---------------------------------------------------------------
+
+_MEASUREMENTS = FilePath(__file__).resolve().parents[2] / "docs/measurements"
+ARCHIVES = (_MEASUREMENTS / "pg-g11", _MEASUREMENTS / "pg-g11-pilot-2")
+
+
+class ArchiveError(RuntimeError):
+    """The archives of the pilots are evidence: nothing is written there."""
+
+
+def outside_archives(path: FilePath | str) -> FilePath:
+    """The resolved path of something that will be written, also through a
+    link; refused when it is or lies in an archive."""
+    path = FilePath(path).resolve()
+    for archive in ARCHIVES:
+        if path.is_relative_to(archive.resolve()):
+            raise ArchiveError(f"{archive.name} is an archive and is never written to")
+    return path
+
+
 # --- Raw data, stored during the run ------------------------------------------------------
+
+
+# A reference for one write of the raw data: one interval of the observer.
+# For diagnosis only; it is no limit and never decides about a run.
+WRITE_REFERENCE = POLL
 
 
 class RawData:
@@ -186,11 +211,17 @@ class RawData:
     it was collected. ``put`` only queues; a thread writes and syncs, so the
     measured transactions do not wait for the disk. The file is new and only
     ever appended to. ``measured`` marks the end of the measuring phase: what
-    fails after it is the completion of the run, not the measurement."""
+    fails after it is the completion of the run, not the measurement.
+
+    ``statistics`` says what the writing itself did. It is counted by the
+    writing thread, so ``put`` does nothing extra."""
 
     def __init__(self, path: FilePath | str, **header):
         self.error: str | None = None
-        self._file = open(path, "xb")               # never replaces a file
+        self._taken = self._written = self._writes = self._failed = 0
+        self._longest_queue = self._above = 0
+        self._total, self._longest = 0.0, None
+        self._file = open(outside_archives(path), "xb")     # never replaces a file
         self._n = 0
         self._write([("header", header)])
         self._queue: queue.SimpleQueue = queue.SimpleQueue()
@@ -231,18 +262,55 @@ class RawData:
         going = True
         while going:
             items = [self._queue.get()]
-            while not self._queue.empty():
+            # What arrives after ``None`` stays in the queue: it is too late.
+            while items[-1] is not None and not self._queue.empty():
                 items.append(self._queue.get())
             if items[-1] is None:
                 going = False
                 items.pop()
+            if not items:
+                continue
+            self._taken += len(items)
+            self._longest_queue = max(self._longest_queue, len(items))
+            # After an error nothing more is written, so the mark of
+            # ``measured`` cannot follow a hole.
+            if self.error is not None:
+                continue
+            begun = time.monotonic()
             try:
-                # After an error nothing more is written, so the mark of
-                # ``measured`` cannot follow a hole.
-                if self.error is None and items:
-                    self._write(items)
+                self._write(items)
+                self._written += len(items)
             except Exception as exc:  # noqa: BLE001 - the missing mark shows it
                 self.error = type(exc).__name__
+                self._failed += 1
+            took = time.monotonic() - begun
+            self._writes += 1
+            self._total += took
+            self._longest = took if self._longest is None else max(self._longest, took)
+            self._above += took > WRITE_REFERENCE
+
+    def statistics(self) -> dict:
+        """What the writing did, once the file is closed. No statistics at
+        all (``None`` in a record) means: not measured. Here 0 is a measured
+        zero, and ``None`` a value that does not exist: without a write there
+        is no longest write.
+
+        ``writes``: attempts to write, one batch of waiting items each, with
+        the failed ones; the header, before the run, is not one of them.
+        ``total_s`` and ``longest_s``: their duration, of the conversion to
+        JSON, the write and the sync. ``longest_queue``: the most items that
+        waited together; only a write shortens the queue, so this is seen
+        when a batch is taken. ``items_not_stored``: accepted, but not in the
+        file for certain, also what came after the file was closed."""
+        if self._thread.is_alive():
+            raise RuntimeError("the raw data is still being written")
+        late = self._queue.qsize()
+        return {"writes": self._writes, "failed_writes": self._failed, "error": self.error,
+                "total_s": self._total, "longest_s": self._longest,
+                "longest_queue": self._longest_queue,
+                "items_accepted": self._taken + late, "items_stored": self._written,
+                "items_not_stored": self._taken + late - self._written, "items_too_late": late,
+                "reference_s": WRITE_REFERENCE, "writes_above_reference": self._above}
 
 
 class Stream(list):
@@ -923,11 +991,96 @@ def monotonic_check(scenario: Scenario, transactions: list[dict], events: list[d
         kind, limit = ("terminal", 2 * W) if b is writes[-1] else _kind(a, b, between)
         lower = max(0.0, b.get("written", b["begin"]) - a["end"])
         upper = b["end"] - a.get("written", a["begin"])
-        found.append({"kind": kind, "lower_s": lower, "upper_s": upper, "limit_s": limit,
+        found.append({"kind": kind, "from_value": a["heartbeat"], "lower_s": lower,
+                      "upper_s": upper, "limit_s": limit,
+                      "exact_start": "written" in a, "exact_end": "written" in b,
                       "outcome": classify(lower, upper, limit)})
     intended = "suppressed" if scenario.suppress else None
     return {"reliable": True, "reason": None, "segments": found,
             "unexpected": worst(s["outcome"] for s in found if s["kind"] != intended)}
+
+
+OVERLAP, UNCERTAIN, CONTRADICTION, MISSING = (
+    "overlap", "within_uncertainty", "contradiction", "missing")
+
+
+def clock_overlap(result: dict | None, monotonic: dict | None) -> dict:
+    """Do the database clock and the monotonic clock agree on every segment?
+    For diagnosis only: no fault, no signal, no criterion.
+
+    For a segment from the commit of ``a`` to that of ``b``:
+
+    * database clock (``analyse``): ``[value(b) - late(a), late(b) - value(a)]``
+      with ``late(x)`` the ``end`` of ``x`` on that clock, by ``m0`` and
+      ``clock`` of the nearest sample;
+    * monotonic clock (``monotonic_check``):
+      ``[written(b) - end(a), end(b) - written(a)]``.
+
+    Both hold the real duration, so ``apart_s``, the higher lower bound minus
+    the lower upper bound, is 0 or less if the clocks agree:
+
+    * ``overlap``: ``apart_s`` <= 0; touching is overlap;
+    * ``within_uncertainty``: apart, by no more than the drift that was
+      measured in this run with its own error, and never more than the
+      existing ``MAX_DRIFT``. The uncertainty of the conversion and the
+      commits are in the bounds already;
+    * ``contradiction``: further apart. One of the clocks is wrong;
+    * ``missing``: bounds are absent or unusable, or the clocks do not show
+      the same segment. Never read as agreement.
+
+    ``unseen_shift_s``: the largest shift of one clock within the segment that
+    could still leave an overlap, so what this comparison cannot see."""
+    def missing(reason: str, **segment) -> dict:
+        return {**segment, "state": MISSING, "reason": reason, "apart_s": None,
+                "unseen_shift_s": None}
+
+    def bounds(segment: dict | None) -> tuple[float, float] | None:
+        try:
+            lower, upper = segment["lower_s"], segment["upper_s"]
+            classify(lower, upper, 1.0)             # only to check: finite, in order
+        except (KeyError, TypeError, ValueError):
+            return None
+        return lower, upper
+
+    def keyed(segments: list[dict]) -> dict:
+        """By the heartbeats at both ends: the clocks may not count alike."""
+        values = [s.get("from_value") for s in segments]
+        return {(a, b): s for a, b, s in zip(values, [*values[1:], "terminal"], segments)
+                if a is not None}
+
+    walls = keyed((result or {}).get("segments") or [])
+    reliable = (monotonic or {}).get("reliable") is True
+    real = keyed(monotonic["segments"]) if reliable else {}
+    clock = (result or {}).get("clock") or {}
+    drift = [clock.get("drift_s"), clock.get("drift_error_s")]
+    known = all(isinstance(v, int | float) and math.isfinite(v) for v in drift)
+    allowed = min(abs(drift[0]) + drift[1], MAX_DRIFT) if known else None
+    found = []
+    for key in [*walls, *(key for key in real if key not in walls)]:
+        name = {"from_value": key[0], "kind": (walls.get(key) or real.get(key)).get("kind")}
+        wall, mono = bounds(walls.get(key)), bounds(real.get(key))
+        if wall is None or mono is None:
+            absent = [text for text, value in (("database", wall), ("monotonic", mono))
+                      if value is None]
+            found.append(missing(f"no usable bounds of the {' and the '.join(absent)} clock",
+                                 **name))
+            continue
+        apart = max(wall[0], mono[0]) - min(wall[1], mono[1])
+        entry = {**name, "reason": None, "apart_s": apart,
+                 "unseen_shift_s": max(mono[1] - wall[0], wall[1] - mono[0])}
+        if apart <= 0:
+            entry["state"] = OVERLAP
+        elif allowed is None:
+            entry = missing("apart, and the drift of this run is not known", **name)
+        else:
+            entry["state"] = UNCERTAIN if apart <= allowed else CONTRADICTION
+        found.append(entry)
+    counts = {state: sum(s["state"] == state for s in found)
+              for state in (OVERLAP, UNCERTAIN, CONTRADICTION, MISSING)}
+    state = next((state for state in (CONTRADICTION, MISSING, UNCERTAIN) if counts[state]),
+                 OVERLAP if found else MISSING)
+    return {"state": state, "counts": counts, "allowed_s": allowed,
+            "monotonic_reason": (monotonic or {}).get("reason"), "segments": found}
 
 
 def slow_commits(result: dict) -> list[dict]:

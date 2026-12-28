@@ -1,5 +1,5 @@
 """WP6b.4: the measurement of PG-G11 (implementation design 6.11.9.18 (6),
-(13)-(15)). Two opt-in tests share one measurement:
+(13)-(15)). Three opt-in tests share one measurement:
 
 * ``test_pg_g11_pilot``, with ``CM_PG_G11_PILOT_OUTPUT`` naming the directory
   of the raw data. A pilot is never acceptance evidence, so an exceedance is
@@ -7,6 +7,9 @@
 * ``test_pg_g11_acceptance``, with ``CM_PG_G11_ACCEPTANCE_SERIES`` naming a
   series that already has a plan (``pg_g11_series``). It makes the runs of
   that plan and nothing else, and needs the owner's separate permission.
+* ``test_pg_g11_trial``, with ``CM_PG_G11_TRIAL_SERIES`` naming a series of
+  mode ``trial``: every combination once, through the same register. It never
+  counts for the acceptance, and each of these two refuses the other's plan.
 
 The computation is checked without a database, here and in
 ``test_wp6b4_pg_g11_protocol.py``.
@@ -24,8 +27,10 @@ import platform
 import statistics
 import subprocess
 import time
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import psycopg
 import pytest
@@ -47,9 +52,10 @@ from pg_g11_support import (
     LIMIT_CONSERVATIVE, LIMIT_EXACT, MAX_CLOCK_UNCERTAINTY, MAX_DRIFT, MAX_POLL_UNCERTAINTY,
     PILOT, PILOT_ENV, POLL, R, SAMPLE_FIELDS, SCENARIOS, T, W, W_STMT, CommitLog, Harness,
     Observer, RawData, SessionWatch, analyse, b_bounded, body_timing, check_log, check_run,
-    expected_delays, expected_transactions, fault, judge, monotonic_check, slow_commits,
-    suspend_clock)
-from pg_g11_series import COMBINATIONS, MAX_REPLACEMENTS, REPETITIONS, Series
+    clock_overlap, expected_delays, expected_transactions, fault, judge, monotonic_check,
+    outside_archives, slow_commits, suspend_clock)
+from pg_g11_series import ACCEPTANCE, COMBINATIONS, MAX_REPLACEMENTS, REPETITIONS, TRIAL, Series
+from pg_g11_trial import RawSwitch, compare_writer, database_facts, local_facts
 from request_register_support import run_row, scalar, source_and_run
 from test_ll2_http_transport import certificate, make, serve  # noqa: F401  (fixtures)
 from test_wp6b2_transaction_budget import (  # noqa: F401  (registry: fixture)
@@ -60,6 +66,7 @@ from transaction_budget_support import (  # noqa: F401  (no_real_client: autouse
 OUTPUT_VARIABLE = "CM_PG_G11_PILOT_OUTPUT"
 RUNS_VARIABLE = "CM_PG_G11_PILOT_RUNS"          # which runs, default 1 to 5
 SERIES_VARIABLE = "CM_PG_G11_ACCEPTANCE_SERIES"
+TRIAL_VARIABLE = "CM_PG_G11_TRIAL_SERIES"
 TRIGGER_VARIABLE = "CM_PG_G11_PILOT_TRIGGER"    # 0: control runs without the trigger
 opt_in = pytest.mark.skipif(
     not os.environ.get(OUTPUT_VARIABLE),
@@ -80,7 +87,7 @@ RELEVANT_FILES = (
         "auth_support.py", "conftest.py", "fixtures/ll2/api_throttle.json",
         "fixtures/ll2/launch_without_payloads.json", "ingestion_support.py", "ll2_fake.py",
         "ll2_https_server.py", "pg_g11_series.py", "pg_g11_support.py",
-        "postgres_test_database.py", "request_register_support.py",
+        "pg_g11_trial.py", "postgres_test_database.py", "request_register_support.py",
         "test_ll2_http_transport.py", "test_wp6b2_transaction_budget.py",
         "test_wp6b4_pg_g11_pilot.py", "transaction_budget_support.py")))
 
@@ -225,7 +232,7 @@ def test_the_block_moments_of_e1_leave_room_around_every_threshold() -> None:
 
 
 def _save(name: str, data: dict) -> None:
-    directory = Path(os.environ[OUTPUT_VARIABLE])
+    directory = outside_archives(os.environ[OUTPUT_VARIABLE])
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{name}.json"
     assert not path.exists(), f"{path} exists: a run is never overwritten"
@@ -369,6 +376,33 @@ def test_the_cost_of_the_trigger(pg) -> None:  # noqa: F811
     _save("trigger-overhead", result)
     assert result["extra_median_s"] <= OVERHEAD_MEDIAN
     assert result["extra_p95_s"] <= OVERHEAD_P95
+
+
+@opt_in
+def test_the_cost_of_the_writer(pg) -> None:  # noqa: F811
+    """The same for the writer of the raw data (``compare_writer``). The
+    harness records every transaction in both kinds of blocks; only with the
+    writer does the record go to disk. No reference value decides here: the
+    test fails only if the comparison itself cannot be used."""
+    _, run_id = source_and_run(pg)
+    directory = outside_archives(os.environ[OUTPUT_VARIABLE]) / "writer-blocks"
+    directory.mkdir(parents=True)                       # new: never mixed with another
+    switch = RawSwitch()
+    harness = Harness(SCENARIOS["A"], LEVELS[0], None, switch)
+    with budget_engine(pg, PILOT) as engine, Session(engine) as db:
+        harness.attach(SimpleNamespace(session_factory=db))
+        result = compare_writer(lambda: production_heartbeat(db, run_id), switch, directory)
+    _save("writer-overhead", result)
+    assert result["usable"], result["problems"]
+
+
+@opt_in
+def test_the_environment_of_a_trial(pg) -> None:  # noqa: F811
+    """What ``pg_g11_trial.environment`` judges; may be repeated."""
+    with pg() as db:
+        facts = {"local": local_facts(), "database": database_facts(db.connection())}
+        db.rollback()
+    _save(f"environment-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}", facts)
 
 
 # --- The measurement ----------------------------------------------------------------------------
@@ -527,6 +561,7 @@ def _measure(pg, registry, serve, make, monkeypatch, key, level, raw) -> dict:  
         "scenario": key, "title": scenario.title, "level": level,
         "valid": not faults, "faults": faults, "judgement": judgement,
         "monotonic": monotonic, "suspended_s": suspended,
+        "clock_overlap": clock_overlap(result, monotonic),
         "slow_commits": slow_commits(result) if result else None, "started_utc": started,
         "duration_s": ended - begun, "load_average": load, "late_polls": observer.late,
         "session_looks": watch.looks, "other_sessions": len(foreign),
@@ -542,7 +577,7 @@ def _measure(pg, registry, serve, make, monkeypatch, key, level, raw) -> dict:  
 @pytest.mark.parametrize("key, level, run", CASES)
 def test_pg_g11_pilot(measure, key, level, run) -> None:
     name = f"{key}-L{level}-run{run}"
-    directory = Path(os.environ[OUTPUT_VARIABLE])
+    directory = outside_archives(os.environ[OUTPUT_VARIABLE])
     directory.mkdir(parents=True, exist_ok=True)
     with RawData(directory / f"{name}.raw.jsonl", name=name) as raw:
         record = measure(key, level, raw)
@@ -552,12 +587,23 @@ def test_pg_g11_pilot(measure, key, level, run) -> None:
 
 
 def acceptance_run(series: Series, measure_run) -> dict | None:
+    """The next run of an acceptance series; a trial is refused."""
+    return _planned_run(series, measure_run, ACCEPTANCE)
+
+
+def trial_run(series: Series, measure_run) -> dict | None:
+    """The next run of a trial; an acceptance series is refused."""
+    return _planned_run(series, measure_run, TRIAL)
+
+
+def _planned_run(series: Series, measure_run, mode: str) -> dict | None:
     """Make the next run of the plan. Its start is recorded before it begins,
     its raw data while it is collected, and its end in every case; ``None``
     when the series may not go on."""
-    run = series.start(configuration(), checksums())
+    run = series.start(configuration(), checksums(), mode=mode)
     if run is None:
         return None
+    raw = None
     record: dict = {"scenario": run["scenario"], "level": run["level"], "faults": [
         fault("interrupted", "the measurement gave no record")]}
     try:
@@ -567,7 +613,11 @@ def acceptance_run(series: Series, measure_run) -> dict | None:
         record["faults"] = [fault("interrupted", type(exc).__name__)]
         raise
     finally:
-        state = series.finish(run["run_id"], record)
+        writer = None                       # not measured: no writer, or it did not end
+        if raw is not None:
+            with suppress(RuntimeError):    # never at the cost of the registration
+                writer = raw.statistics()
+        state = series.finish(run["run_id"], {**record, "writer": writer})
     return next(r for r in state["runs"] if r["run_id"] == run["run_id"])
 
 
@@ -576,17 +626,47 @@ SLOTS = range(len(COMBINATIONS) * REPETITIONS + MAX_REPLACEMENTS
               if os.environ.get(SERIES_VARIABLE) else 1)
 
 
+def _series(variable: str, mode: str):
+    series = Series(os.environ[variable])
+    series.require(mode)
+    return series
+
+
+@pytest.fixture
+def acceptance_series():
+    """Named before ``measure`` in a test, so that a trial is refused before
+    there is a database connection."""
+    series = _series(SERIES_VARIABLE, ACCEPTANCE)
+    yield series
+    series.release()
+
+
+@pytest.fixture
+def trial_series():
+    series = _series(TRIAL_VARIABLE, TRIAL)
+    yield series
+    series.release()
+
+
+def _next(run_next, series: Series, measure) -> None:
+    run = run_next(series, measure)
+    if run is None:
+        pytest.skip(f"no further run: the series is {series.state()['status']}")
+    assert run["valid"] and run["follow_up"] is None, (run["faults"], run["follow_up"])
+
+
 @pytest.mark.skipif(not os.environ.get(SERIES_VARIABLE), reason=(
     f"opt-in formal PG-G11 series: needs permission and a plan in {SERIES_VARIABLE}"))
 @pytest.mark.parametrize("slot", SLOTS)
-def test_pg_g11_acceptance(measure, slot) -> None:
+def test_pg_g11_acceptance(acceptance_series, measure, slot) -> None:
     assert WITH_TRIGGER, "an acceptance run needs the trigger"
-    series = Series(os.environ[SERIES_VARIABLE])
-    try:
-        run = acceptance_run(series, measure)
-        state = series.state()
-    finally:
-        series.release()
-    if run is None:
-        pytest.skip(f"no further run: the series is {state['status']}")
-    assert run["valid"] and run["follow_up"] is None, (run["faults"], run["follow_up"])
+    _next(acceptance_run, acceptance_series, measure)
+
+
+@pytest.mark.skipif(not os.environ.get(TRIAL_VARIABLE), reason=(
+    f"opt-in PG-G11 trial: needs permission and a trial plan in {TRIAL_VARIABLE}"))
+@pytest.mark.parametrize(
+    "slot", range(len(COMBINATIONS) if os.environ.get(TRIAL_VARIABLE) else 1))
+def test_pg_g11_trial(trial_series, measure, slot) -> None:
+    assert WITH_TRIGGER, "a trial tries out the measurement with its trigger"
+    _next(trial_run, trial_series, measure)
