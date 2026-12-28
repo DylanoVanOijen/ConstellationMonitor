@@ -76,7 +76,9 @@ class LL2Settings:
     api_key: str | None = field(default=None, repr=False)
     page_size: int = MAX_PAGE_SIZE
     connect_timeout_seconds: float = 10.0
-    read_timeout_seconds: float = 60.0
+    read_timeout_seconds: float = 30.0
+    # Total deadline of one HTTP attempt, enforced by the client (WP6b.3).
+    http_deadline_seconds: float = 190.0
     commit_lag: timedelta = timedelta(minutes=5)
     overlap: timedelta = timedelta(minutes=15)
     max_clock_skew: timedelta = timedelta(minutes=5)
@@ -124,7 +126,10 @@ class LL2Settings:
                 _positive_int(environ, "LL2_CONNECT_TIMEOUT_SECONDS", 10)
             ),
             read_timeout_seconds=float(
-                _positive_int(environ, "LL2_READ_TIMEOUT_SECONDS", 60)
+                _positive_int(environ, "LL2_READ_TIMEOUT_SECONDS", 30)
+            ),
+            http_deadline_seconds=float(
+                _positive_int(environ, "LL2_HTTP_DEADLINE_SECONDS", 190)
             ),
             commit_lag=timedelta(
                 minutes=_positive_int(environ, "LL2_COMMIT_LAG_MINUTES", 5)

@@ -14,7 +14,11 @@ passed, 0 failed, 0 errors, 1 skipped; BG-9 measured, 6.11.9.17; status
 update of 2026-12-24 on the formal acceptance below). WP6b.1 and WP6b.2
 are completed and committed together in
 `a0ba294ee8bb504d9276ae44148443f72f9571c1`. The acceptance sets no `ε_max` (open, WP6b.5) and gives no
-operational release. WP6b.3–WP6b.5 are not started. WP6a is not
+operational release. WP6b.3 is implemented and its agreed verification
+is completed (2026-12-28; status update of that date below, record in
+6.11.9.13); it is formally accepted by the owner (2026-12-28), but not
+committed or pushed (before 2026-12-28: not started). WP6b.4 and WP6b.5 are
+not started. WP6a is not
 operational before WP6b (decision 139; SU-1 active). WP7 and WP8 are
 not started. PostgreSQL 16 is the only supported database version of
 the first release (project owner decision, 2026-12-23; 6.10, O-30);
@@ -561,6 +565,23 @@ Changed are acceptance criteria of WP6b.3: HT-6 is extended, HT-7 is
 redefined for Option B2, HT-8 … HT-17 are new, and the other HT
 descriptions are more precise (6.11.9.13).
 
+*Status update (2026-12-28, WP6b.3 implemented and verified;
+documentation only).* The implementation of WP6b.3 (steps 1–5,
+6.11.9.10) and the agreed verification (step 6) are completed. HT-14,
+which was still unproven after step 5, is proven with real heartbeats on
+PostgreSQL 16.4. The regression selection of WP6b.3 gave 1169 passed,
+0 failed, 0 skipped. Test set-up, results and remaining limitations are
+in 6.11.9.13 ("Verification record of WP6b.3").
+
+This status means no more than that:
+
+- the work is in the working tree only: **not committed and not pushed**
+  (branch `feature/ingestion-foundation`, HEAD `32ffdf6`);
+- WP6b.3 is formally accepted by the owner (2026-12-28);
+- WP6b.4 and WP6b.5 are not started and each needs the owner's separate
+  permission; SU-1 stays active, `ε_max` stays open (WP6b.5), and there
+  is no operational release (decision 139).
+
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
 (below "the design document"; section numbers such as "§7.1" and
 decision numbers such as "D16" or "decision 59" refer to it). Where
@@ -595,7 +616,7 @@ SATCAT import. In build order:
 | WP3 | Source registration | `create_data_source(..., account_scope_key=...)`, LL2 scope assignment, test fixtures with scopes (section 4.6) | WP2 |
 | WP4 | Request register | planning, gate, finalisation, pure decision function, the generic `RequestPolicy` contract with `LL2RequestPolicy`, the scope-wide `ScopeRequestPolicy`, the shared stale-run predicate used by the gate only, the request-governance lock timeout (D28, decisions 97, 107–111; section 5), the policy hook contract and the order of the hard refusals, zero-row handling, the error classes and the safe stop, the `ScopeRequestPolicy` registry (D29, decisions 112–116; sections 5.1.1, 5.1.2, 5.2.1), the error hierarchy and the redaction fallback (D30, decisions 117–120; 5.1.2) | WP2 (with the scope fixtures of WP3) |
 | WP5 | Recovery | `fail-stale` with scope → run order and request recovery, backstop (section 7); per D32 (decisions 122–129, 2026-12-22): one shared stale query builder for the candidate query and `find_stale_import_runs` (no `coalesce`), the stale re-check in SQL with `stale_run_predicate`, error handling and exit codes 0/4/1, the lock timeout per account scope (also for the backstop), reporting, fixed recovery summaries, the missing-link integrity finding, and the limited register hardening that reserves `interrupted` for recovery (decision 129; part of WP5, no separate work package). One work package with three internal parts: record the design (D32), implement, validate (1.1, 12.3, 12.6); no production caller of the gate (decision 108) | WP4 |
-| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9). Per D33 (decisions 130–140, 2026-12-23) one implementation track in two parts: **WP6a** (register and gate around every attempt, the terminal transition guard for completion and failure, transaction controls A and B, `FinishOutcome`, the `HookResult` refusal of `interrupted`, N3/N4, the LL2 request policy with one builder and the paging start-up check; D33, D34; 6.12, 9.3.1) and **WP6b** (transaction budget, importer lock timeout, HTTP watchdog and timeouts, start-up checks; 6.11.8). WP6a is not used operationally before WP6b is implemented and validated (decision 139). Both not started *(state of D33, kept as history; status 2026-12-23: WP6a accepted and committed (`e3de075`); WP6b.1 accepted, not committed; WP6b.2 implemented and tested, formal acceptance pending, not committed; WP6b.3–WP6b.5 not started; see the status updates in the introduction; 2026-12-24: WP6b.2 formally accepted by the owner, no Git commit made yet, no operational release; 2026-12-27: WP6b.1 and WP6b.2 committed together in `a0ba294`)* | WP4, WP5 (accepted, decision 130) |
+| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9). Per D33 (decisions 130–140, 2026-12-23) one implementation track in two parts: **WP6a** (register and gate around every attempt, the terminal transition guard for completion and failure, transaction controls A and B, `FinishOutcome`, the `HookResult` refusal of `interrupted`, N3/N4, the LL2 request policy with one builder and the paging start-up check; D33, D34; 6.12, 9.3.1) and **WP6b** (transaction budget, importer lock timeout, HTTP watchdog and timeouts, start-up checks; 6.11.8). WP6a is not used operationally before WP6b is implemented and validated (decision 139). Both not started *(state of D33, kept as history; status 2026-12-23: WP6a accepted and committed (`e3de075`); WP6b.1 accepted, not committed; WP6b.2 implemented and tested, formal acceptance pending, not committed; WP6b.3–WP6b.5 not started; see the status updates in the introduction; 2026-12-24: WP6b.2 formally accepted by the owner, no Git commit made yet, no operational release; 2026-12-27: WP6b.1 and WP6b.2 committed together in `a0ba294`; 2026-12-28: WP6b.3 implemented and its agreed verification completed, not committed; WP6b.4 and WP6b.5 not started)* | WP4, WP5 (accepted, decision 130) |
 | WP7 | Authentication | `external_api_auth_events`, block derivation, the content of the `extra_refusal` hook for Space-Track (authentication block, one login per run), `spacetrack-auth-unblock` with the request-governance lock timeout (decision 97) (section 8) | WP4 |
 | WP8 | Space-Track client and SATCAT | client, the concrete `SpaceTrackRequestPolicy` (classes, schedule, class slots) and the `ScopeRequestPolicy` of the `spacetrack` scope (account windows), parser, validation, full/control/delta import, outcomes and rejected rows (section 10) | WP4, **WP5** (decision 108: no production caller of the gate before WP5 is accepted), WP6, WP7 — see the note below the table |
 | WP9 | Tests and documentation | matrix of section 12; update of `docs/data-model.md` and the LL2 design | all |
@@ -5534,6 +5555,96 @@ meet the hard deadline of 6.11.9.9 (4).
   `http_deadline_exceeded` (6.11.9.9 (8), V4).
 - It needs a POSIX system on which the importer may start a process.
 
+*Implementation of the DNS step* [WP6b.3, step 3; used by the client since
+step 5; `dns_helper.py`, `dns_resolver.py`]:
+
+- *Start.* A fresh interpreter by its absolute path (`-I -S`) runs the
+  helper file by its absolute path; it uses the standard library only.
+- *Input.* Host, port and the absolute deadline on the system-wide
+  monotonic clock, as arguments. Start-up time therefore never extends
+  the deadline.
+- *Environment.* The allowlist is `RES_OPTIONS` and `LOCALDOMAIN`,
+  nothing else. This settles the examples in 6.11.9.9 (8), note 2: `PATH`
+  is not needed with an absolute path, and `LANG` is not needed because
+  the answer holds only addresses or an error number.
+- *Answer.* One JSON object on the standard output, at most 64 KiB, valid
+  only after the end of the stream. The deadline is checked before it is
+  used, and again after the clean-up.
+- *Own end.* `SIGALRM` with its default action at the deadline, armed
+  before the lookup starts.
+
+*Accepted residual risk* [**project owner**, 2026-12-27; no decision
+number]: the start of the helper process itself cannot be forcibly broken off.
+In exceptional cases the operating system can delay or block it. The
+deadline keeps running during the start and is checked as soon as the
+start returns; the helper is then ended and no DNS result is used. This is
+an operational assumption about the operating system, like the meaning of
+"hard" in 6.11.9.9 (4), and no guarantee that a process start can always
+be broken off.
+
+*Exact clean-up of the helper* (V1), after every outcome, including Ctrl-C:
+
+1. The moment of a failure is recorded before the clean-up starts.
+2. The parent registers the helper as not yet cleaned up and closes its
+   end of the pipe.
+3. `SIGTERM`, then a wait of at most 0.05 s.
+4. If it is still there: `SIGKILL`, then a wait of at most 0.10 s.
+5. If it is still there: it stays registered and is logged with its
+   process id and without host or secrets. Before the next lookup and at
+   close, it gets `SIGKILL` again and is checked without waiting.
+
+The remaining 0.05 s of the 0.20 s of V1 is the join of the timer thread.
+
+*Ctrl-C around the start.* The helper object registers itself before the
+process is started, so an interruption during or directly after the start
+still ends the process. *Residual risk:* an interruption between the
+moment the operating system has created the process and the moment Python
+has stored its process id cannot be excluded. That process then ends
+itself, at the latest at the deadline.
+
+*Implementation of the transport and the network backend* [WP6b.3, step 4;
+used by the client since step 5; `http_transport.py`]:
+
+- *Order per address.* Create the socket, set its timeout, register the
+  duplicate, `connect()`, check the deadline, and only then TLS. The time
+  limit of a connect is the smallest of 10 s (decision 104), the
+  configured connect timeout and the remaining deadline.
+  `LL2_CONNECT_TIMEOUT_SECONDS` can therefore only lower the maximum of
+  10 s per address, never raise it; a higher value is not refused.
+- *Ownership.* The client side owns the socket and its TLS state. The
+  duplicate belongs to a guard; whoever takes it out of the guard under
+  its lock is the only owner and shuts it down or closes it outside the
+  lock. It is closed exactly once, and a descriptor number that is in use
+  again is never hit.
+- *TLS.* Python's `wrap_socket` skips the handshake for a socket that is no
+  longer connected, and the result would send plain text (FACT, Python
+  3.12.3). Before every read and write the stream therefore checks that a
+  TLS session exists. The transport refuses every scheme but `https`.
+- *After the deadline* no read or write is started any more; what the
+  operating system still holds counts as not read (6.11.9.9 (5)).
+- *Pool.* The own pool has keep-alive off, HTTP/1.1 only, no retries and no
+  proxy.
+- *Test seam for HT-9* [approved by the project owner, 2026-12-27]: the time
+  limit of a connect is one method that only a subclass in the tests
+  overrides. There is no argument, setting or environment variable for it.
+
+*Implementation in the client* [WP6b.3, step 5; `client.py`]:
+
+- *One attempt.* Begin the attempt (own deadline and watchdog), send, read
+  the body, determine the network status, stop the watchdog, close the
+  connection, and only then finalise the request row.
+- *Closing* [approved by the project owner, 2026-12-28; no decision
+  number]. An error while closing the response is logged with its type
+  only. It changes no network status, prevents no finalisation and causes
+  no retry. FACT: httpx closes a response by itself at the end of its body;
+  the client postpones that until the status is determined.
+- *Ctrl-C while closing* is raised after the finalisation.
+- *Life cycle.* `client.close()` closes the transport and with it the
+  backend and the DNS resolver.
+- *`client.watchdog_active`* is true when the client works with
+  `DeadlineTransport` and false for any other injected transport. Nothing
+  is refused on it here; that is WP6b.5.
+
 The text below is the comparison of 2026-12-23, kept as history. Its
 recommendation (Option A) no longer applies.
 
@@ -5661,7 +5772,9 @@ history):*
 - the rows of phase 6b.2 are BG-1 … BG-15, I-1, PG-G9, PG-G3c, PG-G10
   and PG-G10r, together with BG-4;
 - the BG-9 measurement record is in 6.11.9.17;
-- the rows of phases 6b.3–6b.5 are not written.
+- the rows of phases 6b.3–6b.5 are not written *(2026-12-28: the rows of
+  6b.3 are written and run, see "Verification record of WP6b.3" below;
+  those of 6b.4 and 6b.5 are not)*.
 
 See the status update of 2026-12-23 on WP6b.2 in the introduction.
 
@@ -5686,7 +5799,8 @@ ID; nothing written or run):*
   never skipped silently (decision (3)).
 
 **Test matrix of the hard deadline (WP6b.3)** [required by the owner's
-decisions of 2026-12-27, 6.11.9.9 (4)–(7); none written or run]. The
+decisions of 2026-12-27, 6.11.9.9 (4)–(7); none written or run at that
+time; written and run since, see the verification record below]. The
 existing IDs HT-1 … HT-7 are kept where they fit. HT-8 … HT-17 are new and
 were checked to be unused in `docs` and `backend`.
 
@@ -5755,6 +5869,86 @@ Test method:
 - Tests with an injected transport use the fallback of 6.11.9.9 (8),
   note 4.
 - The Space-Track parts of HT-1 and HT-5 (6.11.7) are not part of WP6b.3.
+
+**Verification record of WP6b.3** [2026-12-28; HEAD `32ffdf6`, WP6b.3
+uncommitted in the working tree].
+
+*HT-14, set-up* (`backend/tests/test_ll2_ht14_postgres.py`). One chain,
+with nothing under test replaced: `LL2Importer.run("initial")`, the
+request register, `commit_heartbeat`, `DeadlineTransport` with its
+watchdog, TLS over loopback sockets, and PostgreSQL 16.4 (isolated test
+database, a temporary schema per test, fixture `pg` with
+`budget_engine`). Only the LL2 data comes from a local test server.
+
+- The injectable client clock is used only to make a heartbeat due after
+  every body block. The deadline and the watchdog stay on the real
+  `time.monotonic`. The test deadline is 1 s (10 s in HT14-A, where it
+  must not expire).
+- The order is forced, not timed: the server waits for the heartbeat; a
+  separate session reads the committed `heartbeat_at` and the row version
+  (`xmin`); a lock wait is proven with `pg_blocking_pids`; the lock is
+  released only after the recorded intervention or deadline. A test whose
+  starting situation is not reached fails.
+- The request rows and the stored run are checked separately in
+  PostgreSQL. Any other server version than 16 fails the tests.
+
+*HT-14, results.* "Variant" refers to the variants of HT-14 above.
+
+| Test | Situation | Result (request row; run) |
+| --- | --- | --- |
+| A (addition: heartbeats before the deadline) | body in five blocks; four heartbeats, each proven committed before the next block is sent | `completed`, `complete`; no intervention, no retry; run `completed` |
+| B1 (variant 1), `Content-Length` and chunked | the last needed read is in time; the heartbeat after it waits for the run row past the deadline | order proven: last read < deadline < intervention < return of the heartbeat; still in time: `completed`, `complete`, no retry; run `completed` |
+| B2 (addition: late finalisation) | network complete and watchdog stopped in time; the finalisation waits for the account-scope lock past the deadline | the outcome does not change: `completed`, `complete`, no intervention, no retry; run `completed` |
+| C1 (addition: no heartbeat running at the deadline) | two of three parts of the body, each followed by a committed heartbeat; the rest never comes, in every attempt | three rows `completed`, `read_error`, `network`, `http_deadline_exceeded`; `retry_reason` `network_error` on the second and third; run `failed`, `network`, `Launch Library 2 unreachable (http_deadline_exceeded)` |
+| C2-a (variant 2, case (a)) | the heartbeat runs past the deadline; the rest is never sent | first row `completed`, `read_error`, `network`, `http_deadline_exceeded`; one retry (`network_error`), which succeeds; run `completed` |
+| C2-b (variant 2, case (b)) | as C2-a; the rest is unread in the buffer of the operating system | as C2-a; the buffered data does not count as read |
+| C2-c (variant 2, case (b)) | as C2-b, chunked: all data is read, only the final chunk is still in the buffer | as C2-a |
+| D (variant 4) | the heartbeat ends with `55P03` after `L_imp` (2 s in the test), after the intervention | `completed`, `read_error`, `unknown_error`, `OperationalError`; no retry; run `failed`, `database_error`, `import_run_lock_timeout: Database error (OperationalError)` |
+| E (variant 3) | another session ends the run; it commits after the intervention, while the heartbeat waits | `completed`, `read_error`, `internal_error`, `import_run_not_running`; no retry; the stored run stays exactly as the other session left it |
+
+`possibly_delivered` is `NULL` in all these rows: headers were received,
+so the row is `completed`, for which the schema allows no value.
+
+*HT-14, runs.* These are ten test cases (B1 has two, C2 three). Each new
+case was first run alone and then three times in a row, all passed after
+one correction: the first run of C1 failed on a wrong assumption in the
+test. After the watchdog's shutdown the waiting read returns without
+data, and that moment is recorded as a read too; the classification was
+right. All ten passed again on PostgreSQL 16.4 in the final regression.
+
+*Transport test made stable.* `test_many_attempts_leave_nothing_behind`
+(`test_ll2_http_transport.py`) failed intermittently. A garbage
+collection of Python took 46–73 ms there, longer than the test deadline
+of 0.05 s, so that an attempt could expire before its connection was
+made. The only change is that deadline: 0.05 s → 0.25 s. The assertions,
+the number of attempts and the checks on descriptors, threads and
+processes are unchanged. The whole file then ran five times in a row, not
+in parallel: 89 passed, 0 failed, 0 skipped each time. Observed separately
+after that: all 15 expiring attempts were ended by the watchdog, the 16
+normal ones had no intervention, and no watchdog was left.
+
+*Final regression* (2026-12-28, PostgreSQL 16.4): **1169 passed, 0 failed,
+0 skipped**. The selection: the LL2 client, configuration, deadline,
+transport, DNS, importer, policy, source, window, parser and fingerprint
+tests, HT-14, the request register, WP6a, WP6b.1 and WP6b.2 tests, and the
+ingestion and recovery tests on PostgreSQL.
+
+*Remaining limitations:*
+
+- The regression is a selection, not the full backend suite. The
+  migration tests and the CLI tests were not run in this verification.
+- The production values (`LL2_HTTP_DEADLINE_SECONDS` 190, heartbeat
+  interval 60 s) were not tested in real time, and no real LL2 request
+  was made.
+- HT-14 uses fixed addresses instead of the DNS helper process, which has
+  its own tests, and skips the waiting time between retries; the number
+  and the order of the retries are checked.
+- C2-c covers a final chunk that has arrived but was not read. A final
+  chunk that is never sent has no HT-14 case of its own.
+- A lost database connection during a heartbeat in a body is not covered.
+- HT-14 was not run against deliberately broken production code.
+- The HT-14 tests read internal fields of `HttpAttempt` and
+  `DeadlineTransport`, and change with them.
 
 ##### 6.11.9.14 WP6b phasing [PROPOSAL]
 
@@ -10408,7 +10602,7 @@ a decision of the owner.
 | `backend/tests/ingestion_support.py` | WP1: a helper that prepares runs with database-relative timestamps (6.7); WP3: seed scopes in `pg` | WP1, WP3 |
 | `backend/tests/ll2_fake.py`, LL2 and ingestion tests | WP1: rewritten heartbeat and stale assertions that relied on an injected application clock, `test_retrieved_at_is_set_by_the_service` rewritten as PG-K7 (section 6.7), and the WP1 tests of section 1.1, including PG-L15/PG-L15n; later: setup (register fake, scope key) and the new tests of section 12, each with the work package that introduces the functionality (section 1.1); WP9: completion of the matrix | WP1, WP3–WP9 |
 | `backend/tests/` (WP5 tests, D32) | the WP5 tests of 1.1 (6.6, 6.11.7, 12.2.2, 12.3, 12.6), for example in new files for recovery concurrency and the `fail-stale` command, with the support helpers they need (stale runs relative to the database clock, a run without a link in the disposable test schema for CLI-7); rewrites of `test_fail_stale`, `test_stale_running_runs_are_detected_and_failed` and `test_stale_handling_skips_a_run_that_is_registering` [Proposal: file names] | WP5 |
-| WP6a and WP6b (D33, 2026-12-23; WP6a since implemented, WP6b not started) | WP6a [Approved design, D33]: a completion-guard module in `backend/app/ingestion/requests/` (for example `completion.py`) with the flow of 6.12.3; sealing of `LL2Client` and `RequestRegister`; the before-attempt `commit_heartbeat` and the session check of 6.12.9 in the client; N3/N4 handling in `importer.py` (6.12.7, 6.12.8; the return value of the finish methods only if the owner approves the proposal of 6.12.7); the completion-lock-timeout report and exit code 1 in `commands.py`; the fail-closed start-up refusal of 6.12.10 in the `ll2-import` start path; the allowlist, builder and UUID rule of 9.3.1 only once O-45 is approved. WP6b [*approved since as WB-1 … WB-19, 6.11.9, which applies where it differs; WP6b.1 and WP6b.2 built, WP6b.3–WP6b.5 not started; the list below is the proposal of 6.11.8*]: `create_ingestion_engine` and the budget listeners (new module, used by `cli.py` for `ll2-import` run commands only), `RequestRegisterBudgetExceeded` in `requests/errors.py`, `vocabulary.py` and `register._transaction`, the SQLSTATE classification in `importer._classify_failure`, `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` in `config.py`, LL2 timeouts in `launch_library_2/config.py`, the watchdog in `client.py`, the start-up check additions; tests 6.11.8 (11) and 6.12.12 (6.12.11 before D34) with a fixture `ingestion_pg` | WP6a, WP6b |
+| WP6a and WP6b (D33, 2026-12-23; WP6a since implemented, WP6b not started) | WP6a [Approved design, D33]: a completion-guard module in `backend/app/ingestion/requests/` (for example `completion.py`) with the flow of 6.12.3; sealing of `LL2Client` and `RequestRegister`; the before-attempt `commit_heartbeat` and the session check of 6.12.9 in the client; N3/N4 handling in `importer.py` (6.12.7, 6.12.8; the return value of the finish methods only if the owner approves the proposal of 6.12.7); the completion-lock-timeout report and exit code 1 in `commands.py`; the fail-closed start-up refusal of 6.12.10 in the `ll2-import` start path; the allowlist, builder and UUID rule of 9.3.1 only once O-45 is approved. WP6b [*approved since as WB-1 … WB-19, 6.11.9, which applies where it differs; WP6b.1, WP6b.2 and (2026-12-28) WP6b.3 built, WP6b.4 and WP6b.5 not started; the list below is the proposal of 6.11.8*]: `create_ingestion_engine` and the budget listeners (new module, used by `cli.py` for `ll2-import` run commands only), `RequestRegisterBudgetExceeded` in `requests/errors.py`, `vocabulary.py` and `register._transaction`, the SQLSTATE classification in `importer._classify_failure`, `INGESTION_IMPORTER_LOCK_TIMEOUT_SECONDS` in `config.py`, LL2 timeouts in `launch_library_2/config.py`, the watchdog in `client.py`, the start-up check additions; tests 6.11.8 (11) and 6.12.12 (6.12.11 before D34) with a fixture `ingestion_pg` | WP6a, WP6b |
 | WP6a additions (D34, 2026-12-23; since implemented in WP6a) | the terminal transition guard module (for example `requests/run_termination.py`) for completion **and** failure, used by `importer._complete` and the failure path of `importer._execute`; an architecture test (TT-9); `FinishOutcome` in `requests/register.py` and the package exports (decision 144, a WP4 change); the `interrupted` refusal in `HookResult` (`requests/policy.py`, decision 145, a WP4 change); controls A and B in the LL2 client with `finish_transport_error(possibly_delivered=False, internal_error, transport_not_started)` (decision 146); the LL2 policy, builder and paging start-up check of 9.3.1 (`requests/policy.py`, LL2 client, a builder module, LL2 configuration or start-up check; decisions 147–150); tests of 6.12.12 | WP6a |
 | `docs/data-model.md`, `docs/ll2-ingestion-design.md` | describe the new tables and the LL2 registration | WP9 |
 
@@ -10501,3 +10695,8 @@ SQLAlchemy and Alembic are present).
 | 2026-12-27 | **WP6b.3: completion after the final design review** (project owner decisions without decision numbers; documentation only; no code, test, configuration, dependency, database or Git action; HEAD `a0ba294`). New 6.11.9.9 (8): V1, bounded clean-up of the DNS helper process (normal end, then by force, no unlimited wait; the time limits of 0.05, 0.10 and 0.05 s and the later clean-up are a proposal to confirm); V2, `LL2_HTTP_DEADLINE_SECONDS` and `client.watchdog_active` in WP6b.3, the checks on them in WP6b.5; V3, run-level message `http_deadline_exceeded` for an expired normal return; V4, the WB-16 table stays leading for exceptions. Corrections: 9.4 (connection closed before the finalisation; summary of an expired deadline), the introduction (changed acceptance criteria), HT-3 and HT-4 in 6.11.7, `AsyncClient` no longer an alternative (6.11.1, 6.11.9.9), HT-1 … HT-17 in 13. More precise test descriptions of HT-1 … HT-3, HT-5 … HT-7, HT-9 … HT-15 and HT-17 in 6.11.9.13; no new or changed test ID. Notes in 6.11.9.5, 6.11.9.10, 6.11.9.12, 6.11.9.14 and 6.11.9.16. Decided values, categories, retry rules, `possibly_delivered`, `B_bounded` and D1–D34 unchanged; WP6b.3 not started |
 | 2026-12-27 | **WP6b.3: final additions** (project owner decisions without decision numbers; documentation only; no code, test, configuration, dependency, database or Git action; HEAD `a0ba294`). 6.11.9.9 (8): V1, the time limits of the clean-up (at most 0.05 s after `SIGTERM`, 0.10 s after `SIGKILL`, 0.05 s for the timer thread, 0.20 s in total) and the later clean-up without waiting are approved and no longer a proposal; V3, the run-level message `http_deadline_exceeded` also for a transport error demonstrably caused by the watchdog; four implementation notes (check after `connect()`, fresh helper program with an allowlist, keep-alive off on the transport, real monotonic clock with a fallback for injected test transports). 6.11.9.13: test tolerance of 0.25 s approved; HT-1, HT-2, HT-7, HT-8, HT-9 and HT-16 more precise; no new or changed test ID. Aligned: the introduction, 6.11.9.5, 6.11.9.10, 6.11.9.14, 6.11.9.16 and 9.4. The WB-16 table, the retry rules, `possibly_delivered`, `B_bounded` and D1–D34 unchanged; WP6b.3 not started |
 | 2026-12-27 | **WP6b.3: clarification of V4, deadline classification** (project owner decision without a decision number; documentation only; no code, test, configuration, dependency, database or Git action; HEAD `a0ba294`). 6.11.9.9 (8), V4: the deadline itself decides for the network operation. Not completed before the deadline is `http_deadline_exceeded`, also without a recorded intervention of the watchdog; a transport error that occurred before the deadline keeps the existing network classification; the moment of a transport error is defined. *Before:* a transport error without a recorded intervention always kept its exception type. Aligned: V3 (the run-level message and the request row follow the same determination; an intervention counts as the cause only if it was recorded before the operation failed), precedence item 3 of 6.11.9.9 (5), 6.11.9.10, HT-5, HT-12, HT-13, HT-14 and HT-16 in 6.11.9.13, WB-16 in 6.11.9.16, and 9.4. V1, V2, the four implementation notes, the WB-16 table, the retry rules, `possibly_delivered` and the test IDs unchanged; WP6b.3 not started |
+| 2026-12-27 | **WP6b.3, step 3: DNS helper process** (project owner acceptance without a decision number; no Git action; HEAD `32ffdf6`). 6.11.9.10: implementation of the DNS step, the accepted residual risk that the start of the helper process cannot be broken off, the exact clean-up, and the final environment allowlist (`RES_OPTIONS`, `LOCALDOMAIN`; `PATH` and `LANG` proved unnecessary). Steps 1 (configuration), 2 (deadline core) and 3 are built but not committed; of these the client uses only the timeouts of step 1; steps 4–6 are not started. V1–V4, WB-16, the retry rules, `possibly_delivered`, SU-1 and the test IDs unchanged |
+| 2026-12-27 | **WP6b.3, step 4: own transport and network backend** (project owner approval of the test seam for HT-9, without a decision number; no Git action; HEAD `32ffdf6`). 6.11.9.10: implementation of the transport, the ownership of the descriptors, the TLS check before every read and write, the test seam, and the registration of the DNS helper before its start with the remaining risk of an interruption. Steps 1–4 are built but not committed; the client uses only the timeouts of step 1; steps 5 and 6 are not started. Decisions, V1–V4, WB-16, the retry rules, `possibly_delivered`, SU-1 and the test IDs unchanged |
+| 2026-12-28 | **WP6b.3, step 5: integration in the LL2 client** (project owner approval of the handling of an error while closing the response, without a decision number; no Git action; HEAD `32ffdf6`). 6.11.9.10: the order of one attempt in the client, closing, Ctrl-C while closing, the life cycle and `client.watchdog_active`. The client now enforces `LL2_HTTP_DEADLINE_SECONDS`. LL2-13 written (every `httpx` exception type). Steps 1–5 are built but not committed; HT-14 (real heartbeats on PostgreSQL 16) is not proven yet. Decisions, V1–V4, WB-16, the retry rules, `possibly_delivered`, SU-1 and the test IDs unchanged |
+| 2026-12-28 | **WP6b.3, step 6: verification completed** (documentation only; no code, test, configuration, database or Git action in this round; HEAD `32ffdf6`). 6.11.9.13: verification record with HT-14 (ten cases: A, B1 with `Content-Length` and chunked, B2, C1, C2-a/b/c, D, E) on PostgreSQL 16.4, the transport test made stable (test deadline 0.05 s → 0.25 s only; five runs of 89 passed), the final regression selection (1169 passed, 0 failed, 0 skipped) and the remaining limitations (among them: migration and CLI tests not run). Status line, status update in the introduction, WP6 row of section 1 and the WP6b row of section 14 aligned. WP6b.3 is implemented and its agreed verification completed, but not committed or pushed; formal acceptance is not recorded. WP6b.4 and WP6b.5 not started. Decisions, V1–V4, WB-16, the retry rules, `possibly_delivered`, SU-1, `ε_max` (open) and the test IDs unchanged |
+| 2026-12-28 | **Formal acceptance of WP6b.3** (project owner decision without a decision number; documentation only; no code, test, configuration, database or Git action; HEAD `32ffdf6`). Status line and status update of 2026-12-28 in the introduction adjusted; the row of step 6 above is kept as history. WP6b.3 is not committed or pushed. No technical content, test result, design decision or limitation changed |

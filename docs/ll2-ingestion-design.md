@@ -407,7 +407,8 @@ always included. Every warning is also logged as a structured line
 ## 7. Client and security
 
 * `httpx.Client`, injected (tests use `httpx.MockTransport`). Timeouts:
-  connect 10 s, read 60 s. Redirects disabled. User-Agent
+  connect 10 s; read, write and pool 30 s (write and pool follow the
+  read timeout). Redirects disabled. User-Agent
   `ConstellationMonitor/<version>` without personal data.
 * Retries for GET only: network errors and 502/503/504 up to 3 attempts
   with exponential backoff and jitter; 500 once; no retry on 400
@@ -437,7 +438,8 @@ always included. Every warning is also logged as a structured line
 | `LL2_API_KEY` | unset | optional API key (environment only) |
 | `LL2_BASE_URL` | host of the data source | allow-listed |
 | `LL2_PAGE_SIZE` | 100 | at most 100 |
-| `LL2_CONNECT_TIMEOUT_SECONDS` / `LL2_READ_TIMEOUT_SECONDS` | 10 / 60 | |
+| `LL2_CONNECT_TIMEOUT_SECONDS` / `LL2_READ_TIMEOUT_SECONDS` | 10 / 30 | write and pool follow the read timeout |
+| `LL2_HTTP_DEADLINE_SECONDS` | 190 | total deadline per HTTP attempt, from DNS to the end of the body (WP6b.3) |
 | `LL2_COMMIT_LAG_MINUTES` | 5 | `window_to` margin |
 | `LL2_OVERLAP_MINUTES` | 15 | incremental overlap |
 | `LL2_MAX_CLOCK_SKEW_MINUTES` | 5 | clock check |

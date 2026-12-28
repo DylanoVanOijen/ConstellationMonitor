@@ -27,12 +27,19 @@ decisions 131, 136, 138; D34, decisions 144, 146). Per HTTP attempt::
     control B                 (importer and register sessions outside a
                                transaction; else ``transport_error``,
                                not delivered, ``transport_not_started``)
+    begin the attempt         (own deadline and watchdog, WP6b.3)
     send, headers, body       (streamed; ``on_body_progress`` heartbeats)
+    network status            (6.11.9.9 (8), V4), stop the watchdog, close
     register.finish_*()       (exactly one finalisation per attempt)
 
 The client itself performs no database work: the heartbeat and the
 session check are callables of the importer, and the register owns its
 own session. ``seal()`` refuses every later attempt in-process.
+
+Without an injected transport the client uses ``DeadlineTransport``: one
+hard deadline per HTTP attempt (``http_deadline_seconds``) over DNS,
+connect, TLS, request, headers and body; HTTPS and HTTP/1.1 only, no
+keep-alive and no proxy (6.11.9.9).
 """
 
 from __future__ import annotations
@@ -83,6 +90,11 @@ from app.ingestion.sources.launch_library_2.errors import (  # noqa: F401 (re-ex
     LL2SourceError,
     UnsafeNextUrlError,
 )
+from app.ingestion.sources.launch_library_2.http_deadline import (
+    AttemptVerdict,
+    HttpAttempt,
+)
+from app.ingestion.sources.launch_library_2.http_transport import DeadlineTransport
 from app.ingestion.sources.launch_library_2.request_builder import (  # noqa: F401
     LL2Request,
     validate_next_url,
@@ -170,11 +182,29 @@ class _Response:
 
 class _NetworkFailure(Exception):
     """Internal: an attempt ended with a transport error (before or
-    during the body); carries the finalised handle for the retry."""
+    during the body) or ran into its deadline; carries the finalised
+    handle for the retry and the summary of the request row, which the
+    run-level message repeats (6.11.9.9 (8), V3)."""
 
-    def __init__(self, handle: RequestHandle, error: BaseException):
+    def __init__(self, handle: RequestHandle, summary: str, cause: str | None):
         self.handle = handle
-        self.error = error
+        self.summary = summary
+        self.cause = cause              # exception type, for the technical log
+
+
+class _BodyStream(httpx.SyncByteStream):
+    """httpx closes a response by itself at the end of its body, before the
+    client has determined the network status. This postpones that until
+    ``release``, so an error while closing cannot look like a read error."""
+
+    def __init__(self, stream: Any):
+        self._stream = stream
+
+    def __iter__(self) -> Iterator[bytes]:
+        yield from self._stream
+
+    def release(self) -> None:
+        self._stream.close()
 
 
 def _retry_after_seconds(response: Any) -> float | None:
@@ -239,6 +269,10 @@ class LL2Client:
         headers = {"User-Agent": settings.user_agent, "Accept": "application/json"}
         if settings.api_key:
             headers["Authorization"] = f"Token {settings.api_key}"
+        if transport is None:
+            transport = DeadlineTransport()
+        # None: an injected test transport without a watchdog.
+        self._deadline = transport if isinstance(transport, DeadlineTransport) else None
         self._http = httpx.Client(
             base_url=settings.base_url,
             headers=headers,
@@ -258,9 +292,12 @@ class LL2Client:
         self._jitter = jitter
         self._monotonic = monotonic
         self._sealed = False
+        self._heartbeat_error: BaseException | None = None
         self.request_count = 0
 
     def close(self) -> None:
+        """Also closes the transport and with it the network backend and
+        the DNS resolver."""
         self._http.close()
 
     def __enter__(self) -> LL2Client:
@@ -268,6 +305,13 @@ class LL2Client:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+    @property
+    def watchdog_active(self) -> bool:
+        """Whether every attempt of this client runs under the watchdog of
+        ``DeadlineTransport`` (6.11.9.9 (8), V2); False for another,
+        injected transport. An indicator only: nothing is refused here."""
+        return self._deadline is not None
 
     @property
     def sealed(self) -> bool:
@@ -489,6 +533,15 @@ class LL2Client:
                 "after the gate; the request was not sent")
         return handle
 
+    def _begin_attempt(self) -> HttpAttempt:
+        """A new deadline for every HTTP attempt, on the real monotonic
+        clock and never on the injectable one."""
+        seconds = self.settings.http_deadline_seconds
+        if self._deadline is not None:
+            return self._deadline.begin_attempt(seconds)
+        # An injected test transport records no socket reads (note 4).
+        return HttpAttempt(seconds, tracks_reads=False)
+
     def _read_body(self, response: httpx.Response) -> bytes:
         chunks: list[bytes] = []
         last = self._monotonic()
@@ -496,61 +549,115 @@ class LL2Client:
             chunks.append(chunk)
             if (self._on_body_progress is not None
                     and self._monotonic() - last >= HEARTBEAT_INTERVAL_SECONDS):
-                self._on_body_progress()
+                try:
+                    self._on_body_progress()
+                except BaseException as exc:
+                    self._heartbeat_error = exc
+                    raise
                 last = self._monotonic()
         return b"".join(chunks)
 
+    def _end_attempt(self, response: httpx.Response | None) -> BaseException | None:
+        """Stop the watchdog and close the connection, after the network
+        status was determined and before the finalisation. An error here is
+        only logged: it changes no status and prevents no finalisation. An
+        interruption (Ctrl-C) is returned, to be raised after the
+        finalisation."""
+        steps: list[tuple[str, Callable[[], None]]] = []
+        if self._deadline is not None:
+            steps.append(("watchdog", self._deadline.end_attempt))
+        if response is not None:
+            steps.append(("response", response.close))
+            if isinstance(response.stream, _BodyStream):
+                steps.append(("connection", response.stream.release))
+        interruption: BaseException | None = None
+        for name, step in steps:
+            try:
+                step()
+            except Exception as exc:  # noqa: BLE001 - only the type, never the text
+                logger.warning("LL2 HTTP attempt: closing the %s failed: error=%s",
+                               name, type(exc).__name__)
+            except BaseException as exc:  # noqa: BLE001 - raised by the caller
+                interruption = exc
+        return interruption
+
+    def _finish_attempt(self, call: Callable[[], object],
+                        interruption: BaseException | None) -> None:
+        if interruption is not None:
+            self._finish_quietly(call)
+            raise interruption
+        self._finish(call)
+
     def _transport(self, handle: RequestHandle, request: LL2Request) -> _Response:
         """Send one gated attempt and finalise its row (9.4). Raises
-        ``_NetworkFailure`` for a transport error (row finalised), the
-        original exception for anything else (row finalised quietly)."""
+        ``_NetworkFailure`` for a transport error or an expired deadline
+        (row finalised), the original exception for anything else (row
+        finalised quietly). In every case the network status is determined
+        first, then the attempt is ended, then the row is finalised."""
         response: httpx.Response | None = None
+        attempt: HttpAttempt | None = None
+        self._heartbeat_error = None
         started = self._monotonic()
         try:
             http_request = self._http.build_request(
                 "GET", request.path, params=request.query or None)
+            attempt = self._begin_attempt()
             response = self._http.send(http_request, stream=True)   # headers received
+            response.stream = _BodyStream(response.stream)
             content = self._read_body(response)
-        except httpx.TransportError as exc:
-            if response is None:                                    # before headers
-                call = lambda: self._register.finish_transport_error(  # noqa: E731
-                    handle, possibly_delivered=type(exc) not in PROVEN_NOT_SENT,
-                    category="network", summary=type(exc).__name__)
-            else:                                                   # during the body
-                status = response.status_code
-                call = lambda: self._register.finish_completed(     # noqa: E731
-                    handle, http_status=status, body_status="read_error",
-                    category="network", summary=type(exc).__name__)
-            self._finish(call)
-            raise _NetworkFailure(handle, exc) from None
+            attempt.confirm_body_complete()
+            verdict = attempt.verdict()
         except BaseException as exc:
+            verdict = AttemptVerdict.UNCHANGED if attempt is None else attempt.verdict(
+                exc, heartbeat_error=exc is self._heartbeat_error)
+            self._heartbeat_error = None
+            interruption = self._end_attempt(response)
+            error = type(exc).__name__
+            if verdict is not AttemptVerdict.UNCHANGED:             # a transport error
+                expired = verdict is AttemptVerdict.DEADLINE_EXCEEDED
+                summary = verdict.value if expired else error
+                if response is None:                                # before headers
+                    delivered = expired or type(exc) not in PROVEN_NOT_SENT
+                    call = lambda: self._register.finish_transport_error(  # noqa: E731
+                        handle, possibly_delivered=delivered,
+                        category="network", summary=summary)
+                else:                                               # during the body
+                    status = response.status_code
+                    call = lambda: self._register.finish_completed(  # noqa: E731
+                        handle, http_status=status, body_status="read_error",
+                        category="network", summary=summary)
+                self._finish_attempt(call, interruption)
+                raise _NetworkFailure(handle, summary, error) from None
             if response is None:
                 self._finish_quietly(lambda: self._register.finish_unknown(
-                    handle, summary=type(exc).__name__))
-            elif isinstance(exc, httpx.DecodingError):
-                status = response.status_code
-                self._finish_quietly(lambda: self._register.finish_completed(
-                    handle, http_status=status, body_status="decode_error",
-                    category="parse_error", summary=type(exc).__name__))
-            elif isinstance(exc, LL2ImportRunNotRunningError):
-                status = response.status_code
-                self._finish_quietly(lambda: self._register.finish_completed(
-                    handle, http_status=status, body_status="read_error",
-                    category="internal_error", summary=SUMMARY_IMPORT_RUN_NOT_RUNNING))
+                    handle, summary=error))
             else:
                 status = response.status_code
+                if isinstance(exc, httpx.DecodingError):
+                    outcome = ("decode_error", "parse_error", error)
+                elif isinstance(exc, LL2ImportRunNotRunningError):
+                    outcome = ("read_error", "internal_error", SUMMARY_IMPORT_RUN_NOT_RUNNING)
+                else:
+                    outcome = ("read_error", "unknown_error", error)
                 self._finish_quietly(lambda: self._register.finish_completed(
-                    handle, http_status=status, body_status="read_error",
-                    category="unknown_error", summary=type(exc).__name__))
+                    handle, http_status=status, body_status=outcome[0],
+                    category=outcome[1], summary=outcome[2]))
+            if interruption is not None:
+                raise interruption
             raise
-        finally:
-            if response is not None:
-                response.close()
+        interruption = self._end_attempt(response)
         status = response.status_code
-        self._finish(lambda: self._register.finish_completed(
+        if verdict is not AttemptVerdict.IN_TIME:
+            # A normal return, but the body was not read completely in time.
+            self._finish_attempt(lambda: self._register.finish_completed(
+                handle, http_status=status, body_status="read_error",
+                category="network", summary=verdict.value), interruption)
+            raise _NetworkFailure(handle, verdict.value, None)
+        self._finish_attempt(lambda: self._register.finish_completed(
             handle, http_status=status, body_status="complete",
             category=_status_category(status),
-            summary=None if _status_category(status) is None else f"HTTP {status}"))
+            summary=None if _status_category(status) is None else f"HTTP {status}"),
+            interruption)
         logger.info(
             "LL2 request: GET %s status=%s duration_ms=%d",
             request.path, status, (self._monotonic() - started) * 1000,
@@ -575,12 +682,12 @@ class LL2Client:
                 response = self._transport(handle, request)
             except _NetworkFailure as failure:
                 logger.warning(
-                    "LL2 request failed: path=%s error=%s attempt=%s",
-                    request.path, type(failure.error).__name__, attempt,
+                    "LL2 request failed: path=%s error=%s exception=%s attempt=%s",
+                    request.path, failure.summary, failure.cause, attempt,
                 )
                 if attempt >= MAX_ATTEMPTS:
                     raise LL2NetworkError(
-                        f"Launch Library 2 unreachable ({type(failure.error).__name__})"
+                        f"Launch Library 2 unreachable ({failure.summary})"
                     ) from None
                 self._backoff(attempt)
                 previous, reason = failure.handle, "network_error"

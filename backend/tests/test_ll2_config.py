@@ -110,6 +110,11 @@ def test_other_base_urls_are_refused(url: str) -> None:
         ("LL2_PAGE_SIZE", "0"),
         ("LL2_OVERLAP_MINUTES", "-1"),
         ("LL2_CHECKPOINT_STUCK_THRESHOLD", "three"),
+        ("LL2_READ_TIMEOUT_SECONDS", "0"),
+        ("LL2_HTTP_DEADLINE_SECONDS", "0"),
+        ("LL2_HTTP_DEADLINE_SECONDS", "-190"),
+        ("LL2_HTTP_DEADLINE_SECONDS", "190.5"),
+        ("LL2_HTTP_DEADLINE_SECONDS", "soon"),
     ],
 )
 def test_invalid_numbers_are_refused(name: str, value: str) -> None:
@@ -123,6 +128,29 @@ def test_numbers_are_configurable() -> None:
         {"LL2_PAGE_SIZE": "50", "LL2_CHECKPOINT_STUCK_THRESHOLD": "5"},
     )
     assert (settings.page_size, settings.checkpoint_stuck_threshold) == (50, 5)
+
+
+@pytest.mark.parametrize(
+    "environ",
+    [{}, {"LL2_READ_TIMEOUT_SECONDS": " ", "LL2_HTTP_DEADLINE_SECONDS": " "}],
+)
+def test_timeout_and_deadline_defaults(environ: dict[str, str]) -> None:
+    from_env = LL2Settings.for_source(PRODUCTION_SOURCE_KEY, environ)
+    direct = LL2Settings(source_key=PRODUCTION_SOURCE_KEY,
+                         base_url=from_env.base_url, host=from_env.host)
+    for settings in (from_env, direct):
+        assert (settings.connect_timeout_seconds, settings.read_timeout_seconds,
+                settings.http_deadline_seconds) == (10.0, 30.0, 190.0)
+
+
+def test_timeouts_and_deadline_are_configurable() -> None:
+    settings = LL2Settings.for_source(
+        PRODUCTION_SOURCE_KEY,
+        {"LL2_CONNECT_TIMEOUT_SECONDS": "5", "LL2_READ_TIMEOUT_SECONDS": "20",
+         "LL2_HTTP_DEADLINE_SECONDS": " 120 "},
+    )
+    assert (settings.connect_timeout_seconds, settings.read_timeout_seconds,
+            settings.http_deadline_seconds) == (5.0, 20.0, 120.0)
 
 
 # --- Scope, configuration and parameters ------------------------------------

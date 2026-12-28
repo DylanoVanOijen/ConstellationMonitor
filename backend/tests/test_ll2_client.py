@@ -77,7 +77,9 @@ def test_request_headers_timeouts_and_params() -> None:
     recorder = Recorder(httpx.Response(200, json=page(), headers={"Date": "Mon, 21 Dec 2026 10:00:00 GMT"}))
     with client(recorder) as c:
         result = c.list_launches(REQUEST)
-        assert c._http.timeout.connect == 10.0 and c._http.timeout.read == 60.0
+        # WB-7: read/write/pool/connect = 30/30/30/10.
+        assert c._http.timeout == httpx.Timeout(
+            read=30.0, write=30.0, pool=30.0, connect=10.0)
         assert c._http.follow_redirects is False
     request = recorder.requests[0]
     assert request.method == "GET"
