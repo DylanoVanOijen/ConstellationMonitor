@@ -16,9 +16,13 @@ are completed and committed together in
 `a0ba294ee8bb504d9276ae44148443f72f9571c1`. The acceptance sets no `ε_max` (open, WP6b.5) and gives no
 operational release. WP6b.3 is implemented and its agreed verification
 is completed (2026-12-28; status update of that date below, record in
-6.11.9.13); it is formally accepted by the owner (2026-12-28), but not
-committed or pushed (before 2026-12-28: not started). WP6b.4 and WP6b.5 are
-not started. WP6a is not
+6.11.9.13). WP6b.3 is completed, formally accepted by the owner
+(2026-12-28) and committed in
+`203888d090093b0387323d7dd3e7e3b120afb881`; it is not pushed
+(before 2026-12-28: not started). WP6b.4 is started, not completed and
+not accepted: the test infrastructure of PG-G11 is written and two pilots
+were run (6.11.9.18 (16)); no trial run and no acceptance run was made, and
+its other parts are not started. WP6b.5 is not started. WP6a is not
 operational before WP6b (decision 139; SU-1 active). WP7 and WP8 are
 not started. PostgreSQL 16 is the only supported database version of
 the first release (project owner decision, 2026-12-23; 6.10, O-30);
@@ -576,11 +580,49 @@ in 6.11.9.13 ("Verification record of WP6b.3").
 This status means no more than that:
 
 - the work is in the working tree only: **not committed and not pushed**
-  (branch `feature/ingestion-foundation`, HEAD `32ffdf6`);
+  (branch `feature/ingestion-foundation`, HEAD `32ffdf6`) *(state before
+  the commit, kept as history; see the commit note below)*;
 - WP6b.3 is formally accepted by the owner (2026-12-28);
 - WP6b.4 and WP6b.5 are not started and each needs the owner's separate
   permission; SU-1 stays active, `ε_max` stays open (WP6b.5), and there
   is no operational release (decision 139).
+
+*Commit of WP6b.3 (2026-12-28; documentation only).* WP6b.3 is
+**completed, formally accepted (2026-12-28) and committed**:
+
+- commit `203888d090093b0387323d7dd3e7e3b120afb881`;
+- commit message `feat(ingestion): enforce hard HTTP deadlines for LL2`;
+- predecessor `32ffdf67980e9d52b02ca07df8ab6af1f17a6906`;
+- **not pushed**.
+
+The other points above are unchanged: WP6b.4 and WP6b.5 are not started,
+and there is no operational release. *(State at that commit; for WP6b.4 see
+the updates below.)*
+
+*Status update (2026-12-28, preparation of WP6b.4; documentation only).*
+The owner took five decisions for WP6b.4, without decision numbers
+(6.11.9.18): (A) the heartbeat points L2, L4 and L5 of 6.11.3 are not
+added for LL2; (B) the runtime gap monitor is WP6 work without a
+sub-phase; (C) `B_bounded` covers the normal intervals between committed
+heartbeats, not the failure path; (D) PG-G11 is judged with `ε` = 0 for
+the time being; (E) the formula stays in the test code. The scope of
+WP6b.4, the pilot of PG-G11 and the verification of the failure path are
+proposals there. At that moment WP6b.4 was not started and no test was
+written or run; see the next update.
+`ε_max` stays open (WP6b.5), SU-1 stays active, and there is no
+operational release.
+
+*Status update (2026-12-28, PG-G11 pilots; later the same day).* Two pilots
+of PG-G11 were written and run on the isolated test database, each with the
+owner's permission (6.11.9.18 (12) and (13)). They are not acceptance
+evidence. "No test was written or run" above describes the state before
+them. The classification and the acceptance protocol (6.11.9.18 (14), (15))
+are proposals; no acceptance run was made, and the other parts of WP6b.4 are
+not started. Production code is unchanged; `ε_max`, SU-1 and the operational
+release are as above. *(2026-12-28, later: (14) and (15) are approved for the
+measurement setup and the test code follows them; (16) gives the state and
+what remains open. No trial run and no acceptance run was made. WP6b.4 is
+started, not completed and not accepted.)*
 
 Leading design source: [space-track-ingestion-design.md](space-track-ingestion-design.md)
 (below "the design document"; section numbers such as "§7.1" and
@@ -616,7 +658,7 @@ SATCAT import. In build order:
 | WP3 | Source registration | `create_data_source(..., account_scope_key=...)`, LL2 scope assignment, test fixtures with scopes (section 4.6) | WP2 |
 | WP4 | Request register | planning, gate, finalisation, pure decision function, the generic `RequestPolicy` contract with `LL2RequestPolicy`, the scope-wide `ScopeRequestPolicy`, the shared stale-run predicate used by the gate only, the request-governance lock timeout (D28, decisions 97, 107–111; section 5), the policy hook contract and the order of the hard refusals, zero-row handling, the error classes and the safe stop, the `ScopeRequestPolicy` registry (D29, decisions 112–116; sections 5.1.1, 5.1.2, 5.2.1), the error hierarchy and the redaction fallback (D30, decisions 117–120; 5.1.2) | WP2 (with the scope fixtures of WP3) |
 | WP5 | Recovery | `fail-stale` with scope → run order and request recovery, backstop (section 7); per D32 (decisions 122–129, 2026-12-22): one shared stale query builder for the candidate query and `find_stale_import_runs` (no `coalesce`), the stale re-check in SQL with `stale_run_predicate`, error handling and exit codes 0/4/1, the lock timeout per account scope (also for the backstop), reporting, fixed recovery summaries, the missing-link integrity finding, and the limited register hardening that reserves `interrupted` for recovery (decision 129; part of WP5, no separate work package). One work package with three internal parts: record the design (D32), implement, validate (1.1, 12.3, 12.6); no production caller of the gate (decision 108) | WP4 |
-| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9). Per D33 (decisions 130–140, 2026-12-23) one implementation track in two parts: **WP6a** (register and gate around every attempt, the terminal transition guard for completion and failure, transaction controls A and B, `FinishOutcome`, the `HookResult` refusal of `interrupted`, N3/N4, the LL2 request policy with one builder and the paging start-up check; D33, D34; 6.12, 9.3.1) and **WP6b** (transaction budget, importer lock timeout, HTTP watchdog and timeouts, start-up checks; 6.11.8). WP6a is not used operationally before WP6b is implemented and validated (decision 139). Both not started *(state of D33, kept as history; status 2026-12-23: WP6a accepted and committed (`e3de075`); WP6b.1 accepted, not committed; WP6b.2 implemented and tested, formal acceptance pending, not committed; WP6b.3–WP6b.5 not started; see the status updates in the introduction; 2026-12-24: WP6b.2 formally accepted by the owner, no Git commit made yet, no operational release; 2026-12-27: WP6b.1 and WP6b.2 committed together in `a0ba294`; 2026-12-28: WP6b.3 implemented and its agreed verification completed, not committed; WP6b.4 and WP6b.5 not started)* | WP4, WP5 (accepted, decision 130) |
+| WP6 | LL2 integration | registration around every HTTP attempt, D13/D14, the heartbeat hooks and the calls of `commit_heartbeat` (provided in WP1) at `before_attempt`, `on_body_progress` and the existing `on_wait`, restructured lookup batch (decision 80), start-up checks, the transaction-budget mechanism with `W` (D28, decisions 103, 107), the HTTP deadline and timeouts (decisions 102, 104, 105) and the importer lock timeout (decision 101) (sections 6.8, 6.10, 6.11, 9). Per D33 (decisions 130–140, 2026-12-23) one implementation track in two parts: **WP6a** (register and gate around every attempt, the terminal transition guard for completion and failure, transaction controls A and B, `FinishOutcome`, the `HookResult` refusal of `interrupted`, N3/N4, the LL2 request policy with one builder and the paging start-up check; D33, D34; 6.12, 9.3.1) and **WP6b** (transaction budget, importer lock timeout, HTTP watchdog and timeouts, start-up checks; 6.11.8). WP6a is not used operationally before WP6b is implemented and validated (decision 139). Both not started *(state of D33, kept as history; status 2026-12-23: WP6a accepted and committed (`e3de075`); WP6b.1 accepted, not committed; WP6b.2 implemented and tested, formal acceptance pending, not committed; WP6b.3–WP6b.5 not started; see the status updates in the introduction; 2026-12-24: WP6b.2 formally accepted by the owner, no Git commit made yet, no operational release; 2026-12-27: WP6b.1 and WP6b.2 committed together in `a0ba294`; 2026-12-28: WP6b.3 implemented and its agreed verification completed, not committed; WP6b.4 and WP6b.5 not started; later on 2026-12-28: WP6b.3 formally accepted and committed in `203888d`, not pushed; WP6b.4 started (PG-G11 test infrastructure and two pilots), not completed and not accepted)* | WP4, WP5 (accepted, decision 130) |
 | WP7 | Authentication | `external_api_auth_events`, block derivation, the content of the `extra_refusal` hook for Space-Track (authentication block, one login per run), `spacetrack-auth-unblock` with the request-governance lock timeout (decision 97) (section 8) | WP4 |
 | WP8 | Space-Track client and SATCAT | client, the concrete `SpaceTrackRequestPolicy` (classes, schedule, class slots) and the `ScopeRequestPolicy` of the `spacetrack` scope (account windows), parser, validation, full/control/delta import, outcomes and rejected rows (section 10) | WP4, **WP5** (decision 108: no production caller of the gate before WP5 is accepted), WP6, WP7 — see the note below the table |
 | WP9 | Tests and documentation | matrix of section 12; update of `docs/data-model.md` and the LL2 design | all |
@@ -3537,7 +3579,8 @@ bound, and on every start it logs that the check rests on assumptions
 measures with a monotonic process clock the time since its last
 committed heartbeat; when a gap exceeds half the stale threshold it
 logs an error with run id and gap, so a violated assumption becomes
-visible. Possible ways to close O-32, each a separate decision because
+visible. *(2026-12-28: this runtime gap monitor is WP6 work without a
+sub-phase; not in WP6b.4 and not assigned to WP6b.5; 6.11.9.18 (2).)* Possible ways to close O-32, each a separate decision because
 it changes behaviour: a total deadline per attempt until the headers
 arrive; a lock timeout for register transactions; a heartbeat inside
 long database phases.
@@ -3878,6 +3921,11 @@ Phases between two committed heartbeats. "HB" is `commit_heartbeat`
 | S8 | final transaction (step 9): run lock, outcome row, complete or fail | outcome, run final | **new** HB before it | outcome and run status together | no outcome row; failure path (L7); deferred trigger guarantees no `validated` outcome without a completed run | 1 row | budget |
 | S9 | delta: bookmark query and "latest validated baseline" lookup (reads) | none | HB before each | — | — | indexed reads | budget per query |
 
+*Note 2026-12-28 (project owner decision):* the new heartbeat points of
+L2, L4 and L5 are not added in the present LL2 implementation. The rows
+above stay as the original design; reasons and conditions for
+reconsidering are in 6.11.9.18 (1). L6 is implemented.
+
 Baseline comparisons: phase 3.5.3 performs none. `missing_from_latest_baseline`
 exists only in the future comparison (D5, section 10.5); the only
 baseline-related reads are the latest-validated lookup and the delta
@@ -4027,6 +4075,10 @@ timeout actually configured (O-39); this table does not decide that.
 The allowance for `P` is small; decision 106 accepts the residual risk
 as monitored, without a guarantee that gaps cannot occur.
 
+*Note 2026-12-28 (project owner decision):* `B_bounded` covers the normal
+intervals between committed heartbeats. The failure path (L7) is computed
+and verified separately: `5(W + ε) + D_h + b`, 6.11.9.18 (3) and (8).
+
 Classification:
 
 | Kind | Components |
@@ -4060,6 +4112,9 @@ operational risk (D28, decision 106), so the check accepts with a
 declared and logged allowance and does not refuse because of `P`. `W`
 is decided (150 s, decision 103), so rule 1 can be met once the
 mechanism exists (WP6).
+
+*Note 2026-12-28:* the runtime gap monitor named above is not part of the
+start-up validation and has no sub-phase yet (6.11.9.18 (2)).
 
 **Route to `W`** [Proposal for the decision route; the rule above is
 Approved, decision 93, and is not weakened]. O-32f is decided in two
@@ -4158,6 +4213,12 @@ with the Space-Track client (WP8).
 | PG-G11 | PG | a reconciliation run and a SATCAT import with small settings; observer polls the committed `heartbeat_at` | measured gap | the largest observed age stays below `B_bounded` computed by the start-up formula for the same settings (plus a measured tolerance) |
 | PG-G12 | PG | a statement that has to wait for two row locks one after the other, each held slightly shorter than `L` | `lock_timeout` per acquisition | the statement succeeds after waiting nearly `2 · L` (proves per-acquisition semantics); in the register, L-req and the FK locks never wait while L-scope is held (proves `k = 1`) |
 | U-G1 | Unit | settings with `W` missing, `L > W`, `D_h < c`, `2 · B_bounded > T`, and the chosen defaults | start-up rule (decision 93) | refuse with `configuration` naming the values and the segment in the first four cases; accept the defaults and log `B_bounded`, the allowance for `P` and the conditional parts |
+
+*Note 2026-12-28 on PG-G11:* the SATCAT part belongs to WP8 (1.1). For LL2
+the limit is computed with `ε` = 0 for the time being, in the test code;
+the proposed settings, protocol and pilot are in 6.11.9.18 (4)–(7).
+*(2026-12-28, later: results of two pilots, classification, acceptance
+protocol and state in 6.11.9.18 (12)–(16).)*
 
 **Work packages after D28** (section 1.1 is leading; split of PG-G1,
 PG-G3 and PG-G4 on 2026-12-22): PG-G1a, PG-G2, PG-G3a, PG-G4a and
@@ -5707,6 +5768,12 @@ s; the rule `2 · B_bounded ≤ T` holds for `T` = 1,800 s while
 is computed **at start-up from the actual settings** (6.11.9.12), never
 from constants; an unsafe combination is refused.
 
+*Note 2026-12-28:* this subsection does not formally replace 6.11.3; for
+the heartbeat points L2, L4 and L5 see 6.11.9.18 (1). The formula covers
+the normal intervals, not the failure path (6.11.9.18 (3)). In step 2 the
+parsing of an answer is the unbounded Python work `P` of 6.11.4; `b` in
+the formula is the backoff.
+
 ##### 6.11.9.12 Start-up conditions replacing `WP6B_START_CONDITIONS` [PROPOSAL; WB-17]
 
 | Moment | Checks | Failure |
@@ -5775,6 +5842,9 @@ history):*
 - the rows of phases 6b.3–6b.5 are not written *(2026-12-28: the rows of
   6b.3 are written and run, see "Verification record of WP6b.3" below;
   those of 6b.4 and 6b.5 are not)*.
+- *2026-12-28:* the scope of phase 6b.4 is worked out as a proposal in
+  6.11.9.18 (9). The proposed test PG-G14 (failure path) is not part of
+  this matrix yet.
 
 See the status update of 2026-12-23 on WP6b.2 in the introduction.
 
@@ -5872,6 +5942,8 @@ Test method:
 
 **Verification record of WP6b.3** [2026-12-28; HEAD `32ffdf6`, WP6b.3
 uncommitted in the working tree].
+*(State at the time of the verification; committed later on 2026-12-28 in
+`203888d`.)*
 
 *HT-14, set-up* (`backend/tests/test_ll2_ht14_postgres.py`). One chain,
 with nothing under test replaced: `LL2Importer.run("initial")`, the
@@ -5962,6 +6034,12 @@ on none of WP6b.1/6b.2 and may run in parallel; the order stays.
 | **6b.3** watchdog, HTTP timeouts | deadline object, DNS helper process, own network backend with registration before the connect, small transport class, no proxy support (*2026-12-27, 6.11.9.9 (4)–(7); before: trace registration*), keep-alive off, timeouts 30/30/30/10, `LL2_HTTP_DEADLINE_SECONDS`, `client.watchdog_active`, mapping, precedence | WB-7, WB-13, WB-14, WB-15, WB-16, WB-17 (setting name) | unit seam → local HTTP/TLS server tests → mapping | HT-1 … HT-17, LL2-1, LL2-13 | all green; tolerance of the deadline tests 0.25 s; no leaked thread, socket, descriptor or child process | internal httpx integration; process start per attempt (*before 2026-12-27: TLS shutdown behaviour; DNS residual*) | Space-Track client |
 | **6b.4** integration, bounded call | importer and guard under the budget; measured heartbeat gaps | — (uses 6b.2/6b.3) | integration → gap measurement | PG-G1c, PG-G4c, PG-G11, full regression, concurrency | measured gaps below `B_bounded` with `ε_max` | measured `ε` above the proposal | start-up |
 | **6b.5** start-up, regression | real checks replacing the tuple, including the checks on `LL2_HTTP_DEADLINE_SECONDS` and `client.watchdog_active`, margin function, version and `SHOW` checks; SU-1 release only after acceptance | WB-2 (value), WB-17, WB-18 | settings checks → engine/importer checks → first-connection checks | U-G1, SU-1, SU-2, full regression on PostgreSQL 16 (*before 2026-12-23: PG13 and PG16*) | everything green; owner's acceptance; operational release still separate (6.12.10, 6.11.9.15) | configuration drift between environments | operational release |
+
+*Note 2026-12-28 on 6b.4 (project owner decisions, 6.11.9.18):* the phases
+and the acceptance criterion are unchanged. Until `ε_max` is set in 6b.5,
+the measured gaps are judged against `B_bounded` with `ε` = 0, which is
+stricter for the same settings. The runtime gap monitor is in none of
+these phases.
 
 ##### 6.11.9.15 External verification points
 
@@ -6405,6 +6483,1070 @@ the order, the formulas and the classification are unchanged.
 
 No new BG-9 measurement was made for this step. No value in (1)–(8)
 was changed. `ε_max` stays open.
+
+##### 6.11.9.18 WP6b.4: owner decisions A–E, scope and preparation of PG-G11 [decisions A–E **Approved — project owner decision**, 2026-12-28; scope, pilot and failure path PROPOSAL]
+
+Recorded 2026-12-28 after two read-only studies of the scope of WP6b.4.
+Documentation only at that moment: nothing of (1)–(11) was written as a test
+or run. Every next step needs the owner's separate permission. For the
+present state see the note below and (16).
+
+The decisions have no decision numbers. They are called "WP6b.4 decision
+A … E" and are not the BG-9 decisions A–D of 6.11.9.17. Labels: **FACT**
+(read in the code at HEAD `203888d`), **INFERENCE** (reasoning, still to be
+shown), **PROPOSAL**, **OPEN** (to be decided by the owner).
+
+*Note 2026-12-28 (later):* (1)–(11) are kept as written before the pilots.
+Since then two PG-G11 pilots were run, (12) and (13); (14) and (15) hold the
+classification and the acceptance protocol, approved for the measurement
+setup, and (16) the state and the open points. The other parts of WP6b.4 are
+not started.
+
+**(1) Decision A: the heartbeat points L2, L4 and L5 are not added for LL2
+[Approved].**
+
+- 6.11.9.11 does **not** formally replace 6.11.3. The rule in the
+  introduction of 6.11.9 gives 6.11.9 precedence over 6.11.8 only. The
+  text of L2, L4 and L5 stays in 6.11.3 as the original design.
+- The present LL2 implementation does not get these three points: before
+  the data transaction of a page (L2), before lookup phase B (L4) and
+  before each reconciliation read (L5).
+- This is a **deliberate, documented deviation** from 6.11.3 and from the
+  `importer.py` row of section 14. It is not a silent withdrawal, and it
+  was not part of the original design. The SATCAT rows S1–S9 are not
+  affected.
+
+*Reasons.*
+
+- FACT: a page and lookup phase B update `heartbeat_at` inside their data
+  transaction; it becomes visible with that commit. A transaction that
+  registers nothing executes no statement and leaves the heartbeat as it
+  is.
+- FACT: the reconciliation reads share one transaction, and so one budget,
+  with the heartbeat that follows them (before the next attempt or before
+  the completion). Reads assign no transaction id, so the sentinel of 6.8
+  allows this.
+- INFERENCE: the longest path to the next committed heartbeat therefore
+  contains four budgeted transactions with or without the three points:
+  `plan`, gate, finalisation, and then either the next heartbeat, the data
+  transaction, or the reads with their heartbeat. The maximum stays
+  `4(W + ε) + D_h + b` (G1), so the points would not lower `B_bounded`.
+- INFERENCE: they would not close the gap of the failure path either (3).
+- *Accepted consequence:* 6.11.3 (L5) describes a budget per read query.
+  In the code the reads and the next heartbeat share one budget, and
+  Python work between them counts for `I_idle`. A large source reaches the
+  budget earlier than L5 suggests; the run then fails closed.
+
+*Reconsider* when one of these occurs:
+
+- PG-G11 shows a gap above the computed bound, or a gap that the segments
+  in (6) do not explain;
+- a data transaction, lookup phase B or the reconciliation reads exceed
+  `W_stmt` or `I_idle` with realistic data, in a test or in operation;
+- the code changes so that more than four budgeted transactions can lie
+  between two committed heartbeats;
+- `W`, `D_h` or `T` changes, or the Python work `P` before a data
+  transaction becomes significant.
+
+**(2) Decision B: the runtime gap monitor is unassigned WP6 work
+[Approved].**
+
+- The runtime gap monitor of 6.10 and 6.11.5 belongs to **WP6** (section
+  14, `importer.py` row). It has **no sub-phase yet**. It is not part of
+  WP6b.4, and it is **not** assigned to WP6b.5 by implication.
+- FACT: it does not exist in the code, and no test ID describes it.
+- It is registered as a separate open item of WP6: "runtime gap monitor;
+  sub-phase, exact behaviour and test OPEN".
+
+Three things that must not be confused:
+
+| | Purpose | Moment | Effect | Place |
+| --- | --- | --- | --- | --- |
+| start-up validation | refuse an unsafe configuration (decision 93) | start-up, and per run with the settings in force | `ConfigurationError`, no run | WP6b.5 (6.11.9.12, WB-17) |
+| runtime gap monitor | make a gap visible that exceeds `T/2` | during a run, on the monotonic process clock | an error in the log with run id and gap; no abort is designed | WP6, sub-phase OPEN |
+| measurement afterwards | compare measured gaps with `B_bounded` | in a test, from a separate session, on the database clock | evidence for acceptance | WP6b.4 (PG-G11) |
+
+The "runtime margin rule" of WB-17 is the start-up validation repeated per
+run, not the gap monitor. PG-G11 does not need the monitor.
+
+**(3) Decision C: what `B_bounded` covers [Approved].**
+
+`B_bounded` covers the **normal** bounded intervals between two committed
+heartbeats of a running run. The failure path is **not** automatically
+inside it, because it ends with a terminal status and not with a
+heartbeat.
+
+*Failure path* [computation]. The longest one starts at the last committed
+heartbeat: `plan` → gate → HTTP call up to the deadline → finalisation →
+backoff → a heartbeat that fails at the end of its budget → failure
+transition. That is five budgeted transactions:
+
+`B_fail = 5(W + ε) + D_h + b`
+
+| Values | `B_bounded` | `B_fail` | `T/2` | `T` |
+| --- | --- | --- | --- | --- |
+| defaults, `ε` = 0 | 793 s | 943 s | 900 s | 1,800 s |
+| defaults, with `ε` | `793 + 4ε` s | `943 + 5ε` s | 900 s | 1,800 s |
+
+- `B_fail` below `T` means that `fail-stale` does not take the run for
+  stale during this path. It does **not** show that `B_fail` is below
+  `T/2`: with the defaults it is above it, also with `ε` = 0. The margin
+  of factor 2 of decision 93 therefore does not hold for the failure path.
+- `P` is not included (decision 106). When the failure transition itself
+  fails or times out, the run stays `running` until `fail-stale` recovers
+  it (decision 142); that case has no bound and is designed so.
+- Decision 93, the rule `2 · B_bounded ≤ T` and every value are unchanged.
+  Whether the start-up validation must say something about `B_fail` is
+  **OPEN** and belongs to WP6b.5.
+
+The failure path is verified separately, see (8): the last successful
+heartbeat, the failed heartbeat, the status transition of the run, the
+final database commit, no success recorded by mistake, and correct
+recovery.
+
+**(4) Decision D: PG-G11 is judged with `ε` = 0 for the time being
+[Approved].**
+
+- WP6b.4 uses `B_bounded` with `ε` = 0 as the provisional limit.
+- *Why this is stricter.* Every term of the formula of 6.11.9.11 grows
+  with `ε` (coefficients 4, 1, 2 and 1), so their maximum does too:
+  `B_bounded(0) < B_bounded(ε_max)` for every `ε_max > 0`. A gap below the
+  limit with `ε` = 0 is therefore, **for the same settings**, also below
+  the limit with any positive `ε_max`. This holds only while the formula
+  is monotonic in `ε`; a changed formula needs a new check.
+- The acceptance criterion of 6.11.9.14 ("measured gaps below `B_bounded`
+  with `ε_max`") is unchanged and is met through the stricter limit.
+- The measurement uncertainty is determined separately and is added to the
+  measured upper bound (6). It is never booked as `ε` and never widens the
+  limit.
+- `ε_max` gets **no** value here; it stays part of WP6b.5 (WB-2).
+
+**(5) Decision E: the formula stays in the test code [Approved].**
+
+WP6b.4 computes `B_bounded` in its test code only, from the settings the
+test uses. The production function `wp6b_margin` is not brought forward;
+it and the formal validation of the settings stay in WP6b.5. U-G1 can then
+compare the production function with the values recorded here.
+
+**(6) PG-G11: measurement protocol [PROPOSAL; not written or run].**
+
+*Note 2026-12-28 (later):* used for the pilots (12) and (13). For the
+acceptance run (13)–(15) replace E1, the evidence per segment, the outcomes
+and their names (`within_limit`, `exceeded`, `inconclusive`) and the rules for
+an invalid run; this text is kept as history.
+
+*Pilot and acceptance run are different things.*
+
+| | Pilot | Acceptance run |
+| --- | --- | --- |
+| Purpose | show that the harness works; find the polling uncertainty, the clock behaviour and the effect of the delays | evidence for PG-G11 |
+| Parameters | the proposals below, may be adjusted afterwards | fixed by the owner before the run, not adjusted afterwards |
+| Result | reported, **never** acceptance evidence | pass, undecided or fail |
+| Data | kept | kept |
+
+*Settings.*
+
+| Symbol | Proposed | Source | Configurable |
+| --- | --- | --- | --- |
+| `W`, `W_stmt`, `I_idle` | 5, 3, 2 s | the existing test settings `SMALL` | yes, whole seconds |
+| `L_imp`, `L` | 2, 1 s | `SMALL` | yes, whole seconds |
+| `D_h` | 3 s | `LL2_HTTP_DEADLINE_SECONDS` | yes, whole seconds |
+| `r`, `c` | 1, 1 s | `LL2_READ_TIMEOUT_SECONDS`, `LL2_CONNECT_TIMEOUT_SECONDS` | yes, whole seconds |
+| `T` | 60 s | `INGESTION_STALE_AFTER_MINUTES` = 1 | yes, whole minutes; 60 s is the smallest value |
+| `I` | 1 s | `HEARTBEAT_INTERVAL_SECONDS` in `client.py` (60) | **no**: code constant, needs an override in the test |
+| `b` | 1.5 s after the first attempt, 2.5 s after the second | `BACKOFF_BASE_SECONDS · 2^(n−1)` + jitter; jitter fixed at 0.5 s | base: no, code constant; jitter: through the existing `jitter` argument of `LL2Client`, used by tests only |
+
+- The example values of 6.11.7 (`L` = 0.5 s, `I` = 0.5 s, `T` = 20 s) name
+  no `W` and cannot all be set through the configuration; they stay there
+  as history.
+- The override of `I` is limited to the test process (a test already
+  replaces this constant, `test_ll2_client_deadline.py`). It never becomes
+  a setting or an environment variable. The formula uses the same value.
+  FACT: the constant is defined in `client.py` only, and no setting reads
+  it. The harness sets it explicitly, checks it before the run, records it
+  and restores it afterwards.
+- With the real jitter (0 ≤ jitter < 1 s) `b` lies in [1, 2) after the first
+  attempt and in [2, 3) after the second. A fixed jitter makes the exact
+  limit known before the run; production keeps the random jitter.
+
+*The settings fit together* (the relations of 6.11.9.12, checked by hand):
+
+| Relation | Values | Holds |
+| --- | --- | --- |
+| `W_stmt + I_idle ≤ W` | 3 + 2 ≤ 5 | yes, exactly equal, as with the defaults |
+| `0 < I_idle < W_stmt` | 2 < 3 | yes |
+| `L < L_imp ≤ W_stmt` | 1 < 2 ≤ 3 | yes |
+| `c ≤ D_h`, `r ≤ D_h` | 1 ≤ 3 | yes |
+| `2 · B_bounded ≤ T` | 2 · 26 ≤ 60 | yes |
+
+*Limit with `ε` = 0* [computation]:
+
+| Term | Formula | Exact, `b` = 2.5 s | Conservative, `b` = 3 s | Conservative, `I` = 60 s |
+| --- | --- | ---: | ---: | ---: |
+| G1 | `4W + D_h + b` | **25.5 s** | **26 s** | 26 s |
+| G3 | `I + r + W` | 7 s | 7 s | **66 s** |
+| G5, G7 | `2W` | 10 s | 10 s | 10 s |
+| G6 | `I + W` | 6 s | 6 s | 65 s |
+| `B_bounded` | maximum | **25.5 s** | **26 s** | 66 s |
+
+- The gap between the first and the second attempt has `b` = 1.5 s, so its
+  own exact limit is 24.5 s.
+- A gap is judged against the **exact** limit, the lower one. The
+  conservative value is what the start-up formula gives (`b` < 3 s) and is
+  reported next to it.
+- With the defaults and the real jitter the exact value lies in
+  [792, 793) s; 793 s is its conservative bound.
+
+Without the override the maximum would come from G3, and the test would
+say nothing about the longest path. With it the terms have the same order
+as with the defaults (G1 > G5/G7 > G3 > G6), and `2 · 26 ≤ 60` holds.
+
+*Observer.*
+
+- Its own database connection, on the general test engine: no transaction
+  budget, no ingestion marker, no row lock. It runs in its own thread, from
+  before the run until after the terminal status.
+- Each sample is one plain `SELECT` in a new transaction: run status,
+  `heartbeat_at`, `completed_at`, `xmin`, `statement_timestamp()` and
+  `clock_timestamp()`. It sees committed data only.
+- Around each sample the observer records the monotonic process time before
+  sending (`m0`) and after receiving (`m1`).
+- The importer runs unchanged on the marked ingestion engine with real
+  sleeping and real clocks. The harness records its own list of heartbeats,
+  transactions and delays on the monotonic clock.
+
+*Computation*, for each observed heartbeat value `h`:
+
+- *Upper bound of its age:* `clock_timestamp()` of the first sample that
+  shows a newer value or a terminal status, minus `h`.
+- *Lower bound of its age:* `statement_timestamp()` of the last sample that
+  still shows `h`, minus `h`. INFERENCE, to be checked in the pilot: this
+  time lies before the snapshot of the sample. If that is not certain, the
+  `clock_timestamp()` of the sample before it is used.
+- *Polling uncertainty:* upper bound minus lower bound.
+- *Clock correction:* a sample places the difference between the database
+  clock and the monotonic clock in the interval
+  `[clock − m1, clock − m0]`. The largest backward shift that these
+  intervals allow between the start and the end of a gap is added to the
+  upper bound.
+- *Conservative upper bound:* the upper bound plus the clock correction.
+  Only this value is compared with the limit.
+- A heartbeat replaced between two samples is not seen. The maximum stays
+  valid, because the upper bound of the previous value covers that time.
+  Only the assignment to a segment can be lost; the comparison with the
+  harness's own list shows it.
+- *Age and interval.* The formula runs from commit to commit (6.11.4). The
+  observed age also contains the time between reading the clock for
+  `heartbeat_at` and the commit of that heartbeat. That part is recorded
+  separately. The delays below are placed **before** that clock reading,
+  so that a delay is not counted twice.
+
+*Clock steps and drift.*
+
+- *Step:* the difference intervals of two consecutive samples do not
+  overlap. The run is then invalid. This needs no chosen threshold.
+- *Gradual drift:* the shift of the intervals over the whole run is
+  reported, and its effect is in the clock correction. A maximum allowed
+  drift is OPEN.
+- Before and after a run the clock of the test environment is checked as in
+  6.11.9.17 (decision D and the common setup).
+
+*Scenarios.*
+
+| # | Scenario | Path in the code | Own limit |
+| --- | --- | --- | --- |
+| A | normal reconciliation without delays, with a page, lookup phases A, B and C, the reads and the completion | all | `B_bounded` |
+| B | longest path: attempts that reach the deadline before the headers, with backoff | attempt → next attempt (G1) | `4W + D_h + b` |
+| C | slow answer and slow data transaction (page and lookup phase B) | attempt → data commit | `4W + D_h` |
+| D | slow answer and slow reconciliation reads | attempt → reads with the next heartbeat | `4W + D_h` |
+| E1 | a body in blocks that lasts longer than `I` | body heartbeat → body heartbeat (G3) | `I + r + W` |
+| E2 | HTTP 429 with a wait of several blocks | wait block (G6) | `I + W` |
+| N | negative control: the heartbeats before the second and third attempt are suppressed in the harness | three attempts in one gap | must **exceed** `B_bounded` |
+
+- The limits of C and D follow from decision A: there is no separate
+  heartbeat before the data transaction or the reads. `P` is measured and
+  reported, not bounded.
+- Every segment is compared with its own limit as well. The maximum alone
+  would hide a fault in a shorter segment. A gap above its own limit but
+  below `B_bounded` is reported to the owner.
+- Scenario B needs the real transport and the local HTTPS server of
+  WP6b.3, because an injected mock transport has no watchdog. The server
+  sends header bytes with pauses shorter than `r`; otherwise the read
+  timeout ends the attempt before `D_h`.
+- N runs at delay level 2 only. Expected gap [computation]:
+  `2 · (3 · 2.25 + 3) + 1.5 + 2.5 + 3 · 2.25 + 2.25` = 32.5 s, above the
+  conservative limit of 26 s and below `T`. At level 1 it would be 25 s,
+  which proves nothing.
+- Expected gap in B between the second and third attempt [computation]:
+  11.5 s at level 1 and 14.5 s at level 2. The difference must be the four
+  extra pauses (3 s).
+
+*Delays.* A test hook runs as the first statement of a chosen transaction:
+`pg_sleep`, optionally followed by a pause in Python. It is the
+`after_begin` event of the test's own session factory, for the root
+transaction only (the event also fires for savepoints). It assigns no
+transaction id and runs before any lock is taken, so a delay makes no other
+session wait. Lock waits are not used as delays, because they end at `L` or
+`L_imp`.
+
+| Delay | Where | Length | Limits that apply | Room left |
+| --- | --- | --- | --- | --- |
+| level 1 | in the transaction, **inside** a statement | 1.5 s | `W_stmt` 3 s | 1.5 s |
+| level 2, part 1 | in the transaction, **inside** a statement | 1.5 s | `W_stmt` 3 s | 1.5 s |
+| level 2, part 2 | in the transaction, **between** two statements | 0.75 s | `I_idle` 2 s; it also counts for `W_stmt` | 1.25 s; 0.75 s of `W_stmt` |
+| slow headers, C and D | outside every transaction | 2.25 s, a byte every 0.5 s | `r` 1 s, `D_h` 3 s | 0.5 s; 0.75 s |
+| headers that never end, B | outside every transaction | until `D_h`, a byte every 0.5 s | reaches `D_h` **on purpose** | 0.5 s to `r` |
+| body blocks, E1 | outside, except the body heartbeats | 2.25 s, a block every 0.5 s | `r`, `D_h` | 0.5 s; 0.75 s |
+| 429 wait, E2 | outside, except the heartbeats between blocks | 4 s in blocks of `I` | none | — |
+| backoff | outside every transaction | 1.5 and 2.5 s | none | — |
+| heartbeat that must fail, (8) | in the transaction, **inside** a statement | 4 s | exceeds `W_stmt` **on purpose** | cancelled after 3 s |
+
+- FACT: the listener computes the remaining statement time from the start
+  of the transaction. A pause between two statements therefore uses
+  `W_stmt` as well as `I_idle`.
+- *Correction of the first version of this proposal:* 2 s plus a pause of
+  1 s used exactly `W_stmt` (3 s), so the next statement would have been
+  cancelled with `57014`; 2 s was also equal to `L_imp` and `I_idle`.
+  Level 2 now uses 2.25 s of the 3 s.
+- `L` and `L_imp` limit lock waits only. `pg_sleep` waits for no lock, so
+  neither can end a delay. No delay equals `L`, `L_imp`, `I_idle`,
+  `W_stmt` or `W`.
+- The body heartbeats of E1 are not delayed, because their time counts
+  inside `D_h`.
+
+*Measurement parameters.*
+
+| Parameter | Proposal for the pilot | Reason | Status |
+| --- | --- | --- | --- |
+| delay per transaction, level 1 | `pg_sleep` of 1.5 s | half of `W_stmt`, equal to no other limit | PROPOSAL |
+| delay per transaction, level 2 | level 1 plus a pause of 0.75 s | also uses idle time; 0.75 s of `W_stmt` left; the gap must grow accordingly | PROPOSAL |
+| polling interval | 100 ms | ten times shorter than `I`, 7.5 times shorter than the smallest delay step (0.75 s); not measured | PROPOSAL; final value OPEN |
+| repetitions | 3 valid runs per scenario and level | the number BG-9 used for its slow cases; enough to test the harness, not a statistical basis | PROPOSAL for the pilot; acceptance run OPEN |
+| allowed gradual drift | none proposed | no measurement exists | OPEN |
+| largest acceptable polling uncertainty | none proposed | follows from the pilot | OPEN |
+
+*Outcome of a valid run* (scenarios A–E; "the limit" is the exact one):
+
+- **pass:** the conservative upper bound is below the limit;
+- **undecided:** the conservative upper bound is not below the limit, but
+  the lower bound is; put to the owner, not accepted;
+- **fail:** the lower bound is at or above the limit.
+
+*Invalid run:* a clock step; a planned delay that was not executed or fell
+in another transaction; an observer that stopped or started late; a run
+status other than the scenario expects; another user of the test database;
+other settings than recorded. An exceeded limit is never by itself a reason
+to call a run invalid. Invalid and failed runs are kept with their reason,
+are not removed and are not silently repeated.
+
+*Raw data kept per run:* all samples with their monotonic times; the
+harness's list of heartbeats, transactions and segments; planned and real
+delays; settings and overrides; commit hash and state of the working tree;
+versions of PostgreSQL, Python and the libraries; clock checks and
+environment state. No database URL, password or API key.
+
+*Statistics:* the numbers of valid, failed and invalid runs; per scenario
+and segment the minimum, median and maximum of the lower and the
+conservative upper bound, the own limit and the remaining margin; polling
+uncertainty (median and maximum); clock correction and drift; the time
+between `heartbeat_at` and its commit. Percentiles only when the number of
+values supports them.
+
+*What the result does not show:* the gap with the default values in real
+time, `ε` in production, or a bound for `P`. The measurement checks how the
+gap is composed, with small settings on the test database.
+
+**(7) Open measurement decisions [OPEN].** Before the pilot: approval of
+the settings, the override of `I`, the fixed jitter of 0.5 s, the delay
+hook, the two delay levels, 100 ms and three repetitions. After the pilot and before the acceptance
+run: the polling interval, the number of repetitions, the allowed drift,
+the largest acceptable polling uncertainty, and where the raw data is
+stored.
+*(2026-12-28, later: the points before the pilot were approved with the
+permission for it; those after it are fixed in (15). The raw data of the
+pilots is archived locally and is not part of the repository commit, see (16).)*
+
+**(8) Separate verification of the failure path [PROPOSAL; proposed ID
+PG-G14, unused in both documents and in `backend/tests`; not written, not
+added to the test suite].**
+
+*Common trigger.* Settings as in (6), jitter 0.5 s, delay level 1. Two
+attempts in a row reach the deadline before the headers and are finalised.
+After the second backoff (2.5 s) the heartbeat before the third attempt
+gets a `pg_sleep` of 4 s and is cancelled after `W_stmt` (3 s). The cases
+differ only in what happens to the failure transition after that.
+
+| | F1: transition succeeds | F2: transition exceeds its budget | F3: transition has an uncertain commit |
+| --- | --- | --- | --- |
+| Trigger in the transition | `pg_sleep` of 1.5 s | `pg_sleep` of 4 s as its first statement | an injected error in its DBAPI `COMMIT` |
+| Expected database error | `57014` in the heartbeat; none in the transition | `57014` in the heartbeat and in the transition | `57014` in the heartbeat; `OperationalError` without SQLSTATE from the `COMMIT` |
+| Outcome of the guard | `failed` | `not_executed` | `uncertain` |
+| Stored run status | `failed` | `running`, then `failed` by `fail-stale` | F3a `failed`; F3b `running`, then as F2 |
+| Stored category and summary | `database_error`, `transaction_budget_exceeded: …` | none; after recovery `interrupted` | F3a as F1; F3b as F2 |
+| Report | `failed`, original error, exit code 1 | the same, plus a note that the failure could not be recorded | the same, plus a note that the outcome is uncertain |
+| Commit | one commit; status, `completed_at`, category and summary appear together | rolled back; nothing of the transition is visible | exactly one attempt, never repeated |
+| Recovery | `fail-stale` finds nothing; a retry is accepted | `fail-stale` after the run is stale; then a retry is accepted | F3a as F1, F3b as F2 |
+| Time limit from the last committed heartbeat | terminal status within `B_fail` | the importer has returned within `B_fail`; the status `running` has no bound | as F1 or F2; the importer has returned within `B_fail` |
+
+*Limits* [computation]. `B_fail` with `ε` = 0 is `5 · 5 + 3 + 2.5` =
+**30.5 s** exact and **31 s** conservative. Both are above `T/2` (30 s) and
+below `T` (60 s), as with the defaults. Expected times:
+
+- F1: `3 · 1.5 + 3 + 2.5 + 3 + 1.5` = 14.5 s;
+- F2: `3 · 1.5 + 3 + 2.5 + 3 + 3` = 16 s;
+- F3: as F1.
+
+The results are reported apart from PG-G11 and never against `B_bounded`.
+
+*Heartbeat invariant, all cases.* `heartbeat_at` keeps the value of the
+heartbeat before the second attempt. The cancelled heartbeat, the failure
+transition and `fail-stale` do not change it.
+
+*Other invariants, all cases.*
+
+- The run never becomes `completed` or `completed_with_warnings`, and gives
+  no checkpoint.
+- Exactly two request rows: `transport_error`, `possibly_delivered` true,
+  `network`, `http_deadline_exceeded`; the second is a retry of the first.
+  No third row is planned and no third HTTP request is sent.
+- Once terminal, a run row does not change again; `completed_at` is not
+  before `heartbeat_at`.
+
+*How F3 simulates an uncertain commit.* The fault is injected in
+`dialect.do_commit` of the budget engine, armed by the guard's existing
+step hook `failure:before_commit`, so only that one commit fails. This is
+the technique of the existing helper `CommitFault`. At that moment the
+commit listener has finished, so it is commit phase (b) of 6.11.9.7.
+
+- **F3a, committed:** the real `COMMIT` runs, then the error is raised (the
+  answer is lost).
+- **F3b, not committed:** the server transaction is rolled back, then the
+  same error is raised.
+
+The importer sees the same error in both and must report the same. The
+guard also reports `uncertain` for an error in commit phase (a), where the
+`COMMIT` was not sent (6.11.9.7); that is not F3 and is not repeated here.
+
+*How the final outcome is determined.* Not from the report, which rightly
+does not know it:
+
+1. the step hook reads the transaction id and the backend id of the failure
+   transition before the commit;
+2. after the importer has returned, a separate session on the general test
+   engine asks `pg_xact_status` for that id: `committed` in F3a, `aborted`
+   in F3b. `in progress` means wait, not decide;
+3. the same session reads the run row. Its status must agree with step 2;
+4. in F3a the `xmin` of the row is that transaction id; in F3b it is not.
+
+*Recovery check of F2 and F3b.* Recovery runs on the general engine, as in
+production. A threshold above the age of the heartbeat changes nothing. A
+threshold below that age fails the run once with `interrupted`; both
+request rows are already final and stay as they are. A second call does
+nothing. The threshold is a parameter of the recovery class, so no clock
+and no row has to be changed.
+
+*Measurement points.* The observer of (6), and the harness's times of: the
+last successful heartbeat (value and commit), the end of each HTTP attempt
+and its finalisation, the start and the cancellation of the failed
+heartbeat, the start and the end of the failure transition, and the return
+of the importer.
+
+*Existing coverage.* `test_f02_failure_transition_not_executed` and
+`test_f02_failure_transition_uncertain` (both outcomes) prove the reports
+for another original error, with injected Python errors, the default budgets
+and without a failed heartbeat. New in PG-G14 are the real `57014` in both
+transactions, the whole path with its time, the database's own answer about
+the commit, and the recovery afterwards.
+
+**(9) Scope of WP6b.4 [PROPOSAL; refines 6.11.9.14, changes no phase].**
+
+1. PG-G1c.
+2. PG-G4c.
+3. The terminal transition guard under the budget of the ingestion engine,
+   for completion and failure, including a guard that exceeds its budget.
+4. The concurrency tests CG-5a/b, CG-6 with TT-6, TT-1 and TT-2 of
+   6.12.12 on the ingestion engine; coverage and advice in (11). The
+   selection is OPEN until the owner approves it.
+5. PG-G11 for LL2, after the open decisions of (7): pilot, owner's
+   decision, acceptance run.
+6. The separate verification of the failure path (8).
+7. The full regression, including the migration and CLI tests that were
+   not run in WP6b.3, and the measurement report.
+
+Production code is expected to stay unchanged. If a test shows a defect,
+the work stops and the defect is put to the owner first.
+
+*Not in WP6b.4:*
+
+- `ε_max` and its setting (WP6b.5);
+- the production margin function and the start-up validation (WP6b.5);
+- the runtime gap monitor (WP6, sub-phase OPEN);
+- replacing `WP6B_START_CONDITIONS`, SU-2 and the release of SU-1 (WP6b.5);
+- operational imports and the operational release (decision 139);
+- the SATCAT variants of PG-G11 (WP8);
+- measurements with production values (before the operational release,
+  6.11.9.2 (7));
+- changes of production timeouts, retry rules or transaction budgets.
+
+**(10) Consistency.** D1–D34, WB-1 … WB-19, every value, the phases of
+WB-18, the WP6b.3 record, SU-1 and decision 139 are unchanged. The only
+deviation from the earlier design text is decision A. The acceptance of
+WP6b.4 does not release SU-1.
+
+**(11) Concurrency tests: coverage and advice [PROPOSAL; nothing written
+or run].**
+
+FACT: all five cases exist and are in `test_wp6a_guard_postgres.py`. There
+the guard and the register use the `pg` fixture, that is the general
+engine: no transaction budget, no `I_idle`, no `L_imp`, no commit listener.
+In production they run on the ingestion engine, while `fail-stale` runs on
+the general engine.
+
+| Test | Scenario | Invariants | Covered now (general engine) | Missing | Advice |
+| --- | --- | --- | --- | --- | --- |
+| CG-5a | the guard holds the scope lock; `fail-stale` waits | one terminal transition; recovery overwrites nothing | completion and failure (with TT-4a) | guard with a budget against recovery without one; the stored status after a completion is not asserted | include |
+| CG-5b | `fail-stale` holds the scope lock; the guard waits | the guard writes nothing after recovery; `interrupted` stays | completion and failure (with TT-4b) | the wait of the guard inside its budget, with `L` instead of `L_imp` | include |
+| CG-6, TT-6 | two sources of one scope: completion, failure, a gate and recovery at the same time | no deadlock (`40P01`); each run ends once; the gate is allowed or refused, never half | one combined test, and five rounds without recovery | the same race with the extra listener statements and the mixed engines | include as one test |
+| TT-1 | the gate holds the scope lock; the failure transition waits | the run becomes `failed` with the original category; the `sending` row stays until recovery | yes, including the backstop | gate and guard both on the ingestion engine | include |
+| TT-2 | the failure transition holds the scope lock; the gate waits | the gate refuses with `import_run_not_running`; the row never becomes `sending` | yes | the same | include |
+
+*Why the budget engine.* It adds statements before every statement and
+before the `COMMIT`, ends idle transactions and has another default lock
+timeout. INFERENCE: the lock order does not change, because the listeners
+take no locks of their own. These tests have to show that.
+
+*Conditions for the tests:*
+
+- `fail-stale` stays on the general engine, as in production;
+- the budgets are the defaults, not the small ones: a paused transaction is
+  idle, and with `I_idle` = 2 s the pause itself could end it (`25P03`).
+  The budget overrun is tested separately (item 3 of (9) and F2);
+- a pause ends as soon as the waiting session is seen in
+  `pg_stat_activity`;
+- the pool of the ingestion engine allows five connections; the largest
+  test needs three there;
+- the existing tests stay as they are; the new ones reuse their helpers.
+
+**(12) PG-G11 pilot: result of 2026-12-28 [MEASURED; a pilot, not
+acceptance evidence].**
+
+Run as described in (6), with the approved settings, on the isolated test
+database (PostgreSQL 16.4), HEAD `203888d` with an uncommitted working tree.
+Test code only: `backend/tests/pg_g11_support.py` and
+`backend/tests/test_wp6b4_pg_g11_pilot.py` (opt-in through
+`CM_PG_G11_PILOT_OUTPUT`). `I` = 1 s was set in the test by replacing
+`HEARTBEAT_INTERVAL_SECONDS` in the client module; the production constant
+is still 60.
+
+*Delay levels against the budgets, checked before the measurement.* The
+budget engine sets `statement_timeout` before every statement and at the
+commit to what is left of `W_stmt` since the start of the transaction. A
+pause between statements therefore uses `W_stmt` as well. `I_idle` limits
+each single pause.
+
+| Delay | Used | Left of `W_stmt` (3 s) | Longest pause against `I_idle` (2 s) | Outcome |
+| --- | ---: | ---: | --- | --- |
+| level 1, three times | 1.503–1.504 s | 1.497–1.498 s | none | committed |
+| level 2, three times | 2.253–2.254 s | 0.747–0.748 s | 0.75 s | committed |
+| withdrawn level 2 (2 s + 1 s) | — | none | 1 s | `57014` |
+
+*Runs.* 33 counted runs, three for each of 11 combinations: 33 valid, 0
+invalid. One earlier round (11 runs) tested the harness and is not counted;
+a first attempt at that round stopped in the preparation, before any
+measurement, on a wrong host name in the test. After the uncounted round
+only the analysis of gaps with a missed heartbeat was extended.
+
+Largest gap per run, minimum / median / maximum of three runs, in seconds.
+The exact limit is 25.5 s and the conservative one 26 s; the margin is the
+exact limit minus the largest conservative upper bound.
+
+| Scenario, level | Lower bound | Conservative upper bound | Margin | Outcome |
+| --- | --- | --- | ---: | --- |
+| A | 0.096 / 0.172 / 0.174 | 0.196 / 0.273 / 0.275 | 25.2 | pass |
+| B, 1 | 11.508 / 11.527 / 11.535 | 11.608 / 11.628 / 11.636 | 13.9 | pass |
+| B, 2 | 14.527 / 14.530 / 14.535 | 14.629 / 14.631 / 14.637 | 10.9 | pass |
+| C, 1 | 8.370 / 8.372 / 8.375 | 8.471 / 8.474 / 8.476 | 17.0 | pass |
+| C, 2 | 11.375 / 11.375 / 11.376 | 11.476 / 11.476 / 11.476 | 14.0 | pass |
+| D, 1 | 8.252 / 8.264 / 8.269 | 8.353 / 8.365 / 8.369 | 17.1 | pass |
+| D, 2 | 11.251 / 11.263 / 11.285 | 11.352 / 11.364 / 11.386 | 14.1 | pass |
+| E1 | 1.474 / 1.475 / 1.476 | 1.575 / 1.576 / 1.576 | 23.9 | pass |
+| E2, 1 | 2.500 / 2.501 / 2.504 | 2.600 / 2.601 / 2.605 | 22.9 | pass |
+| E2, 2 | 3.247 / 3.248 / 3.261 | 3.348 / 3.349 / 3.362 | 22.1 | pass |
+| N, 2 | 32.673 / 32.675 / 32.676 | 32.774 / 32.774 / 32.775 | −7.3 | exceeds, as required |
+
+- B agrees with the expected 11.5 and 14.5 s, and the levels differ by 3 s.
+  N lies above both limits with its lower bound, as expected (32.5 s).
+- *Own limits.* Every segment that was seen apart stayed below its own
+  limit: B first gap at most 13.577 s of 24.5 s; C and D as above, of 23 s;
+  429 wait at most 3.349 s of 6 s.
+- *Own limits, not decided by the observer.* In C and D at level 2 (nine
+  gaps) and in N (three) polling missed the heartbeat after the long
+  segment. Such a gap also contains a short segment with a limit of 10 s,
+  and exceeds that value as a whole. The harness's own list shows the parts:
+  for C 11.37–11.39 s (limit 23 s) and about 0.006 s (limit 10 s); for D
+  11.30 s and the time to the terminal status, which the harness did not
+  time separately.
+- ***Correction (2026-12-28, after the second pilot).*** The last statement
+  is wrong. The harness did record the terminal transaction, and the
+  observer `completed_at`; only the analysis did not use them. Computed from
+  the unchanged raw data with the method of (13): in D at level 2 the segment
+  attempt → reads takes 11.297–11.308 s (limit 23 s) and the segment last
+  heartbeat → terminal status 0.007–0.017 s (limit 10 s). At level 1 the
+  latter is 0.007–0.019 s. All twelve gaps above can be judged per segment in
+  this way: the nine of C and D are within their limits, and in the three of
+  N only the suppressed segment exceeds its limit. The table and the outcome
+  per scenario do not change.
+
+*Measurement quality.*
+
+| Quantity | Result |
+| --- | --- |
+| samples; polls a whole interval late | 6,032; 0 |
+| polling uncertainty per gap (257 gaps), median / maximum | 0.100 / 0.177 s |
+| clock correction, maximum | 0.003 s |
+| clock steps | 0 |
+| drift per run (database clock against the monotonic clock) | −110 to 0 µs, error at most about 1 ms, so not distinguishable from zero |
+| time from `heartbeat_at` to its commit, median / maximum | 0.003 / 0.014 s |
+| heartbeats missed by polling | 129 of 414 (31 %), all short intervals |
+| `pg_sleep` longer than planned (204 delays), maximum | 0.004 s |
+| other sessions on the test database | 0 |
+
+The INFERENCE in (6) on `statement_timestamp()` held: in 252 transitions no
+sample showed an old value after the next heartbeat was committed. The
+fallback was not needed.
+
+*Findings.*
+
+1. **E1 does not measure what it was meant for.** With a body of 2.25 s and
+   a block every 0.5 s the first body heartbeat comes after 1.5 s, and only
+   0.75 s are left, less than `I`. All three runs had one body heartbeat,
+   so the segment body → body (G3, limit 7 s) did not occur. The setup was
+   not changed during the pilot. A longer body that stays below `D_h` is
+   needed. OPEN.
+   *(2026-12-28, later: solved in the second pilot, (13).)*
+2. Polling at 100 ms is enough for the maximum, but not to see the short
+   segments (0.006–0.1 s) apart. OPEN whether the harness's list is accepted
+   for those.
+   *(2026-12-28, later: the second pilot adds a trigger as independent
+   evidence, (13), and (14) uses it to judge every segment.)*
+3. The runs show how the gap is composed. They do not approach the limit:
+   the delays use at most 2.25 s of the 5 s of `W` per transaction.
+
+*Raw data.* One JSON file per run, outside Git, without URL or password;
+the place to keep them is OPEN. SHA-256 of the manifest of all files:
+`434b64e64fb0896c23ceefa72101fcfefab2e959252d7c851b85c7815cd12317`.
+*(2026-12-28, later: archived unchanged in `docs/measurements/pg-g11/`, with
+inventory and README. The test code of this pilot is in
+`docs/measurements/pg-g11-pilot-2/code/pilot-1/`. Both archives are local
+and not part of the repository commit, see (16).)*
+
+**(13) PG-G11 second pilot: result of 2026-12-28 [MEASURED; a pilot, not
+acceptance evidence].**
+
+Run after the owner's permission, with the settings, delays and limits of
+(6), on the isolated test database (PostgreSQL 16.4), HEAD `203888d` with an
+uncommitted working tree. Raw data and test code:
+`docs/measurements/pg-g11-pilot-2/` *(a local archive, not part of the
+repository commit, see (16))*.
+
+*What changed in the setup.*
+
+| Subject | First pilot (12) | Second pilot |
+| --- | --- | --- |
+| E1 | body 2.25 s, a block every 0.5 s | body 2.7 s, blocks at 0, 0.4, 0.8, 1.2, 1.6, 2.0, 2.4 and 2.7 s |
+| Committed heartbeats | the harness's list only | also a trigger on `import_runs`, only in the disposable schema of the test |
+| Verdict per segment | only when the observer saw it apart | every segment, from commit to commit |
+| Validity | among others the number of delays | order of all transactions, place of every delay, required segments, trigger against harness and samples, sessions during the whole run |
+| Repetitions | 3 | 5 |
+
+- *Why E1 had one body heartbeat.* FACT: the client looks at the interval
+  only when a block arrives, and starts it again after the commit of the
+  heartbeat. Blocks at multiples of `I` therefore race with it. The new
+  moments leave about 0.2 s on both sides of each threshold.
+- *Trigger and commit.* The trigger stores its own running time, not the
+  commit. That another session can read the row proves the commit; the row
+  lock keeps the order within a run. A rolled-back transaction leaves no row.
+- *Bounds of a segment* from heartbeat `a` to `b`, on the database clock:
+  lower `heartbeat_at(b) − end(a)`, upper `end(b) − heartbeat_at(a)`. `end`
+  is the harness's time after `COMMIT` returned. For the terminal status
+  `completed_at` replaces `heartbeat_at(b)`.
+
+*Runs.* 55 counted runs, five for each of 11 combinations: **53 valid, 2
+invalid**, not repeated. Fourteen control runs are not counted. `A-L0-run3`
+and `C-L1-run2` had a segment uncertainty of 0.058 s and 0.179 s, above the
+provisional 0.05 s. In C the time lay between the last heartbeat value and
+the end of its commit: a slow transaction, not a clock error; its cause is
+not known. All segments of both runs were below their limits. The tables
+include both runs.
+
+Largest gap per run, minimum / median / maximum of five runs, in seconds;
+margin as in (12).
+
+| Scenario, level | Lower bound | Measured upper bound | Margin | Outcome |
+| --- | --- | --- | ---: | --- |
+| A | 0.115 / 0.161 / 0.228 | 0.215 / 0.262 / 0.327 | 25.2 | within |
+| B, 1 | 11.521 / 11.527 / 11.533 | 11.622 / 11.630 / 11.634 | 13.9 | within |
+| B, 2 | 14.522 / 14.529 / 14.534 | 14.626 / 14.631 / 14.637 | 10.9 | within |
+| C, 1 | 8.372 / 8.374 / 8.474 | 8.472 / 8.475 / 8.575 | 16.9 | within |
+| C, 2 | 11.368 / 11.373 / 11.410 | 11.469 / 11.474 / 11.511 | 14.0 | within |
+| D, 1 | 8.265 / 8.285 / 8.297 | 8.365 / 8.386 / 8.398 | 17.1 | within |
+| D, 2 | 11.253 / 11.280 / 11.303 | 11.354 / 11.381 / 11.404 | 14.1 | within |
+| E1 | 1.164 / 1.171 / 1.174 | 1.265 / 1.271 / 1.274 | 24.2 | within |
+| E2, 1 | 2.480 / 2.494 / 2.498 | 2.581 / 2.594 / 2.598 | 22.9 | within |
+| E2, 2 | 3.255 / 3.260 / 3.263 | 3.356 / 3.361 / 3.461 | 22.0 | within |
+| N, 2 | 32.674 / 32.766 / 32.770 | 32.775 / 32.867 / 32.871 | −7.4 | exceedance, as required |
+
+*Segments*, lowest lower bound to highest upper bound, in seconds. The
+column of the first pilot was computed on 2026-12-28 from its unchanged raw
+data with the method of the second one. It has no trigger data, so it rests
+on the harness's list alone.
+
+| Segment | First pilot | Second pilot | Own limit |
+| --- | --- | --- | ---: |
+| attempt with first backoff (B), level 1 | 10.535–10.557 | 10.538–10.552 | 24.5 |
+| the same, level 2 | 13.538–13.555 | 13.536–13.550 | 24.5 |
+| attempt with second backoff (B), level 1 | 11.542–11.561 | 11.538–11.552 | 25.5 |
+| the same, level 2 | 14.542–14.553 | 14.539–14.551 | 25.5 |
+| attempt → data transaction (C), level 1 | 8.355–8.419 | 8.358–8.546 | 23 |
+| the same, level 2 | 11.354–11.389 | 11.362–11.453 | 23 |
+| attempt → reads (D), level 1 | 8.292–8.310 | 8.293–8.328 | 23 |
+| the same, level 2 | 11.297–11.308 | 11.297–11.312 | 23 |
+| attempt → first body heartbeat (E1) | 1.521–1.529 | 1.220–1.232 | 23 |
+| body → body (E1) | did not occur | **1.196–1.204** | 7 |
+| 429 wait block (E2), level 1 | 2.506–2.514 | 2.505–2.516 | 6 |
+| the same, level 2 | 3.256–3.267 | 3.256–3.266 | 6 |
+| two database transactions, all scenarios | 0.003–0.043 | 0.003–0.184 | 10 |
+| last heartbeat → terminal status, all scenarios | 0.007–0.030 | 0.007–0.031 | 10 |
+| suppressed heartbeats (N) | 32.734–32.765 | 32.726–32.790 | 25.5 |
+
+- *E1:* two body heartbeats in every run, at 1.2005–1.2006 s and
+  2.4004–2.4005 s. The body ended within 2.705 s, below `D_h`.
+- *Evidence:* of 695 segments 323 were seen apart by the observer; 372 rest
+  on trigger and harness, which agreed in number, value and order. 690 are
+  within their limit; the other five are the suppressed segments of N.
+
+*Measurement quality.*
+
+| Quantity | First pilot | Second pilot |
+| --- | --- | --- |
+| valid / invalid runs | 33 / 0 | 53 / 2 |
+| observer uncertainty, median / maximum | 0.100 / 0.177 s | 0.100 / 0.196 s |
+| segment uncertainty, median / maximum | 0.007 / 0.036 s (computed afterwards) | 0.008 / 0.179 s |
+| of which clock conversion, both ends, at most | 0.007 s | 0.015 s |
+| clock steps | 0 | 0 |
+| drift per run, largest | 0.11 ms | 0.12 ms |
+| heartbeats missed by polling | 129 of 414 (31 %) | 224 of 695 (32 %) |
+| negative control above both limits | 3 of 3 runs | 5 of 5 runs, for observer and segment |
+
+*Cost of the trigger*, 300 heartbeat transactions with and 300 without it:
+median 5.63 against 5.49 ms (+0.14 ms), 95th percentile 6.69 against 6.58 ms
+(+0.12 ms). A level-2 transaction leaves about 0.74 s of `W_stmt` in both
+cases. The effect is not material.
+
+**(14) Classification of a measurement [approved for the measurement setup,
+2026-12-28].**
+
+*Note 2026-12-28 (later):* first written as a proposal with the outcome names
+`pass`, `fail` and `undecided`. The owner's instructions for steps 5 and 6 of
+WP6b.4 set the names, limits and rules below; no decision number. (6), (12)
+and the raw data of both pilots keep the old names as history. "Approved for
+the measurement setup" is about these rules only. It is **no formal
+acceptance** of the test code, of a measurement result or of PG-G11.
+
+*Terms.*
+
+| Term | Meaning | Test settings | Defaults |
+| --- | --- | ---: | ---: |
+| `B_bounded`, exact limit | normal intervals between committed heartbeats, `ε` = 0, fixed jitter (`b` = 2.5 s) | 25.5 s | [792, 793) s with the real jitter |
+| `B_bounded`, conservative limit | the same with the bound `b` = 3 s of the start-up formula | 26 s | 793 s |
+| `B_fail` (3) | failure path only; PG-G14, never PG-G11 | 30.5 s exact, 31 s conservative | 943 s |
+| own limit of a segment | the terms of (6), `ε` = 0 | 6–25.5 s | not measured |
+| measured lower and upper bound | the interval that contains the true duration | per run | not measured |
+| measurement uncertainty | measured upper minus lower bound; never booked as `ε`, never widens a limit | per run | not measured |
+
+"Conservative upper bound" in (6) and (12) is the *measured* upper bound with
+the clock correction, not the conservative *limit* of 26 s. From here on:
+"measured upper bound" and "conservative limit". The value and the formal
+role of `ε_max` stay with WP6b.5. The test settings say nothing about the
+gap in production.
+
+*Three outcomes*, for every segment against its own limit and for the
+largest gap of a run against the exact limit:
+
+| Outcome | Condition | Old name |
+| --- | --- | --- |
+| `within_limit` | measured upper bound < limit | `pass` |
+| `exceeded` | measured lower bound ≥ limit | `fail` |
+| `inconclusive` | lower bound < limit ≤ upper bound | `undecided` |
+
+- The three exclude each other and leave no case out. A lower bound exactly
+  on the limit is an exceedance, as in (6): the criterion is "below".
+- *Outcome of a run:* `exceeded` if one part is, otherwise `inconclusive` if
+  one part is, otherwise `within_limit`. For N the intended exceedance is
+  judged apart from its other segments.
+- A gap in which polling missed a heartbeat gets no verdict per segment from
+  the observer. That is not `inconclusive`: trigger and harness judge its
+  segments, and the gap itself still counts for the largest gap.
+- *Uncertainty* does not decide by itself. A wide interval that lies wholly
+  below the limit is `within_limit`; one that contains it is `inconclusive`.
+
+*Technically invalid* is not an outcome but the statement that the method did
+not work. The run then proves nothing in favour of PG-G11:
+
+1. a clock step, or a drift or clock conversion above its maximum;
+2. an observer that failed, started late or stopped early, or an observer
+   uncertainty above its maximum;
+3. trigger, harness and samples that contradict each other;
+4. another order of transactions, a missing required segment, or a delay
+   that is missing, too short or in another transaction;
+5. another database session, or other settings or test code than recorded;
+6. a run or analysis that broke off, or another run status than expected.
+
+*Never a reason for "invalid":* `exceeded`, `inconclusive`, a slow
+transaction or commit, or a long time between a heartbeat value and its
+commit. These are reported and count.
+
+*E1.* Two separately committed body heartbeats are required; without them the
+required segment is missing (point 4). A heartbeat at another block than
+expected is recorded as a remark and is no fault, because a slow commit alone
+can cause it.
+
+- *Separation needed.* The segment uncertainty has two parts: the clock
+  conversion (an error of the method) and the time from the heartbeat value
+  to the end of its commit (behaviour of the system, seen by the harness).
+  The provisional 0.05 s judged the sum and so rejected two slow runs. Now
+  only the first part can make a run invalid. Both parts stay inside the
+  measured bounds, and together they are exactly the segment uncertainty.
+- With this rule both runs would be valid and within the limit. That is an
+  observation; their status in the archive stays "invalid".
+- *A possible defect of the application:* another run status (for example
+  after `57014`), another path, an analysis that failed or a run that broke
+  off. The run is invalid for PG-G11 and **blocks the series** until it has
+  been assessed; it is not replaced automatically.
+
+*Unfavourable results must not disappear.*
+
+- The plan with every run number is stored before the first run. Each start
+  is recorded before the run begins, so a broken-off run stays visible.
+- Nothing is overwritten or removed. Valid, invalid and broken-off runs are
+  archived with reason, raw data and checksums, and their sum must equal the
+  number of started runs.
+- The bounds of an invalid run are computed and reported when possible. If
+  they are `exceeded` or `inconclusive`, or cannot be computed, the run is no
+  formal exceedance, but it **blocks the series** until a separate assessment
+  with name and reason is recorded. The intended exceedance of N is no such
+  signal. The run stays invalid and visible after the assessment, which names
+  the technical cause and never changes or removes the signal; what follows
+  is in (15).
+- *Clock fault* (step, drift or clock conversion above its maximum). The
+  wall-clock bounds can then be too short and hide an exceedance, so the run
+  is judged a second time on the monotonic times of the harness alone: per
+  segment from commit to commit, with the same limits. Validity, outcome and
+  this **signal** are three separate statements:
+
+  | Wall clock and monotonic times | Signal | Series |
+  | --- | --- | --- |
+  | both `within_limit` | none | replacement allowed |
+  | one of them `exceeded` | unfavourable: `exceeded` | blocked |
+  | one of them `inconclusive`, none `exceeded` | unfavourable: `inconclusive` | blocked |
+  | one of them without an outcome, none `exceeded` | `unknown` | blocked |
+
+  Monotonic times that are missing, contradict each other or cover a time in
+  which the system was suspended have no outcome; nothing is corrected. They
+  never lift a signal of the wall clock, and never change a valid run.
+- *Raw data* is written to its own file while the run is going on, and never
+  overwritten. When the run or its completion breaks off, what was collected
+  stays, without reconstruction. The register says whether nothing was
+  collected (`none`), the measurement broke off (`incomplete`), only the
+  completion failed (`complete`), or no file exists (`missing`). Without
+  complete raw data a run is never valid, and it blocks the series.
+- *Integrity.* The checksum of every line of the register is also kept in a
+  checkpoint **outside** the directory of the series. If checkpoint,
+  register, plan and run files do not agree, or one of them is gone, the
+  status is `integrity_lost`: nothing is started, assessed or repaired, the
+  checkpoint is not made again from the directory, and no new series can take
+  the same name. A later plan names the lost series. What to do then is a
+  separate decision.
+- A replacement gets a new number and refers to the run it replaces; both are
+  kept and reported. Only a technically invalid run **without** an
+  unfavourable or unknown signal can be replaced; never a run, valid or
+  invalid, that is `exceeded`, `inconclusive` or `unknown`.
+- Tables give minimum, median and maximum with and without invalid runs.
+
+**(15) Acceptance protocol for PG-G11, LL2 part [approved for the measurement
+setup, 2026-12-28; no acceptance run was made].**
+
+*Note 2026-12-28 (later):* approved with (14). The column "Judgement" says how
+well a value was supported by the pilots; the values are fixed for the setup,
+and prove nothing about production or statistical reliability. As in (14),
+this is no formal acceptance of the test code or of any result.
+
+Settings, scenarios, levels, delays, limits and computation: (6), with E1,
+the trigger and the segment bounds of (13) and the classification of (14).
+
+| Parameter | Value | Basis | Judgement |
+| --- | --- | --- | --- |
+| polling interval | 100 ms | no heartbeat that lasted 0.1 s or longer was missed in either pilot; the shortest segments last about 6 ms, so faster polling would not show them either; the trigger covers them | sufficiently supported |
+| drift per run | 5 ms | largest value 0.12 ms, error about 0.5 ms; 5 ms is 0.2 % of the smallest margin of a segment (2.73 s, 429 wait); steps are checked apart | sufficiently supported |
+| observer uncertainty | 0.25 s | expected value one interval; largest 0.196 s, so little room; small against the margin of 10.9 s of the largest gap | provisional |
+| segment uncertainty, clock conversion of both ends | 0.05 s | largest value 0.015 s | provisional; new meaning |
+| segment uncertainty, value → commit | no maximum; report above 0.05 s | a system property; three of 695 segments were above it | the old rule was not suitable |
+| repetitions | 5 valid runs per combination | see below | provisional support; five fixed by the owner |
+
+*Repetitions.*
+
+- Five runs do not show that an exceedance is rare. With no exceedance in
+  `n` independent runs, the 95 % upper bound of its probability is
+  `1 − 0.05^(1/n)`: 45 % for 5, 26 % for 10, 5 % for 59 runs [computation].
+- The protocol does not need that claim. The limit is a computed worst case;
+  the measurement checks that each gap is built up as the formula says. The
+  path of each scenario is fixed, and the order of transactions was the same
+  in every run.
+- The largest gap of one combination varied by at most 0.11 s between runs,
+  against a margin of at least 10.9 s. Repetition shows that the result is
+  reproducible and gives stalls a chance to appear.
+- *Fixed:* five valid runs per combination, about 18 minutes for the series.
+  Runs of the pilots do not count. (Ten was the alternative considered, for
+  more chance of seeing stalls, at about 35 minutes.)
+
+*Before the run:* the owner fixes the parameters; the adapted test code is
+approved and its checksums are fixed, preferably in a commit; the preflight
+checks (delay levels, trigger) pass; the plan is stored. Nothing is changed
+during the series; a change ends it, and a new series starts at zero.
+
+*Acceptance.* PG-G11 (LL2) can be proposed for acceptance only if:
+
+1. every combination has the fixed number of valid runs, and all started
+   runs are accounted for;
+2. in A–E every segment and every largest gap is within its limit;
+3. no exceedance occurred in A–E, also not in a technically invalid run and
+   whatever its assessment says; the same holds for the segments of N that
+   must stay within their limits;
+4. in every valid run of N the lower bounds of both the observer and the
+   suppressed segment are at or above the conservative limit of 26 s, and
+   its other segments are within their limits;
+5. no combination is left with an `inconclusive` run or an `unknown` signal
+   that was not followed by a new, complete series, and no block is left
+   without an assessment.
+
+*An unfavourable signal is final for its series* [owner's instruction,
+2026-12-28; no decision number]. Technical validity, outcome, signal and
+assessment are recorded apart. A series with one signal `exceeded`,
+`inconclusive` or `unknown` never meets the criteria (`criteria_met`), also
+not after a replacement run or an assessment. The register keeps the list of
+these signals, and the plan of a later series beside it repeats them.
+
+| Signal | In a valid run | In a technically invalid run, after the block and the finding "measurement fault" |
+| --- | --- | --- |
+| `exceeded` | the series stops | the series stops; no replacement |
+| `inconclusive` | combination closed; needs a new, complete series | the same; no replacement |
+| `unknown` | does not occur | combination closed; needs a new, complete series; no replacement |
+| none | the run counts | replacement within the limits below |
+
+With the finding "confirmed" the series always stops. A run that broke off
+has the signal `unknown`, so it always costs a new series for its combination.
+
+- **`inconclusive` is not `within_limit`.** The combination gets no further
+  runs in this series and needs a **new, complete series** of its own; this
+  is no replacement run. The other combinations may go on. The result stays
+  in the register and in the report, and PG-G11 stays open until then.
+- **`exceeded` in A–E** means that PG-G11 is not met. It is not repeated
+  away: the series stops and the owner decides (decision A, "Reconsider").
+- *Negative control:* a valid run of N that does not show the exceedance also
+  stops the series: the method then cannot be trusted.
+- *Replacement runs:* **at most one per combination and three per series**,
+  only for a run without an unfavourable or unknown signal, for a fault of
+  the measurement itself or after an assessment that found one. The third may
+  still be made. When one more would be needed, for
+  the combination or for the series, the series stops and a separate decision
+  is needed.
+- The owner decides on the acceptance; a series that meets every criterion is
+  not an acceptance by itself.
+
+*What acceptance would not show:* that the limit is approached (the longest
+gap uses 57 % of it, and a delayed transaction 2.25 s of the 5 s of `W`), the
+gap with production values, `ε`, or a bound for `P`. SU-1 and decision 139
+are not affected.
+
+**(16) State of the PG-G11 work and open points [2026-12-28].**
+
+*Four things that must not be confused.*
+
+| | What it is | What it shows | State |
+| --- | --- | --- | --- |
+| Measurement setup | the rules of (14) and (15) | how a result will be judged | approved 2026-12-28; no acceptance of code or results |
+| Test infrastructure | code for measurement, classification, plan and register, with synthetic tests | that the code follows (14) and (15) | written and reviewed, and part of the commit that contains this text; the shortcomings found in the reviews are corrected, see below; **not formally accepted** |
+| Trial run | a few runs of the final code on the test database, never counted | that measurement and register work together | **not made**; needs separate permission |
+| Formal acceptance | one series with a fixed plan, then the owner's decision | evidence for PG-G11 (LL2) | **not made**; needs separate permission |
+
+The two pilots (12) and (13) used earlier versions of the code. They are not
+the trial run and not acceptance evidence.
+
+*Archives of the pilots.* `docs/measurements/pg-g11/` and
+`docs/measurements/pg-g11-pilot-2/` are **not included in the repository
+commit**. They exist only in the owner's working copy, unchanged, each with a
+`MANIFEST.sha256`. The tables in (12) and (13) are the record in this
+document; the raw data cannot be checked from the repository alone. Whether
+and where the archives are published is OPEN.
+
+*Files* (all in `backend/tests/`): `pg_g11_support.py` (harness, computation,
+classification), `pg_g11_series.py` (plan, register, replacement and block),
+`test_wp6b4_pg_g11_pilot.py` (measurement; pilot and acceptance test, both
+opt-in) and `test_wp6b4_pg_g11_protocol.py` (synthetic tests). The acceptance
+test is skipped unless `CM_PG_G11_ACCEPTANCE_SERIES` is set, and fails before
+any measurement when the directory it names has no plan.
+
+*Shortcomings found in the review of 2026-12-28, corrected the same day* and
+tested on synthetic data only:
+
+1. *Register.* The removal of the last lines together with their run files was
+   not noticed. Now the checkpoint of (14) shows it.
+2. *Raw data.* An interrupted run, or an error after the measurement, lost the
+   samples. Now they are written during the run.
+3. *Clock fault.* A step back could hide an exceedance of a segment's own
+   limit, after which the run was replaced. Now the monotonic times are judged
+   too, and an unknown signal blocks.
+4. *Criterion 3 of (15)*, found when the commit was prepared. After an
+   assessment as a measurement fault an invalid run with an exceedance could
+   be replaced, and the series could then still meet the criteria. Now the
+   signal is final, see (15).
+
+Also: the check that the trigger is only created in a disposable schema no
+longer depends on `assert`, so it holds under `python -O`; and the checksums
+in the plan cover the whole application and every test module that a
+measurement loads.
+
+*What remains:*
+
+- A directory and its checkpoint that are changed **together** are not
+  noticed. Only a copy elsewhere shows that: a commit, or a note of
+  `journal_head`, which the status command prints.
+- A process that is killed between the write to the register and the write to
+  the checkpoint also gives `integrity_lost`, although nothing is missing.
+  This is not repaired automatically.
+- A kill of the process or a loss of power can lose the items that were not
+  yet on disk (normally the last moments). The rows of the trigger are only
+  read at the end of the run, so a killed process leaves none.
+- A pause of the whole virtual machine can stop the monotonic clock without
+  a trace. The wall clock then steps forward; an exceedance it shows blocks.
+- The final code has not made a real run. Whether writing during the run
+  influences the measurement must be looked at in the trial run.
+
+*Open:*
+
+1. Permission for the trial run, and separately for the acceptance run.
+2. The archive of the acceptance run (proposal:
+   `docs/measurements/pg-g11-acceptance/`, with the checkpoint beside it), and
+   whether the archives of the pilots are added to the repository. The plan is
+   preferably made after the commit of the test code, so that it refers to a
+   fixed version.
+3. A new series for one combination has no negative control of its own. Whether
+   the control of the first series is enough, is not decided.
+
+*Dependencies, no decision here:* `ε_max`, the start-up validation and the
+question whether it covers `B_fail` (WP6b.5); PG-G14 (8); the concurrency
+selection (11); the sub-phase of the runtime gap monitor (2); the SATCAT part
+of PG-G11 (WP8).
 
 ### 6.12 Terminal transition guard, finish outcomes, transaction hygiene and failure reporting (WP6a) [Approved, D33, decisions 131–139; Decided, D34, decisions 141–146; implementation details Proposal where marked]
 
@@ -10251,7 +11393,7 @@ the decision does not replace it.
 | O-28 | Own run already ended | **Decided**: no HTTP, registration finalised, `internal_error` / `import_run_not_running`, run unchanged, exit code 1 (9.6) | D22, decision 81 | PG-R13, PG-H11, LL2-I9 | no |
 | O-29 | `completed` once headers are received | **Decided**; body failure recorded in `response_body_status` plus category; streamed reading is the mechanism (9.4) | D22, decision 82 | PG-R15 (client tests LL2-1, LL2-10, LL2-10c) | column and mechanism with this design |
 | O-30 | Minimum PostgreSQL version | **Decided**: PostgreSQL 13 or later for this feature, start-up check `server_version_num >= 130000`, no compatibility implementation; repository documents only PostgreSQL 16 (development and tests) and declares no project-wide minimum (6.10) **Replaced 2026-12-23 by the PostgreSQL 16 policy** (Approved — project owner decision): PostgreSQL 16 is the only supported version of the first release; all WP6b acceptance tests on PostgreSQL 16; start-up check threshold unchanged, raising it is an open owner point (6.10). | D24, decision 90 | PG-H8, PG-H14 | no |
-| O-31 | Start-up check of the heartbeat margin | **Decided**: refuse unless threshold ≥ 2 · B, B from the configured timeouts and constants (193 s with the defaults); assumptions logged; runtime gap warning (6.10) | D24, decision 91 | PG-H15, PG-H1 | no |
+| O-31 | Start-up check of the heartbeat margin | **Decided**: refuse unless threshold ≥ 2 · B, B from the configured timeouts and constants (193 s with the defaults); assumptions logged; runtime gap warning (6.10) *(2026-12-28: the gap warning is WP6 work without a sub-phase, 6.11.9.18 (2))* | D24, decision 91 | PG-H15, PG-H1 | no |
 | O-32 | A reliable upper bound for the heartbeat gap | **Direction decided**: header deadline + bounded scope-lock wait + bounded database phases with heartbeats at safe boundaries; gap recomputed; start-up accepts only a demonstrable fit (6.11); status of the parts in the rows below (still open: O-32f (b) and O-32g) | D25, decisions 92–94 | PG-G1 … PG-G12, HT-1 … HT-17, U-G1 | via O-32a … O-32h |
 | O-32a | Mechanism of the header deadline | **Decided** (WB-14, 2026-12-23; amended 2026-12-27: DNS helper process, own network backend, duplicate registered before the connect; 6.11.9.9). *Before: decided in part* (D28, decision 102): the deadline includes a watchdog; the technique (socket shutdown via the httpcore `trace` extension; alternative `AsyncClient` with `anyio.fail_after`) stays a proposal to be proven (6.11.1). The owner's label O-32a was used for the connect timeout, now coded **O-32j** (decision 104; no decision renumbered) *Consolidated 2026-12-23 in 6.11.9 (not approved): WB-14 (trace + socket shutdown, keep-alive off; HT-4 redefined, HT-6); decision needed.* **Approved — project owner decision** (2026-12-23, WB-14; 6.11.9). | D25; D28 | HT-1 … HT-4, HT-6 … HT-17 | only if these tests fail |
 | O-32b | Value of the HTTP deadline `D_h` | **Decided**: 190 s including the watchdog (D28, decision 102); configuration name `LL2_HTTP_DEADLINE_SECONDS` (WB-17, 2026-12-23; before: not decided); per HTTP attempt; scope see O-32i | D25; D28 | U-G1 | no |
@@ -10592,7 +11734,7 @@ a decision of the owner.
 | `backend/app/ingestion/requests/*` (new) | WP4: register, gate, pure decision function, the generic `RequestPolicy` contract with structured hook results and the hook order (5.1.1) and `LL2RequestPolicy`, the `ScopeRequestPolicy` in-code registry with the LL2 entries, `liveness.stale_run_predicate` (gate only), the transaction-local lock timeout via `set_config('lock_timeout', …, true)` from `INGESTION_REGISTER_LOCK_TIMEOUT_SECONDS` in every register transaction, the error classes of 5.1.2 (`RequestRegisterLockTimeout`, `RequestRegisterInvariantError`, `RequestRegisterConfigurationError`, `RequestParameterError` and its subclasses), zero-row handling (rule 7 of 5.2.1), the safe stop and the redaction fallback `error_summary_redaction_failed` (D28, decisions 97, 108–111; D29, decisions 112–116; D30, decisions 117–120). Follow-up (D31, decisions 121, 121a, 121b; implemented with the owner's explicit permission): retry validation R1–R6 in `plan` with L-prev and the R6 check after the lock, `RequestParameterInvalid`, and 23505 on `uq_external_api_requests_retry_of` → `RequestRegisterInvariantError` (5.4.1); no schema change. WP5: recovery and backstop with the same lock timeout. Not in WP4: the transaction-budget hook (WP6, decision 107) (6.11.2, 6.11.3) | WP4, WP5 |
 | `backend/app/ingestion/sources/launch_library_2/client.py` | register hooks, request types, new error classes (`LL2ImportRunNotRunningError`), streamed body reads with `response_body_status`, heartbeat hooks `before_attempt` / `on_body_progress`; HTTP deadline of 190 s including the watchdog (decision 102; scope: the whole LL2 call, WB-13, O-32i), connect timeout 10 s (decision 104, O-32j); the read timeout of 30 s (decision 105, O-32k), which applies to LL2 (O-39, decided by WB-7): the LL2 default `LL2_READ_TIMEOUT_SECONDS` becomes 30 s in WP6b.3 (60 s until then), and pool and write follow it as today; `http_deadline_exceeded` classification (WB-16, 6.11.9.9); own transport without proxy support (6.11.9.9 (7)) | WP6 |
 | new module in `backend/app/ingestion/sources/launch_library_2/` (name chosen at implementation) | deadline object per HTTP attempt, DNS helper process, own `httpcore` network backend, which also records the time after every socket read, and the small transport class (6.11.9.9 (4) and (5), 6.11.9.10) | WP6b.3 |
-| `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; calls of `commit_heartbeat` (the function itself is WP1) at `before_attempt`, `on_body_progress` and `on_wait`; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); start-up checks for the PostgreSQL version and the heartbeat margin, runtime gap warning (6.10, decisions 90, 91); `throttle_status` decision logic (9.5, decision 87); new heartbeat points at safe boundaries (before data transactions, reconciliation reads and completion) and the refined start-up acceptance (6.11.3, 6.11.5, decision 93); the transaction-budget mechanism with `W` = 150 s and PG-G9 (decisions 103, 107); the importer lock timeout (decision 101) | WP6 |
+| `backend/app/ingestion/sources/launch_library_2/importer.py` | create and pass the register; request types at call sites; calls of `commit_heartbeat` (the function itself is WP1) at `before_attempt`, `on_body_progress` and `on_wait`; `_lookup_batch` in phases A/B/C (decision 80); own-run handling without `fail_import_run` and the stored run status in `ImportReport` (decision 81); start-up checks for the PostgreSQL version and the heartbeat margin, runtime gap warning (6.10, decisions 90, 91); `throttle_status` decision logic (9.5, decision 87); new heartbeat points at safe boundaries (before data transactions, reconciliation reads and completion) and the refined start-up acceptance (6.11.3, 6.11.5, decision 93) *(2026-12-28: for LL2 only the one before the completion is built; those before data transactions and reconciliation reads are not added, 6.11.9.18 (1); the runtime gap warning has no sub-phase, 6.11.9.18 (2))*; the transaction-budget mechanism with `W` = 150 s and PG-G9 (decisions 103, 107); the importer lock timeout (decision 101) | WP6 |
 | `backend/app/ingestion/sources/launch_library_2/config.py` | `ACCOUNT_SCOPE_KEYS` | WP3 |
 | `backend/app/ingestion/sources/launch_library_2/commands.py` | WP1: `fail_stale_command` takes the threshold from `get_settings()` (decision 67) instead of an argument; WP3: pass the scope key; WP5: `fail_stale_command` loop and backstop; per D32 (decisions 123, 125, 127, 128): per-transaction commit, the three states committed / outcome uncertain / not executed, stop on any non-`55P03` error, reporting in two sections, integrity findings, exit codes `0`/`4`/`1` (new constant for `4`, for example `EXIT_INCOMPLETE` [Proposal: name]) | WP1, WP3, WP5 |
 | `backend/app/ingestion/requests/recovery.py` (new), `backend/app/ingestion/requests/register.py`, `backend/app/ingestion/requests/liveness.py` | WP5 (D32): `recovery.py` with the per-run request recovery, the backstop, `timed_out_scopes` and the step hooks (decisions 122, 124, 127, 129); `register.py`: refusal of a caller-supplied `interrupted` in `mark_not_sent`, `finish_completed` and `finish_transport_error` before any database access (decision 129); `liveness.py`: docstring (used by the gate and recovery) | WP5 |
@@ -10700,3 +11842,11 @@ SQLAlchemy and Alembic are present).
 | 2026-12-28 | **WP6b.3, step 5: integration in the LL2 client** (project owner approval of the handling of an error while closing the response, without a decision number; no Git action; HEAD `32ffdf6`). 6.11.9.10: the order of one attempt in the client, closing, Ctrl-C while closing, the life cycle and `client.watchdog_active`. The client now enforces `LL2_HTTP_DEADLINE_SECONDS`. LL2-13 written (every `httpx` exception type). Steps 1–5 are built but not committed; HT-14 (real heartbeats on PostgreSQL 16) is not proven yet. Decisions, V1–V4, WB-16, the retry rules, `possibly_delivered`, SU-1 and the test IDs unchanged |
 | 2026-12-28 | **WP6b.3, step 6: verification completed** (documentation only; no code, test, configuration, database or Git action in this round; HEAD `32ffdf6`). 6.11.9.13: verification record with HT-14 (ten cases: A, B1 with `Content-Length` and chunked, B2, C1, C2-a/b/c, D, E) on PostgreSQL 16.4, the transport test made stable (test deadline 0.05 s → 0.25 s only; five runs of 89 passed), the final regression selection (1169 passed, 0 failed, 0 skipped) and the remaining limitations (among them: migration and CLI tests not run). Status line, status update in the introduction, WP6 row of section 1 and the WP6b row of section 14 aligned. WP6b.3 is implemented and its agreed verification completed, but not committed or pushed; formal acceptance is not recorded. WP6b.4 and WP6b.5 not started. Decisions, V1–V4, WB-16, the retry rules, `possibly_delivered`, SU-1, `ε_max` (open) and the test IDs unchanged |
 | 2026-12-28 | **Formal acceptance of WP6b.3** (project owner decision without a decision number; documentation only; no code, test, configuration, database or Git action; HEAD `32ffdf6`). Status line and status update of 2026-12-28 in the introduction adjusted; the row of step 6 above is kept as history. WP6b.3 is not committed or pushed. No technical content, test result, design decision or limitation changed |
+| 2026-12-28 | **Commit of WP6b.3 recorded** (documentation only; no code, test, configuration, database or Git action in this round; HEAD `203888d`). WP6b.3 is committed in `203888d090093b0387323d7dd3e7e3b120afb881` (`feat(ingestion): enforce hard HTTP deadlines for LL2`; predecessor `32ffdf67980e9d52b02ca07df8ab6af1f17a6906`); not pushed. WP6b.3 is completed, formally accepted (2026-12-28) and committed. Status line adjusted; commit note added to the status update of 2026-12-28 in the introduction; the statements "not committed" in earlier records are kept as history. WP6b.4 and WP6b.5 not started |
+| 2026-12-28 | **WP6b.4: decisions A–E and preparation** (project owner decisions without decision numbers, after two read-only studies; documentation only; no code, test, configuration, database or Git action; HEAD `203888d`). New 6.11.9.18: (A) L2, L4 and L5 not added for LL2, a documented deviation from 6.11.3 with conditions for reconsidering; (B) runtime gap monitor registered as WP6 work without a sub-phase; (C) `B_bounded` covers the normal intervals, failure path `5(W + ε) + D_h + b` separate; (D) PG-G11 judged with `ε` = 0 for the time being; (E) formula in the test code only. Proposals there: measurement protocol and pilot of PG-G11, the failure-path verification (proposed ID PG-G14), the scope of WP6b.4. Dated notes in 6.10, 6.11.3, 6.11.4, 6.11.5, 6.11.7, 6.11.9.11, 6.11.9.13, 6.11.9.14, the O-31 row of section 13 and the `importer.py` row of section 14; status update in the introduction; time context added to the WP6 row of section 1 and to the verification record of WP6b.3. Earlier text kept. WP6b.4 and WP6b.5 not started; D1–D34, WB-1 … WB-19, every value, `ε_max` (open), SU-1 and decision 139 unchanged |
+| 2026-12-28 | **WP6b.4: proposal of 6.11.9.18 completed** (documentation only; no code, test, configuration, database or Git action; HEAD `203888d`; decisions A–E unchanged). (6): fixed jitter, so `b` = 2.5 s and an exact limit of 25.5 s next to the conservative 26 s; the relations between the settings checked; delay level 2 corrected from 2 s + 1 s, which used exactly `W_stmt`, to 1.5 s + 0.75 s; level 1 from 2 s to 1.5 s; the negative control at level 2 only. (8): F1, F2 and F3 worked out separately, with the simulation of the uncertain commit and the way its outcome is determined. New (11): coverage and advice for CG-5a/b, CG-6, TT-1, TT-2 and TT-6. Everything stays a proposal; WP6b.4 not started |
+| 2026-12-28 | **WP6b.4: PG-G11 pilot run** (test code and measurement on the isolated test database; no production code, configuration, migration or Git action; HEAD `203888d`; not acceptance evidence). Result in 6.11.9.18 (12): 33 valid runs of 33; scenarios A–E below the exact limit of 25.5 s (largest conservative upper bound 14.637 s); the negative control exceeds it (32.8 s); delay level 2 leaves about 0.75 s of `W_stmt`. Finding: E1 did not produce the segment body → body. Settings, decisions and open points unchanged |
+| 2026-12-28 | **WP6b.4: second PG-G11 pilot recorded, acceptance protocol proposed** (documentation only in this round; no code, test, measurement, configuration, database or Git action; HEAD `203888d`; both archives unchanged). 6.11.9.18: (13) result of the second pilot (53 valid and 2 invalid runs of 55; A–E within all limits, largest measured upper bound 14.637 s; negative control 5 of 5; E1 with two body heartbeats; trigger as independent evidence) and comparison with the first; (14) proposed outcomes within the limit, exceedance and undecided, apart from technically invalid runs; (15) proposed acceptance protocol; (16) open decisions. Dated correction in (12): the time to the terminal status in D was recorded, but not used by the analysis. Archive locations and dated notes added in the introduction, 6.11.7, (6), (7) and (12). No formula, budget or design decision changed; the pilots stay pilots and no acceptance run was made |
+| 2026-12-28 | **WP6b.4: PG-G11 protocol consolidated after the code review** (documentation only in this round; test code reviewed, not changed; no measurement, trial run, acceptance run, production code or Git action; HEAD `203888d`). 6.11.9.18: (14) and (15) approved for the measurement setup; outcomes named `within_limit`, `exceeded` and `inconclusive`; at most one replacement per combination and three per series; `inconclusive` needs a new, complete series for its combination while the others go on; a possible application defect, or an unfavourable, inconclusive or unknown signal in an invalid run, blocks the series until assessed; E1 requires two committed body heartbeats, another block is a remark. (16) rewritten: test infrastructure, trial run and formal acceptance kept apart, and three known limitations of the test code. Results of the pilots, formulas, budgets and decisions A–E unchanged |
+| 2026-12-28 | **WP6b.4: three shortcomings of the PG-G11 test code corrected** (test code and documentation only; synthetic tests without a database; no measurement, trial run, acceptance run, production code or Git action; HEAD `203888d`). 6.11.9.18 (14): checkpoint outside the directory of a series and the status `integrity_lost`; raw data written during the run; after a clock fault a second judgement on monotonic times, with an unfavourable and an unknown signal kept apart, both blocking. (16): corrections and what remains. (14) and (15) stay approved for the measurement setup, which is no formal acceptance. The question about N in a follow-up series stays open. Formulas, budgets, results of the pilots and decisions A–E unchanged |
+| 2026-12-28 | **WP6b.4: criterion 3 enforced and PG-G11 status corrected** (test code and documentation; synthetic tests without a database; no measurement, trial run, acceptance run, production code or Git action; HEAD `203888d`). 6.11.9.18 (15): a signal `exceeded`, `inconclusive` or `unknown` is final for its series, also in a technically invalid run and after an assessment; it is never replaced and rules out `criteria_met`; `exceeded` stops the series, the other two need a new, complete series for the combination. (14) aligned. (16): measurement setup, test infrastructure, trial run and formal acceptance kept apart; both pilot archives are not part of the repository commit. Status of WP6b.4: started, not completed, not accepted. Formulas, budgets, results of the pilots and decisions A–E unchanged |
